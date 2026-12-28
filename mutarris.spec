@@ -3,7 +3,7 @@
 
 import os
 import sys
-from PyInstaller.utils.hooks import collect_data_files
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 
 block_cipher = None
 
@@ -71,10 +71,25 @@ exe_icon = (
     else None
 )
 
+# Collect ONNX Runtime native libraries explicitly so Windows & Linux portable builds stay complete.
+extra_binaries = collect_dynamic_libs("onnxruntime")
+if sys.platform == "win32":
+    sys32 = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
+    for dll_name in (
+        "msvcp140.dll",
+        "msvcp140_1.dll",
+        "msvcp140_2.dll",
+        "vcruntime140.dll",
+        "vcruntime140_1.dll",
+    ):
+        dll_path = os.path.join(sys32, dll_name)
+        if os.path.exists(dll_path):
+            extra_binaries.append((dll_path, "."))
+
 a = Analysis(
     ["cleaner.py"],
     pathex=[project_root],
-    binaries=[],
+    binaries=extra_binaries,
     datas=datas,
     hiddenimports=hiddenimports,
     hookspath=[],

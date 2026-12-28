@@ -44,8 +44,12 @@ if errorlevel 1 (
     exit /b 1
 )
 
+echo [2.5/4] Syncing Windows C++ runtime DLLs inside PyQt5\Qt5\bin ...
+python -c "import os, shutil, PyQt5; qt_bin = os.path.join(os.path.dirname(PyQt5.__file__), 'Qt5', 'bin'); sys32 = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32'); [shutil.copy2(os.path.join(sys32, n), os.path.join(qt_bin, n)) for n in ('msvcp140.dll','msvcp140_1.dll','msvcp140_2.dll','vcruntime140.dll','vcruntime140_1.dll','concrt140.dll') if os.path.exists(os.path.join(sys32, n)) and os.path.exists(os.path.join(qt_bin, n))]; print('SYNCED_QT_BIN:', qt_bin)"
+
 echo.
 echo [3/4] Running PyInstaller (mutarris.spec) ...
+set OMP_NUM_THREADS=1
 pyinstaller --noconfirm --clean mutarris.spec
 if errorlevel 1 (
     echo [ERROR] PyInstaller build failed.

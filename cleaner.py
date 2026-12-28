@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-المُطَرِّس (Al-Mutarris) - أداة تبييض وتنسيق فقاعات المانغا التفاعلية الاحترافية
+المُطَرِّس - أداة تبييض وتنسيق فقاعات المانغا التفاعلية الاحترافية
 """
 
 import sys
@@ -62,6 +62,13 @@ try:
     from PIL import Image as PILImage
 except Exception:
     PILImage = None
+
+# On Windows, import onnxruntime before PyQt5 to avoid stale MSVC DLL path collisions.
+if sys.platform == "win32":
+    try:
+        import onnxruntime as _ort_preload  # noqa: F401
+    except Exception:
+        pass
 
 from PyQt5.QtCore import Qt, QPoint, QPointF, QRect, QRectF, QSize, pyqtSignal, QThread, QTimer, QEvent, QObject, QItemSelectionModel, QUrl
 from PyQt5.QtGui import (

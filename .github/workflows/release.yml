@@ -32,7 +32,14 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
 
+      - name: مزامنة مكتبات التشغيل لويندوز
+        run: |
+          python -c "import os, shutil, PyQt5; qt_bin = os.path.join(os.path.dirname(PyQt5.__file__), 'Qt5', 'bin'); sys32 = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32'); [shutil.copy2(os.path.join(sys32, n), os.path.join(qt_bin, n)) for n in ('msvcp140.dll','msvcp140_1.dll','msvcp140_2.dll','vcruntime140.dll','vcruntime140_1.dll','concrt140.dll') if os.path.exists(os.path.join(sys32, n)) and os.path.exists(os.path.join(qt_bin, n))]; print('SYNCED_QT_BIN:', qt_bin)"
+          python -c "import PyQt5.QtWidgets, onnxruntime; print('WIN_IMPORT_OK', onnxruntime.__version__)"
+
       - name: بناء البرنامج لويندوز
+        env:
+          OMP_NUM_THREADS: "1"
         run: pyinstaller --noconfirm --clean mutarris.spec
 
       - name: تنزيل ملفات النماذج الذكية
