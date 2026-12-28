@@ -1,0 +1,2458 @@
+# -*- coding: utf-8 -*-
+"""
+أدوات متقدمة لبرنامج المُطَرِّس (للمانغا فقط):
+1. تنظيف الصور وتصحيح التباين (يبقى الأصل محفوظًا مع دعم التراجع).
+2. قاموس مصطلحات وأسماء العمل (محفوظ لكل مجلد مانغا، مع فحص وتوحيد الفصل).
+3. التدقيق السريع للفصل (تحرير موحّد لكل فقاعات الفصل مع معاينة وتنبيهات).
+4. حزمة إعدادات الفريق (تصدير واستيراد ملف واحد يضم القوالب والخطوط والشعار والقاموس).
+5. ترتيب وتخصيص أدوات الشريط العلوي وقائمة «متقدم».
+"""
+
+import json
+import math
+import os
+import re
+import sys
+import time
+
+import cv2
+import numpy as np
+from PyQt5.QtCore import QPointF, QRectF, QSize, Qt
+from PyQt5.QtGui import QBrush, QColor, QFont, QImage, QPainter, QPen, QPixmap
+from PyQt5.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDoubleSpinBox,
+    QFileDialog,
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QHeaderView,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QListWidgetItem,
+    QMenu,
+    QMessageBox,
+    QPushButton,
+    QSlider,
+    QSpinBox,
+    QSplitter,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ui_theme import (
+    configure_spinbox,
+    confirm_ai_first_use,
+    install_rtl_button_icon_fix,
+    set_widget_variant,
+    svg_icon,
+)
+
+CONFIG_DIR = os.path.expanduser("~/.config/CleanManga")
+GLOBAL_GLOSSARY_PATH = os.path.join(CONFIG_DIR, "global_glossary.json")
+GLOSSARIES_STORE_PATH = os.path.join(CONFIG_DIR, "glossaries.json")
+DEFAULT_GLOSSARY_NAME = "عام"
+TOOLBAR_CONFIG_PATH = os.path.join(CONFIG_DIR, "toolbar_config.json")
+GLOSSARY_FILENAME = ".mutarris_glossary.json"
+
+DEFAULT_LEVELS_CFG = {
+    "black": 0,
+    "white": 255,
+    "gamma": 1.0,
+    "desaturate": False,
+    "sharpen": 0,
+}
+
+LEVELS_PRESETS = [
+    ("الأصل دون تعديل", {"black": 0, "white": 255, "gamma": 1.0, "desaturate": False, "sharpen": 0}),
+    ("تنظيف خفيف", {"black": 12, "white": 242, "gamma": 1.0, "desaturate": False, "sharpen": 10}),
+    ("تنظيف قياسي للمانغا", {"black": 24, "white": 232, "gamma": 0.95, "desaturate": True, "sharpen": 20}),
+    ("تباين قوي للورق المصفرّ", {"black": 38, "white": 218, "gamma": 0.90, "desaturate": True, "sharpen": 30}),
+]
+
+TOOLBAR_DEFAULT_ITEMS = [
+    {"id": "basic_tools", "label": "أزرار التراجع والتكبير", "shortcut": "Ctrl+Z / + / -", "default_pinned": True},
+    {"id": "select", "label": "أداة التحديد", "shortcut": "V", "default_pinned": True},
+    {"id": "pan", "label": "أداة اليد", "shortcut": "H", "default_pinned": True},
+    {"id": "compare", "label": "الخط الفاصل قبل / بعد", "shortcut": "C", "default_pinned": True},
+    {"id": "show_original", "label": "عرض الصفحة الأصلية", "shortcut": "O", "default_pinned": True},
+    {"id": "bleach_brush", "label": "فرشاة التبييض", "shortcut": "B", "default_pinned": True},
+    {"id": "bleach_eraser", "label": "ممحاة التبييض", "shortcut": "E", "default_pinned": True},
+    {"id": "inpaint_brush", "label": "موسّعة الترميم", "shortcut": "Shift+B", "default_pinned": True},
+    {"id": "inpaint_eraser", "label": "مساحة الترميم", "shortcut": "Shift+E", "default_pinned": True},
+    {"id": "inpaint_direct", "label": "الترميم المباشر", "shortcut": "R", "default_pinned": True},
+    {"id": "clone_stamp", "label": "فرشاة الاستنساخ", "shortcut": "S", "default_pinned": True},
+    {"id": "modesty_brush", "label": "فرشاة الستر", "shortcut": "M", "default_pinned": True},
+    {"id": "modesty_eraser", "label": "ممحاة الستر", "shortcut": "Shift+M", "default_pinned": True},
+    {"id": "ai_region", "label": "أداة المنطقة الذكية", "shortcut": "A", "default_pinned": True},
+    {"id": "ai_fullpage", "label": "ضبط آلي للصفحة", "shortcut": "", "default_pinned": True},
+    {"id": "free_text_tool", "label": "إضافة نص حر سريع", "shortcut": "T", "default_pinned": True},
+    {"id": "find_replace", "label": "بحث واستبدال في النصوص", "shortcut": "Ctrl+F", "default_pinned": False},
+]
+
+_TOOLBAR_ITEMS_MAP = {it["id"]: it for it in TOOLBAR_DEFAULT_ITEMS}
+_TANWEEN_AFTER_ALIF_RE = re.compile(r"([\u0621-\u064A])\u0627\u064B")
+
+
+def _atomic_write_json(path: str, payload):
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    tmp_path = path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=2)
+    os.replace(tmp_path, path)
+
+
+def _bgr_to_qpixmap(img_bgr: np.ndarray) -> QPixmap:
+    if img_bgr is None or img_bgr.size == 0:
+        return QPixmap()
+    rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
+    h, w, ch = rgb.shape
+    qimg = QImage(rgb.data, w, h, ch * w, QImage.Format_RGB888).copy()
+    return QPixmap.fromImage(qimg)
+
+
+def _read_bgr_unicode(file_path: str):
+    if not file_path or not os.path.exists(file_path):
+        return None
+    try:
+        with open(file_path, "rb") as f:
+            buf = bytearray(f.read())
+        return cv2.imdecode(np.asarray(buf, dtype=np.uint8), cv2.IMREAD_COLOR)
+    except Exception:
+        return None
+
+
+# ===========================================================================
+# 1. تنظيف الصور وتصحيح التباين (Levels & Contrast)
+# ===========================================================================
+
+def normalize_levels_cfg(cfg) -> dict:
+    if not isinstance(cfg, dict):
+        return dict(DEFAULT_LEVELS_CFG)
+    try:
+        black = max(0, min(120, int(round(float(cfg.get("black", 0))))))
+    except Exception:
+        black = 0
+    try:
+        white = max(135, min(255, int(round(float(cfg.get("white", 255))))))
+    except Exception:
+        white = 255
+    if white <= black + 5:
+        white = min(255, black + 10)
+    try:
+        gamma = max(0.50, min(2.00, float(cfg.get("gamma", 1.0))))
+    except Exception:
+        gamma = 1.0
+    desaturate = bool(cfg.get("desaturate", False))
+    try:
+        sharpen = max(0, min(100, int(round(float(cfg.get("sharpen", 0))))))
+    except Exception:
+        sharpen = 0
+    return {
+        "black": black,
+        "white": white,
+        "gamma": round(gamma, 2),
+        "desaturate": desaturate,
+        "sharpen": sharpen,
+    }
+
+
+def is_levels_active(cfg) -> bool:
+    c = normalize_levels_cfg(cfg)
+    return (
+        c["black"] != 0
+        or c["white"] != 255
+        or abs(c["gamma"] - 1.0) > 0.01
+        or c["desaturate"]
+        or c["sharpen"] > 0
+    )
+
+
+def apply_manga_levels_bgr(img_bgr: np.ndarray, cfg) -> np.ndarray:
+    """تطبيق تنظيف الصفحات الخام (إزالة اصفرار، رفع البياض، تعميق الحبر، حدة خفيفة)."""
+    if img_bgr is None or img_bgr.size == 0:
+        return img_bgr
+    c = normalize_levels_cfg(cfg)
+    if not is_levels_active(c):
+        return img_bgr
+
+    out = img_bgr
+    if c["desaturate"]:
+        gray = cv2.cvtColor(out, cv2.COLOR_BGR2GRAY)
+        out = cv2.cvtColor(gray, cv2.COLOR_GRAY2BGR)
+
+    black = float(c["black"])
+    white = float(c["white"])
+    gamma = max(0.50, min(2.00, float(c["gamma"])))
+    if black > 0 or white < 255 or abs(gamma - 1.0) > 0.01:
+        denom = max(1.0, white - black)
+        vals = np.arange(256, dtype=np.float32)
+        norm = np.clip((vals - black) / denom, 0.0, 1.0)
+        lut = np.clip(np.power(norm, 1.0 / gamma) * 255.0, 0.0, 255.0).astype(np.uint8)
+        out = cv2.LUT(out, lut)
+
+    if c["sharpen"] > 0:
+        amount = (float(c["sharpen"]) / 100.0) * 0.9
+        blur = cv2.GaussianBlur(out, (0, 0), 1.1)
+        out = cv2.addWeighted(out, 1.0 + amount, blur, -amount, 0.0)
+
+    return np.ascontiguousarray(out)
+
+
+class _BeforeAfterPreviewWidget(QWidget):
+    """معاينة قبل/بعد مع خط فاصل عمودي قابل للسحب يمينًا ويسارًا مثل أداة المقارنة في المعرض."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumSize(360, 380)
+        self.setCursor(Qt.SplitHCursor)
+        self.setMouseTracking(True)
+        self._orig_pm = QPixmap()
+        self._clean_pm = QPixmap()
+        self._split_ratio = 0.5
+        self._dragging = False
+
+    def set_pixmaps(self, orig_pm: QPixmap, clean_pm: QPixmap):
+        self._orig_pm = orig_pm if orig_pm is not None else QPixmap()
+        self._clean_pm = clean_pm if clean_pm is not None else QPixmap()
+        self.update()
+
+    def _image_target_rect(self) -> QRectF:
+        pm = self._clean_pm if not self._clean_pm.isNull() else self._orig_pm
+        if pm.isNull():
+            return QRectF()
+        ww, wh = float(self.width()), float(self.height())
+        pw, ph = float(pm.width()), float(pm.height())
+        if pw <= 0 or ph <= 0 or ww <= 0 or wh <= 0:
+            return QRectF()
+        scale = min((ww - 8.0) / pw, (wh - 8.0) / ph)
+        tw, th = pw * scale, ph * scale
+        return QRectF((ww - tw) * 0.5, (wh - th) * 0.5, tw, th)
+
+    def _update_ratio_from_x(self, x: float):
+        tr = self._image_target_rect()
+        if tr.width() <= 1.0:
+            return
+        self._split_ratio = max(0.0, min(1.0, (x - tr.left()) / tr.width()))
+        self.update()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._dragging = True
+            self._update_ratio_from_x(float(event.x()))
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._dragging:
+            self._update_ratio_from_x(float(event.x()))
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and self._dragging:
+            self._dragging = False
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._split_ratio = 0.5
+            self.update()
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+
+        bg_r = QRectF(self.rect())
+        p.setBrush(QColor("#0e1016"))
+        p.setPen(QPen(QColor("#2b3042"), 1.0))
+        p.drawRoundedRect(bg_r.adjusted(0.5, 0.5, -0.5, -0.5), 6.0, 6.0)
+
+        tr = self._image_target_rect()
+        if tr.isEmpty():
+            p.setPen(QColor("#94a3b8"))
+            p.drawText(bg_r, Qt.AlignCenter, "لا توجد صفحة مفتوحة حاليًّا.")
+            p.end()
+            return
+
+        # رسم الصورة بعد التنظيف كاملةً
+        if not self._clean_pm.isNull():
+            p.drawPixmap(tr, self._clean_pm, QRectF(self._clean_pm.rect()))
+
+        split_x = tr.left() + tr.width() * self._split_ratio
+
+        # قصّ ورسم الصورة الأصلية على يسار الخط الفاصل
+        if not self._orig_pm.isNull() and split_x > tr.left() + 0.5:
+            p.save()
+            p.setClipRect(QRectF(tr.left(), tr.top(), split_x - tr.left(), tr.height()))
+            p.drawPixmap(tr, self._orig_pm, QRectF(self._orig_pm.rect()))
+            p.restore()
+
+        # الخط الفاصل العمودي والمقبض
+        p.setPen(QPen(QColor(0, 0, 0, 175), 4.0))
+        p.drawLine(QPointF(split_x, tr.top()), QPointF(split_x, tr.bottom()))
+        p.setPen(QPen(QColor("#22d3ee"), 2.0))
+        p.drawLine(QPointF(split_x, tr.top()), QPointF(split_x, tr.bottom()))
+
+        cy = tr.center().y()
+        handle_r = 13.0
+        p.setPen(QPen(QColor("#a5f3fc"), 1.8))
+        p.setBrush(QBrush(QColor(14, 116, 144, 235)))
+        p.drawEllipse(QPointF(split_x, cy), handle_r, handle_r)
+        p.setPen(QPen(QColor("#ffffff"), 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.drawLine(QPointF(split_x - 3.5, cy - 3.5), QPointF(split_x - 7.0, cy))
+        p.drawLine(QPointF(split_x - 7.0, cy), QPointF(split_x - 3.5, cy + 3.5))
+        p.drawLine(QPointF(split_x + 3.5, cy - 3.5), QPointF(split_x + 7.0, cy))
+        p.drawLine(QPointF(split_x + 7.0, cy), QPointF(split_x + 3.5, cy + 3.5))
+
+        # شارتان صغيرتان واضحتان (الأصل | بعد التنظيف)
+        f_lbl = QFont("Bahij Nassim", 10, QFont.Bold)
+        p.setFont(f_lbl)
+        r_before = QRectF(tr.left() + 8.0, tr.top() + 8.0, 58.0, 22.0)
+        p.setPen(QPen(QColor("#64748b"), 1.0))
+        p.setBrush(QColor(15, 23, 42, 210))
+        p.drawRoundedRect(r_before, 5.0, 5.0)
+        p.setPen(QColor("#e2e8f0"))
+        p.drawText(r_before, Qt.AlignCenter, "الأصل")
+
+        r_after = QRectF(tr.right() - 82.0, tr.top() + 8.0, 74.0, 22.0)
+        p.setPen(QPen(QColor("#22d3ee"), 1.0))
+        p.setBrush(QColor(12, 34, 44, 215))
+        p.drawRoundedRect(r_after, 5.0, 5.0)
+        p.setPen(QColor("#80deea"))
+        p.drawText(r_after, Qt.AlignCenter, "بعد التنظيف")
+
+        p.end()
+
+
+class RawImageCleanDialog(QDialog):
+    """نافذة تنظيف صفحات المانغا الخام وتصحيح التباين مع معاينة حيّة فورية."""
+
+    def __init__(self, main_window, parent=None):
+        super().__init__(parent or main_window)
+        self.main_window = main_window
+        self.setWindowTitle("تنظيف الصور وتصحيح التباين — المُطَرِّس")
+        self.setLayoutDirection(Qt.RightToLeft)
+        self.resize(820, 560)
+
+        self._cur_path = None
+        if getattr(main_window, "images_list", None) and 0 <= getattr(main_window, "current_index", -1) < len(main_window.images_list):
+            self._cur_path = main_window.images_list[main_window.current_index]
+
+        raw_full = _read_bgr_unicode(self._cur_path) if self._cur_path else None
+        if raw_full is None and getattr(main_window, "orig_cv_img", None) is not None:
+            raw_full = main_window.orig_cv_img.copy()
+        self._preview_raw = self._resize_for_preview(raw_full, max_dim=700)
+        self._preview_orig_pm = _bgr_to_qpixmap(self._preview_raw) if self._preview_raw is not None else QPixmap()
+
+        init_cfg = {}
+        if self._cur_path and hasattr(main_window, "page_levels_map"):
+            init_cfg = main_window.page_levels_map.get(self._cur_path, {})
+        self._cfg = normalize_levels_cfg(init_cfg)
+
+        self._build_ui()
+        self._load_cfg_into_controls(self._cfg)
+        self._update_preview()
+        install_rtl_button_icon_fix(self)
+
+    @staticmethod
+    def _resize_for_preview(img_bgr, max_dim=700):
+        if img_bgr is None or img_bgr.size == 0:
+            return None
+        h, w = img_bgr.shape[:2]
+        m = max(h, w)
+        if m <= max_dim:
+            return img_bgr.copy()
+        scale = float(max_dim) / float(m)
+        return cv2.resize(img_bgr, (max(1, int(w * scale)), max(1, int(h * scale))), interpolation=cv2.INTER_AREA)
+
+    def _build_ui(self):
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 12, 12, 12)
+        root.setSpacing(10)
+
+        main_split = QHBoxLayout()
+        main_split.setSpacing(12)
+
+        # لوحة الإعدادات (يمين في RTL)
+        ctrl_grp = QGroupBox("إعدادات التنظيف")
+        ctrl_l = QVBoxLayout(ctrl_grp)
+        ctrl_l.setSpacing(8)
+
+        pre_lbl = QLabel("إعدادات جاهزة سريعة:")
+        pre_lbl.setStyleSheet("color: #93c5fd; font-weight: 700;")
+        ctrl_l.addWidget(pre_lbl)
+
+        pre_grid = QVBoxLayout()
+        pre_grid.setSpacing(4)
+        for p_label, p_cfg in LEVELS_PRESETS:
+            bp = QPushButton(p_label)
+            bp.setFixedHeight(28)
+            set_widget_variant(bp, "secondary")
+            bp.clicked.connect(lambda _=False, c=p_cfg: self._apply_preset(c))
+            pre_grid.addWidget(bp)
+        ctrl_l.addLayout(pre_grid)
+
+        form = QFormLayout()
+        form.setLabelAlignment(Qt.AlignRight | Qt.AlignAbsolute)
+        form.setSpacing(8)
+
+        # النقطة السوداء
+        b_row = QHBoxLayout()
+        self.black_slider = QSlider(Qt.Horizontal)
+        self.black_slider.setRange(0, 120)
+        self.black_spin = QSpinBox()
+        self.black_spin.setRange(0, 120)
+        configure_spinbox(self.black_spin, min_w=54, height=24)
+        self.black_slider.valueChanged.connect(self.black_spin.setValue)
+        self.black_spin.valueChanged.connect(self.black_slider.setValue)
+        self.black_spin.valueChanged.connect(self._on_controls_changed)
+        b_row.addWidget(self.black_slider, 1)
+        b_row.addWidget(self.black_spin)
+        form.addRow("تعميق الأسود:", b_row)
+
+        # النقطة البيضاء
+        w_row = QHBoxLayout()
+        self.white_slider = QSlider(Qt.Horizontal)
+        self.white_slider.setRange(135, 255)
+        self.white_spin = QSpinBox()
+        self.white_spin.setRange(135, 255)
+        configure_spinbox(self.white_spin, min_w=54, height=24)
+        self.white_slider.valueChanged.connect(self.white_spin.setValue)
+        self.white_spin.valueChanged.connect(self.white_slider.setValue)
+        self.white_spin.valueChanged.connect(self._on_controls_changed)
+        w_row.addWidget(self.white_slider, 1)
+        w_row.addWidget(self.white_spin)
+        form.addRow("تفتيح الأبيض:", w_row)
+
+        # السطوع الوسطي (غاما)
+        g_row = QHBoxLayout()
+        self.gamma_slider = QSlider(Qt.Horizontal)
+        self.gamma_slider.setRange(50, 200)
+        self.gamma_spin = QDoubleSpinBox()
+        self.gamma_spin.setRange(0.50, 2.00)
+        self.gamma_spin.setSingleStep(0.05)
+        self.gamma_spin.setDecimals(2)
+        configure_spinbox(self.gamma_spin, min_w=62, height=24)
+        self.gamma_slider.valueChanged.connect(lambda v: self.gamma_spin.setValue(v / 100.0))
+        self.gamma_spin.valueChanged.connect(lambda v: self.gamma_slider.setValue(int(round(v * 100))))
+        self.gamma_spin.valueChanged.connect(self._on_controls_changed)
+        g_row.addWidget(self.gamma_slider, 1)
+        g_row.addWidget(self.gamma_spin)
+        form.addRow("توازن الوسط:", g_row)
+
+        # الحدة
+        s_row = QHBoxLayout()
+        self.sharpen_slider = QSlider(Qt.Horizontal)
+        self.sharpen_slider.setRange(0, 100)
+        self.sharpen_spin = QSpinBox()
+        self.sharpen_spin.setRange(0, 100)
+        self.sharpen_spin.setSuffix("%")
+        configure_spinbox(self.sharpen_spin, min_w=58, height=24)
+        self.sharpen_slider.valueChanged.connect(self.sharpen_spin.setValue)
+        self.sharpen_spin.valueChanged.connect(self.sharpen_slider.setValue)
+        self.sharpen_spin.valueChanged.connect(self._on_controls_changed)
+        s_row.addWidget(self.sharpen_slider, 1)
+        s_row.addWidget(self.sharpen_spin)
+        form.addRow("حدّة الحبر:", s_row)
+
+        ctrl_l.addLayout(form)
+
+        self.desat_cb = QCheckBox("إزالة الاصفرار وتحويل الصفحة إلى رمادي نقي")
+        self.desat_cb.toggled.connect(self._on_controls_changed)
+        ctrl_l.addWidget(self.desat_cb)
+
+        hint_split = QLabel("اسحب الخط الفاصل داخل المعاينة يمينًا ويسارًا للمقارنة (نقرتان للتوسيط).")
+        hint_split.setWordWrap(True)
+        hint_split.setStyleSheet("color: #7dd3fc; font-size: 11px;")
+        ctrl_l.addWidget(hint_split)
+        ctrl_l.addStretch()
+
+        main_split.addWidget(ctrl_grp, 2)
+
+        # معاينة الصفحة (يسار في RTL) بخط فاصل قابل للسحب قبل / بعد
+        prev_grp = QGroupBox("معاينة الصفحة (قبل / بعد)")
+        prev_l = QVBoxLayout(prev_grp)
+        self.preview_label = _BeforeAfterPreviewWidget(self)
+        prev_l.addWidget(self.preview_label, 1)
+        main_split.addWidget(prev_grp, 3)
+
+        root.addLayout(main_split, 1)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(6)
+
+        btn_apply_page = QPushButton("تطبيق على الصفحة الحالية")
+        btn_apply_page.setIcon(svg_icon("check", "#ffffff", 14))
+        btn_apply_page.setIconSize(QSize(14, 14))
+        btn_apply_page.setFixedHeight(32)
+        set_widget_variant(btn_apply_page, "primary")
+        btn_apply_page.clicked.connect(self._apply_current_page)
+
+        btn_apply_all = QPushButton("تطبيق على الفصل كاملًا")
+        btn_apply_all.setIcon(svg_icon("check-check", "#ffffff", 14))
+        btn_apply_all.setIconSize(QSize(14, 14))
+        btn_apply_all.setFixedHeight(32)
+        set_widget_variant(btn_apply_all, "teal")
+        btn_apply_all.clicked.connect(self._apply_all_pages)
+
+        btn_reset = QPushButton("إعادة الأصل للصفحة")
+        btn_reset.setIcon(svg_icon("rotate-ccw", "#e2e8f0", 14))
+        btn_reset.setIconSize(QSize(14, 14))
+        btn_reset.setFixedHeight(32)
+        set_widget_variant(btn_reset, "secondary")
+        btn_reset.clicked.connect(self._reset_current_page)
+
+        btn_close = QPushButton("إغلاق")
+        btn_close.setFixedHeight(32)
+        set_widget_variant(btn_close, "secondary")
+        btn_close.clicked.connect(self.reject)
+
+        btn_row.addWidget(btn_apply_page)
+        btn_row.addWidget(btn_apply_all)
+        btn_row.addWidget(btn_reset)
+        btn_row.addStretch()
+        btn_row.addWidget(btn_close)
+        root.addLayout(btn_row)
+
+    def _load_cfg_into_controls(self, cfg):
+        c = normalize_levels_cfg(cfg)
+        for w in (self.black_spin, self.white_spin, self.gamma_spin, self.sharpen_spin, self.desat_cb):
+            w.blockSignals(True)
+        self.black_spin.setValue(c["black"])
+        self.black_slider.setValue(c["black"])
+        self.white_spin.setValue(c["white"])
+        self.white_slider.setValue(c["white"])
+        self.gamma_spin.setValue(c["gamma"])
+        self.gamma_slider.setValue(int(round(c["gamma"] * 100)))
+        self.sharpen_spin.setValue(c["sharpen"])
+        self.sharpen_slider.setValue(c["sharpen"])
+        self.desat_cb.setChecked(c["desaturate"])
+        for w in (self.black_spin, self.white_spin, self.gamma_spin, self.sharpen_spin, self.desat_cb):
+            w.blockSignals(False)
+
+    def _read_cfg_from_controls(self) -> dict:
+        return normalize_levels_cfg({
+            "black": self.black_spin.value(),
+            "white": self.white_spin.value(),
+            "gamma": self.gamma_spin.value(),
+            "desaturate": self.desat_cb.isChecked(),
+            "sharpen": self.sharpen_spin.value(),
+        })
+
+    def _apply_preset(self, preset_cfg):
+        self._load_cfg_into_controls(preset_cfg)
+        self._on_controls_changed()
+
+    def _on_controls_changed(self):
+        self._cfg = self._read_cfg_from_controls()
+        self._update_preview()
+
+    def _update_preview(self):
+        if self._preview_raw is None:
+            return
+        cleaned = apply_manga_levels_bgr(self._preview_raw, self._cfg)
+        clean_pm = _bgr_to_qpixmap(cleaned)
+        self.preview_label.set_pixmaps(self._preview_orig_pm, clean_pm)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_preview()
+
+    def _apply_current_page(self):
+        if not self._cur_path:
+            return
+        cfg = self._read_cfg_from_controls()
+        if hasattr(self.main_window, "apply_page_levels"):
+            self.main_window.apply_page_levels(cfg, all_pages=False)
+        self.accept()
+
+    def _apply_all_pages(self):
+        if not getattr(self.main_window, "images_list", None):
+            return
+        cfg = self._read_cfg_from_controls()
+        if hasattr(self.main_window, "apply_page_levels"):
+            self.main_window.apply_page_levels(cfg, all_pages=True)
+        self.accept()
+
+    def _reset_current_page(self):
+        self._load_cfg_into_controls(DEFAULT_LEVELS_CFG)
+        self._on_controls_changed()
+        if self._cur_path and hasattr(self.main_window, "apply_page_levels"):
+            self.main_window.apply_page_levels(dict(DEFAULT_LEVELS_CFG), all_pages=False)
+
+
+# ===========================================================================
+# 2. قاموس مصطلحات وأسماء العمل (Series Glossary)
+# ===========================================================================
+
+def get_glossary_path(manga_root_dir: str = "", chapter_dir: str = "") -> str:
+    if manga_root_dir and os.path.isdir(manga_root_dir):
+        return os.path.join(manga_root_dir, GLOSSARY_FILENAME)
+    if chapter_dir and os.path.isdir(chapter_dir):
+        return os.path.join(chapter_dir, GLOSSARY_FILENAME)
+    return GLOBAL_GLOSSARY_PATH
+
+
+def normalize_glossary_entry(entry) -> dict:
+    if not isinstance(entry, dict):
+        return {"source": "", "arabic": "", "variants": [], "note": ""}
+    src = str(entry.get("source", "") or "").strip()
+    ar = str(entry.get("arabic", "") or "").strip()
+    raw_vars = entry.get("variants", [])
+    if isinstance(raw_vars, str):
+        raw_vars = [v.strip() for v in re.split(r"[,،;؛]+", raw_vars) if v.strip()]
+    elif isinstance(raw_vars, (list, tuple)):
+        raw_vars = [str(v).strip() for v in raw_vars if str(v).strip()]
+    else:
+        raw_vars = []
+    # استبعاد الصيغة المعتمدة نفسها من قائمة البدائل الخاطئة
+    vars_clean = []
+    for v in raw_vars:
+        if v and v != ar and v not in vars_clean:
+            vars_clean.append(v)
+    note = str(entry.get("note", "") or "").strip()
+    return {"source": src, "arabic": ar, "variants": vars_clean, "note": note}
+
+
+def load_glossary(path: str) -> list:
+    if not path or not os.path.exists(path):
+        return []
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        items = data.get("entries", []) if isinstance(data, dict) else data
+        if not isinstance(items, list):
+            return []
+        res = []
+        for it in items:
+            norm = normalize_glossary_entry(it)
+            if norm["source"] or norm["arabic"]:
+                res.append(norm)
+        return res
+    except Exception:
+        return []
+
+
+def save_glossary(path: str, entries: list) -> bool:
+    clean = []
+    for it in (entries or []):
+        norm = normalize_glossary_entry(it)
+        if norm["source"] or norm["arabic"]:
+            clean.append(norm)
+    payload = {
+        "format": "Mutarris_Glossary",
+        "version": "1.0",
+        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "entries": clean,
+    }
+    try:
+        _atomic_write_json(path, payload)
+        return True
+    except Exception:
+        return False
+
+
+def format_glossary_for_prompt(entries: list, limit: int = 60) -> str:
+    """تنسيق مصطلحات القاموس كفقرة عربية موجزة لإرسالها مع أوامر الترجمة."""
+    lines = []
+    for it in (entries or [])[:limit]:
+        norm = normalize_glossary_entry(it)
+        if norm["source"] and norm["arabic"]:
+            line = f"- {norm['source']} => {norm['arabic']}"
+            if norm["note"]:
+                line += f" ({norm['note']})"
+            lines.append(line)
+    if not lines:
+        return ""
+    return "قاموس أسماء ومصطلحات العمل (التزم بها حرفيًّا في الترجمة):\n" + "\n".join(lines)
+
+
+def _compile_tatweel_tolerant_pattern(term: str):
+    """بناء نمط مطابقة يتجاهل علامات التطويل/المطّة (ـ) داخل الكلمة."""
+    clean = str(term or "").replace("\u0640", "").strip()
+    if not clean:
+        return None
+    parts = [re.escape(ch) for ch in clean]
+    return re.compile(r"\u0640*".join(parts))
+
+
+def find_glossary_issues(text: str, entries: list) -> list:
+    """إرجاع قائمة التعارضات [(البديل_الخاطئ, الصيغة_المعتمدة)] الموجودة داخل النص مع تجاهل المطّات."""
+    if not text or not entries:
+        return []
+    issues = []
+    seen = set()
+    for it in entries:
+        norm = normalize_glossary_entry(it)
+        ar = norm["arabic"]
+        if not ar:
+            continue
+        for bad in norm["variants"]:
+            rx = _compile_tatweel_tolerant_pattern(bad)
+            if rx is not None and rx.search(text) and (bad, ar) not in seen:
+                seen.add((bad, ar))
+                issues.append((bad, ar))
+    return issues
+
+
+def apply_glossary_replacements(text: str, entries: list) -> str:
+    """استبدال البدائل الخاطئة بالصيغة المعتمدة مع مطابقة النسخ الممطوطة (ـ)."""
+    out = text or ""
+    for it in (entries or []):
+        norm = normalize_glossary_entry(it)
+        ar = norm["arabic"]
+        if not ar:
+            continue
+        for bad in norm["variants"]:
+            rx = _compile_tatweel_tolerant_pattern(bad)
+            if rx is not None:
+                out = rx.sub(ar, out)
+    return out
+
+
+def load_glossaries_store() -> dict:
+    """تحميل مخزن القواميس الموحّد (الأصل: «عام»، مع قواميس مخصّصة بالاسم)."""
+    store = {"active": DEFAULT_GLOSSARY_NAME, "dictionaries": {DEFAULT_GLOSSARY_NAME: []}}
+    if os.path.exists(GLOSSARIES_STORE_PATH):
+        try:
+            with open(GLOSSARIES_STORE_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f) or {}
+            raw_dicts = data.get("dictionaries", {}) if isinstance(data, dict) else {}
+            dicts = {}
+            if isinstance(raw_dicts, dict):
+                for name, entries in raw_dicts.items():
+                    n_clean = str(name or "").strip()
+                    if not n_clean or not isinstance(entries, list):
+                        continue
+                    dicts[n_clean] = [
+                        norm for it in entries
+                        for norm in [normalize_glossary_entry(it)]
+                        if norm["source"] or norm["arabic"]
+                    ]
+            if DEFAULT_GLOSSARY_NAME not in dicts:
+                dicts[DEFAULT_GLOSSARY_NAME] = []
+            active = str(data.get("active", DEFAULT_GLOSSARY_NAME) or DEFAULT_GLOSSARY_NAME).strip()
+            if active not in dicts:
+                active = DEFAULT_GLOSSARY_NAME
+            return {"active": active, "dictionaries": dicts}
+        except Exception:
+            pass
+    # ترحيل تلقائي من global_glossary.json القديم إن وجد
+    if os.path.exists(GLOBAL_GLOSSARY_PATH):
+        store["dictionaries"][DEFAULT_GLOSSARY_NAME] = load_glossary(GLOBAL_GLOSSARY_PATH)
+    return store
+
+
+def save_glossaries_store(store: dict) -> bool:
+    """حفظ مخزن القواميس الموحّد (عام + مخصّصة) بأمان."""
+    raw_dicts = (store or {}).get("dictionaries", {}) or {}
+    clean_dicts = {}
+    for name, entries in raw_dicts.items():
+        n_clean = str(name or "").strip()
+        if not n_clean:
+            continue
+        clean_dicts[n_clean] = [
+            norm for it in (entries or [])
+            for norm in [normalize_glossary_entry(it)]
+            if norm["source"] or norm["arabic"]
+        ]
+    if DEFAULT_GLOSSARY_NAME not in clean_dicts:
+        clean_dicts[DEFAULT_GLOSSARY_NAME] = []
+    active = str((store or {}).get("active", DEFAULT_GLOSSARY_NAME) or DEFAULT_GLOSSARY_NAME).strip()
+    if active not in clean_dicts:
+        active = DEFAULT_GLOSSARY_NAME
+    payload = {
+        "format": "Mutarris_Glossaries",
+        "version": "2.0",
+        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "active": active,
+        "dictionaries": clean_dicts,
+    }
+    try:
+        _atomic_write_json(GLOSSARIES_STORE_PATH, payload)
+        return True
+    except Exception:
+        return False
+
+
+def get_active_glossary_name() -> str:
+    return load_glossaries_store().get("active", DEFAULT_GLOSSARY_NAME)
+
+
+def get_active_glossary_entries() -> list:
+    st = load_glossaries_store()
+    active = st.get("active", DEFAULT_GLOSSARY_NAME)
+    return list(st.get("dictionaries", {}).get(active, []))
+
+
+class SeriesGlossaryDialog(QDialog):
+    """نافذة إدارة القاموس العام والقواميس المخصّصة بالاسم وتوحيد الفصل."""
+
+    def __init__(self, main_window, parent=None):
+        super().__init__(parent or main_window)
+        self.main_window = main_window
+        self.setWindowTitle("قاموس المصطلحات والأسماء — المُطَرِّس")
+        self.setLayoutDirection(Qt.RightToLeft)
+        self.resize(840, 540)
+
+        self._store = load_glossaries_store()
+        self._cur_dict_name = self._store.get("active", DEFAULT_GLOSSARY_NAME)
+        self._switching_dict = False
+
+        self._build_ui()
+        self._refresh_dict_combo(select_name=self._cur_dict_name)
+        self._populate_table(self._store["dictionaries"].get(self._cur_dict_name, []))
+        install_rtl_button_icon_fix(self)
+
+    def _build_ui(self):
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 12, 12, 12)
+        root.setSpacing(8)
+
+        # شريط اختيار القاموس (عام افتراضيًّا + قواميس مخصّصة)
+        dict_row = QHBoxLayout()
+        dict_row.setSpacing(6)
+        lbl_d = QLabel("القاموس النشط:")
+        lbl_d.setStyleSheet("color: #93c5fd; font-weight: 700; font-size: 12px;")
+        dict_row.addWidget(lbl_d)
+
+        self.dict_combo = QComboBox()
+        self.dict_combo.setMinimumWidth(180)
+        self.dict_combo.setFixedHeight(30)
+        self.dict_combo.currentTextChanged.connect(self._on_dict_combo_changed)
+        dict_row.addWidget(self.dict_combo)
+
+        btn_new_dict = QPushButton("قاموس جديد")
+        btn_new_dict.setIcon(svg_icon("plus", "#ffffff", 13))
+        btn_new_dict.setIconSize(QSize(13, 13))
+        btn_new_dict.setFixedHeight(30)
+        set_widget_variant(btn_new_dict, "teal")
+        btn_new_dict.clicked.connect(self._create_new_dict)
+        dict_row.addWidget(btn_new_dict)
+
+        self.btn_ren_dict = QPushButton("إعادة تسمية")
+        self.btn_ren_dict.setFixedHeight(30)
+        set_widget_variant(self.btn_ren_dict, "secondary")
+        self.btn_ren_dict.clicked.connect(self._rename_current_dict)
+        dict_row.addWidget(self.btn_ren_dict)
+
+        self.btn_del_dict = QPushButton("حذف القاموس")
+        self.btn_del_dict.setIcon(svg_icon("trash", "#fca5a5", 13))
+        self.btn_del_dict.setIconSize(QSize(13, 13))
+        self.btn_del_dict.setFixedHeight(30)
+        set_widget_variant(self.btn_del_dict, "danger-ghost")
+        self.btn_del_dict.clicked.connect(self._delete_current_dict)
+        dict_row.addWidget(self.btn_del_dict)
+        dict_row.addStretch()
+        root.addLayout(dict_row)
+
+        search_row = QHBoxLayout()
+        search_row.setSpacing(6)
+        self.search_edit = QLineEdit()
+        self.search_edit.setPlaceholderText("ابحث في القاموس...")
+        self.search_edit.textChanged.connect(self._filter_rows)
+        search_row.addWidget(self.search_edit, 1)
+
+        btn_add = QPushButton("إضافة مصطلح")
+        btn_add.setIcon(svg_icon("plus", "#ffffff", 13))
+        btn_add.setIconSize(QSize(13, 13))
+        btn_add.setFixedHeight(28)
+        set_widget_variant(btn_add, "primary")
+        btn_add.clicked.connect(self._add_row)
+
+        btn_del = QPushButton("حذف المحدد")
+        btn_del.setIcon(svg_icon("trash", "#fca5a5", 13))
+        btn_del.setIconSize(QSize(13, 13))
+        btn_del.setFixedHeight(28)
+        set_widget_variant(btn_del, "danger")
+        btn_del.clicked.connect(self._delete_selected_rows)
+
+        search_row.addWidget(btn_add)
+        search_row.addWidget(btn_del)
+        root.addLayout(search_row)
+
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels([
+            "الأصل",
+            "الترجمة المعتمدة",
+            "بدائل خاطئة (افصل بفاصلة)",
+            "ملاحظة",
+        ])
+        self.table.setLayoutDirection(Qt.RightToLeft)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.horizontalHeader().setDefaultAlignment(Qt.AlignCenter)
+        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Interactive)
+        self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.Interactive)
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(3, QHeaderView.Interactive)
+        self.table.setColumnWidth(0, 150)
+        self.table.setColumnWidth(1, 160)
+        self.table.setColumnWidth(3, 150)
+        root.addWidget(self.table, 1)
+
+        bot = QHBoxLayout()
+        bot.setSpacing(6)
+
+        btn_scan = QPushButton("فحص وتوحيد الفصل الحالي")
+        btn_scan.setIcon(svg_icon("check-square", "#ffffff", 13))
+        btn_scan.setIconSize(QSize(13, 13))
+        btn_scan.setFixedHeight(32)
+        set_widget_variant(btn_scan, "teal")
+        btn_scan.clicked.connect(self._scan_and_unify_chapter)
+
+        btn_save = QPushButton("حفظ وإغلاق")
+        btn_save.setIcon(svg_icon("save", "#ffffff", 13))
+        btn_save.setIconSize(QSize(13, 13))
+        btn_save.setFixedHeight(32)
+        set_widget_variant(btn_save, "primary")
+        btn_save.clicked.connect(self._save_and_close)
+
+        btn_cancel = QPushButton("إلغاء")
+        btn_cancel.setFixedHeight(32)
+        set_widget_variant(btn_cancel, "secondary")
+        btn_cancel.clicked.connect(self.reject)
+
+        bot.addWidget(btn_scan)
+        bot.addStretch()
+        bot.addWidget(btn_save)
+        bot.addWidget(btn_cancel)
+        root.addLayout(bot)
+
+    def _ordered_dict_names(self):
+        names = [DEFAULT_GLOSSARY_NAME]
+        others = sorted(k for k in self._store["dictionaries"].keys() if k != DEFAULT_GLOSSARY_NAME)
+        names.extend(others)
+        return names
+
+    def _refresh_dict_combo(self, select_name: str):
+        self._switching_dict = True
+        try:
+            self.dict_combo.clear()
+            for nm in self._ordered_dict_names():
+                self.dict_combo.addItem(nm)
+            idx = self.dict_combo.findText(select_name)
+            self.dict_combo.setCurrentIndex(idx if idx >= 0 else 0)
+            is_custom = (self.dict_combo.currentText() != DEFAULT_GLOSSARY_NAME)
+            self.btn_ren_dict.setEnabled(is_custom)
+            self.btn_del_dict.setEnabled(is_custom)
+        finally:
+            self._switching_dict = False
+
+    def _stash_current_table(self):
+        self._store["dictionaries"][self._cur_dict_name] = self._collect_entries()
+
+    def _on_dict_combo_changed(self, new_name: str):
+        if self._switching_dict or not new_name:
+            return
+        self._stash_current_table()
+        self._cur_dict_name = new_name
+        self._store["active"] = new_name
+        self._populate_table(self._store["dictionaries"].get(new_name, []))
+        is_custom = (new_name != DEFAULT_GLOSSARY_NAME)
+        self.btn_ren_dict.setEnabled(is_custom)
+        self.btn_del_dict.setEnabled(is_custom)
+
+    def _create_new_dict(self):
+        name, ok = QInputDialog.getText(self, "قاموس جديد", "أدخل اسم القاموس الجديد (مثال: اسم العمل):")
+        if not ok:
+            return
+        name = (name or "").strip()
+        if not name:
+            return
+        if name in self._store["dictionaries"]:
+            self._on_dict_combo_changed(name)
+            self._refresh_dict_combo(name)
+            return
+        self._stash_current_table()
+        self._store["dictionaries"][name] = []
+        self._cur_dict_name = name
+        self._store["active"] = name
+        self._refresh_dict_combo(name)
+        self._populate_table([])
+
+    def _rename_current_dict(self):
+        if self._cur_dict_name == DEFAULT_GLOSSARY_NAME:
+            return
+        new_name, ok = QInputDialog.getText(self, "إعادة تسمية القاموس", "الاسم الجديد:", text=self._cur_dict_name)
+        if not ok:
+            return
+        new_name = (new_name or "").strip()
+        if not new_name or new_name == self._cur_dict_name or new_name in self._store["dictionaries"]:
+            return
+        self._stash_current_table()
+        entries = self._store["dictionaries"].pop(self._cur_dict_name, [])
+        self._store["dictionaries"][new_name] = entries
+        self._cur_dict_name = new_name
+        self._store["active"] = new_name
+        self._refresh_dict_combo(new_name)
+
+    def _delete_current_dict(self):
+        if self._cur_dict_name == DEFAULT_GLOSSARY_NAME:
+            return
+        ans = QMessageBox.question(
+            self,
+            "حذف القاموس",
+            f"هل تريد حذف القاموس «{self._cur_dict_name}»؟",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if ans != QMessageBox.Yes:
+            return
+        self._store["dictionaries"].pop(self._cur_dict_name, None)
+        self._cur_dict_name = DEFAULT_GLOSSARY_NAME
+        self._store["active"] = DEFAULT_GLOSSARY_NAME
+        self._refresh_dict_combo(DEFAULT_GLOSSARY_NAME)
+        self._populate_table(self._store["dictionaries"].get(DEFAULT_GLOSSARY_NAME, []))
+
+    def _populate_table(self, entries):
+        self.table.setRowCount(0)
+        for it in entries:
+            self._append_entry_row(it)
+
+    def _append_entry_row(self, it):
+        r = self.table.rowCount()
+        self.table.insertRow(r)
+        vals = [
+            it.get("source", ""),
+            it.get("arabic", ""),
+            "، ".join(it.get("variants", [])),
+            it.get("note", ""),
+        ]
+        for c, txt in enumerate(vals):
+            cell = QTableWidgetItem(str(txt))
+            cell.setTextAlignment(Qt.AlignRight | Qt.AlignAbsolute | Qt.AlignVCenter)
+            self.table.setItem(r, c, cell)
+
+    def _add_row(self):
+        self._append_entry_row({"source": "", "arabic": "", "variants": [], "note": ""})
+        r = self.table.rowCount() - 1
+        self.table.scrollToBottom()
+        self.table.setCurrentCell(r, 0)
+        self.table.editItem(self.table.item(r, 0))
+
+    def _delete_selected_rows(self):
+        rows = sorted({idx.row() for idx in self.table.selectionModel().selectedRows()}, reverse=True)
+        for r in rows:
+            self.table.removeRow(r)
+
+    def _filter_rows(self, query: str):
+        q = (query or "").strip().lower()
+        for r in range(self.table.rowCount()):
+            row_txt = " ".join(
+                (self.table.item(r, c).text() if self.table.item(r, c) else "")
+                for c in range(4)
+            ).lower()
+            self.table.setRowHidden(r, bool(q and q not in row_txt))
+
+    def _collect_entries(self) -> list:
+        out = []
+        for r in range(self.table.rowCount()):
+            src = (self.table.item(r, 0).text() if self.table.item(r, 0) else "").strip()
+            ar = (self.table.item(r, 1).text() if self.table.item(r, 1) else "").strip()
+            vars_s = (self.table.item(r, 2).text() if self.table.item(r, 2) else "").strip()
+            note = (self.table.item(r, 3).text() if self.table.item(r, 3) else "").strip()
+            if src or ar:
+                out.append(normalize_glossary_entry({
+                    "source": src,
+                    "arabic": ar,
+                    "variants": vars_s,
+                    "note": note,
+                }))
+        return out
+
+    def _scan_and_unify_chapter(self):
+        entries = self._collect_entries()
+        self._stash_current_table()
+        self._store["active"] = self._cur_dict_name
+        save_glossaries_store(self._store)
+        texts_hist = getattr(self.main_window, "texts_history", {}) or {}
+        if not entries or not texts_hist:
+            QMessageBox.information(self, "فحص الفصل", "أضف مصطلحًا ببدائل خاطئة أولًا ثم افتح فصلًا يحتوي على نصوص.")
+            return
+
+        pending_changes = []
+        for fp, t_list in texts_hist.items():
+            for t_dict in (t_list or []):
+                old_txt = t_dict.get("text", "") or ""
+                issues = find_glossary_issues(old_txt, entries)
+                if not issues:
+                    continue
+                new_txt = apply_glossary_replacements(old_txt, entries)
+                if new_txt != old_txt:
+                    pending_changes.append((fp, t_dict, old_txt, new_txt))
+
+        if not pending_changes:
+            QMessageBox.information(self, "فحص الفصل", f"لم نرصد أي تعارضات مع قاموس «{self._cur_dict_name}» في الفصل الحالي.")
+            return
+
+        ans = QMessageBox.question(
+            self,
+            "توحيد مصطلحات الفصل",
+            f"رصدنا {len(pending_changes)} فقاعة تحتوي على بدائل غير معتمدة.\n"
+            f"هل تريد توحيدها جميعًا حسب قاموس «{self._cur_dict_name}» الآن؟ (يدعم التراجع بـ Ctrl+Z)",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.Yes,
+        )
+        if ans != QMessageBox.Yes:
+            return
+
+        if hasattr(self.main_window, "apply_bulk_text_replacements"):
+            self.main_window.apply_bulk_text_replacements(pending_changes, f"توحيد مصطلحات الفصل حسب قاموس {self._cur_dict_name}")
+        QMessageBox.information(self, "توحيد الفصل", f"وحّدنا المصطلحات في {len(pending_changes)} فقاعة.")
+
+    def _save_and_close(self):
+        self._stash_current_table()
+        self._store["active"] = self._cur_dict_name
+        count = len(self._store["dictionaries"].get(self._cur_dict_name, []))
+        if save_glossaries_store(self._store):
+            if hasattr(self.main_window, "status_bar") and self.main_window.status_bar:
+                self.main_window.status_bar.showMessage(f"حُفظ القاموس «{self._cur_dict_name}» ({count} مصطلح).", 3000)
+            self.accept()
+        else:
+            QMessageBox.warning(self, "تعذّر الحفظ", "تعذّر حفظ ملف القاموس.")
+
+
+# ===========================================================================
+# 3. التدقيق السريع للفصل (Quick Chapter Proofreading)
+# ===========================================================================
+
+def find_tanween_after_alif_issues(text: str) -> bool:
+    if not text:
+        return False
+    return bool(_TANWEEN_AFTER_ALIF_RE.search(text))
+
+
+def fix_tanween_after_alif(text: str) -> str:
+    if not text:
+        return text
+    return _TANWEEN_AFTER_ALIF_RE.sub("\\1\u064b\u0627", text)
+
+
+def _flatten_single_line(text: str) -> str:
+    """دمج الأسطر المكسورة بمسافة واحدة لعرض نص الفقاعة في سطر متّصل."""
+    return re.sub(r"\s*\r?\n+\s*", " ", str(text or "")).strip()
+
+
+def _get_cleaner_module():
+    mod = sys.modules.get("cleaner")
+    if mod is not None and hasattr(mod, "TranslationSuggestionWorker"):
+        return mod
+    main_mod = sys.modules.get("__main__")
+    if main_mod is not None and hasattr(main_mod, "TranslationSuggestionWorker"):
+        return main_mod
+    return None
+
+
+class QuickProofreadDialog(QDialog):
+    """شاشة التدقيق السريع للفصل مع الإرساء أسفل البرنامج، نص المصدر، سطر متّصل، ملاحظات القاموس، واقتراح الترجمة."""
+
+    def __init__(self, main_window, parent=None):
+        super().__init__(parent or main_window)
+        self.main_window = main_window
+        self.setWindowTitle("التدقيق السريع للفصل — المُطَرِّس")
+        self.setWindowFlags(
+            Qt.Window
+            | Qt.WindowMinimizeButtonHint
+            | Qt.WindowMaximizeButtonHint
+            | Qt.WindowCloseButtonHint
+        )
+        self.setSizeGripEnabled(True)
+        self.setLayoutDirection(Qt.RightToLeft)
+        self.resize(1060, 660)
+
+        self._is_docked = False
+        self._saved_floating_geo = None
+        self._glossary_name = get_active_glossary_name()
+        self._glossary = get_active_glossary_entries()
+        self._rows_meta = []
+        self._page_img_cache = {}
+        self._last_preview_pm = None
+        self._active_workers = []
+        self._updating_table = False
+        self._resizing_cols = False
+
+        self._dialog_layout = QVBoxLayout(self)
+        self._dialog_layout.setContentsMargins(0, 0, 0, 0)
+        self._dialog_layout.setSpacing(0)
+
+        self.content_widget = QWidget(self)
+        self.content_widget.setLayoutDirection(Qt.RightToLeft)
+        self._dialog_layout.addWidget(self.content_widget)
+
+        self._collect_chapter_texts()
+        self._build_ui()
+        self._populate_table()
+        if self._rows_meta:
+            self.table.setCurrentCell(0, 2)
+            self._update_bubble_preview(0)
+        install_rtl_button_icon_fix(self)
+
+    def _build_chapter_source_ocr_lookup(self):
+        """جمع نصوص المصدر (OCR) لكل صفحة من جدول المطابقة الحيّ أو ملفات الكاش في مجلد الفصل."""
+        images_list = getattr(self.main_window, "images_list", []) or []
+        by_fname = {}
+        by_pnum = {}
+
+        if not images_list:
+            return by_fname, by_pnum
+
+        first_dir = os.path.dirname(os.path.abspath(images_list[0]))
+
+        def _add_rec(fname, pnum, text, bbox=None):
+            t_clean = _flatten_single_line(text)
+            if not t_clean:
+                return
+            rec = {"text": t_clean, "bbox": bbox}
+            if fname:
+                by_fname.setdefault(str(fname), []).append(rec)
+            if pnum is not None:
+                try:
+                    by_pnum.setdefault(int(pnum), []).append(rec)
+                except Exception:
+                    pass
+
+        # 1. نتائج جدول المطابقة الحيّة إن كانت لنفس الفصل
+        align_dlg = getattr(self.main_window, "subtitle_align_dialog", None)
+        if align_dlg is not None:
+            res_dir = getattr(align_dlg, "_results_chapter_dir", "") or ""
+            if not res_dir or os.path.abspath(res_dir) == first_dir:
+                for r in (getattr(align_dlg, "alignment_results", None) or []):
+                    if r.get("status") == "ANIME_ONLY":
+                        continue
+                    _add_rec(r.get("file_name") or os.path.basename(str(r.get("file_path") or "")), r.get("page"), r.get("manga_jp", ""), r.get("bbox"))
+
+        # 2. كاش المطابقة على القرص (إن لم نجد نتائج حيّة)
+        align_cache_p = os.path.join(first_dir, ".cleanmanga_sub_align_cache.json")
+        if not by_fname and not by_pnum and os.path.exists(align_cache_p):
+            try:
+                with open(align_cache_p, "r", encoding="utf-8") as f:
+                    cdata = json.load(f) or {}
+                for r in (cdata.get("results") or []):
+                    if r.get("status") == "ANIME_ONLY":
+                        continue
+                    _add_rec(r.get("file_name") or os.path.basename(str(r.get("file_path") or "")), r.get("page"), r.get("manga_jp", ""), r.get("bbox"))
+            except Exception:
+                pass
+
+        # 3. كاش OCR الخام على القرص
+        ocr_cache_p = os.path.join(first_dir, ".cleanmanga_ocr_cache.json")
+        if os.path.exists(ocr_cache_p):
+            try:
+                with open(ocr_cache_p, "r", encoding="utf-8") as f:
+                    raw = json.load(f) or {}
+                for key, pdata in raw.items():
+                    if not isinstance(pdata, dict):
+                        continue
+                    bubbles = pdata.get("bubbles") or []
+                    is_num_key = str(key).isdigit()
+                    for b in bubbles:
+                        if not isinstance(b, dict):
+                            continue
+                        _add_rec(
+                            "" if is_num_key else key,
+                            int(key) if is_num_key else None,
+                            b.get("jp_text", ""),
+                            b.get("box_rect") or b.get("bbox"),
+                        )
+            except Exception:
+                pass
+
+        return by_fname, by_pnum
+
+    @staticmethod
+    def _match_source_text_for_bubble(t_dict, b_idx_0, page_ocr_recs, page_bubble_count):
+        direct = _flatten_single_line(t_dict.get("ocr_text") or t_dict.get("manga_jp") or "")
+        if direct:
+            return direct
+        if not page_ocr_recs:
+            return ""
+        bw = float(t_dict.get("width", 140) or 140)
+        cx = float(t_dict.get("center_x", float(t_dict.get("x", 0)) + bw * 0.5))
+        cy = float(t_dict.get("center_y", float(t_dict.get("y", 0)) + 30.0))
+        best_txt = ""
+        best_dist = float("inf")
+        tol = max(160.0, bw * 1.15)
+        for rec in page_ocr_recs:
+            bb = rec.get("bbox")
+            if isinstance(bb, (list, tuple)) and len(bb) >= 4:
+                bx, by, rw, rh = float(bb[0]), float(bb[1]), float(bb[2]), float(bb[3])
+                rcx, rcy = bx + rw * 0.5, by + rh * 0.5
+                d = math.hypot(cx - rcx, cy - rcy)
+                if d < best_dist and d <= max(tol, max(rw, rh) * 0.9):
+                    best_dist = d
+                    best_txt = rec["text"]
+        if best_txt:
+            return best_txt
+        if len(page_ocr_recs) == page_bubble_count and 0 <= b_idx_0 < len(page_ocr_recs):
+            return page_ocr_recs[b_idx_0]["text"]
+        return ""
+
+    def _collect_chapter_texts(self):
+        self._rows_meta = []
+        images_list = getattr(self.main_window, "images_list", []) or []
+        texts_hist = getattr(self.main_window, "texts_history", {}) or {}
+        by_fname, by_pnum = self._build_chapter_source_ocr_lookup()
+
+        for p_idx, fp in enumerate(images_list, start=1):
+            t_list = texts_hist.get(fp, []) or []
+            fname = os.path.basename(fp)
+            stem_nums = re.findall(r"\d+", os.path.splitext(fname)[0])
+            file_pnum = int(stem_nums[-1]) if stem_nums else p_idx
+            page_recs = by_fname.get(fname) or by_pnum.get(p_idx) or by_pnum.get(file_pnum) or []
+
+            for b_idx, t_dict in enumerate(t_list, start=1):
+                raw_txt = str(t_dict.get("text", "") or "")
+                flat_txt = _flatten_single_line(raw_txt)
+                src_txt = self._match_source_text_for_bubble(t_dict, b_idx - 1, page_recs, len(t_list))
+                note_txt = str(t_dict.get("proofread_note", "") or "").strip()
+                self._rows_meta.append({
+                    "fp": fp,
+                    "page_num": p_idx,
+                    "bubble_num": b_idx,
+                    "bubble_code": f"P{p_idx}-B{b_idx}",
+                    "t_dict": t_dict,
+                    "source_text": src_txt,
+                    "orig_raw_text": raw_txt,
+                    "orig_flat_text": flat_txt,
+                    "cur_flat_text": flat_txt,
+                    "orig_note": note_txt,
+                    "cur_note": note_txt,
+                })
+
+    def refresh_from_chapter(self):
+        self._glossary_name = get_active_glossary_name()
+        self._glossary = get_active_glossary_entries()
+        if hasattr(self, "btn_glossary") and self.btn_glossary is not None:
+            self.btn_glossary.setText(f"القاموس: {self._glossary_name}")
+        self._collect_chapter_texts()
+        self._populate_table()
+        if self._rows_meta:
+            self.table.setCurrentCell(0, 2)
+            self._update_bubble_preview(0)
+        self._fit_table_columns()
+
+    def _compute_row_warnings(self, text: str) -> str:
+        warns = []
+        for bad, ar in find_glossary_issues(text, self._glossary):
+            warns.append(f"«{bad}» ← «{ar}»")
+        return " | ".join(warns)
+
+    def _format_note_cell(self, meta):
+        user_note = (meta.get("cur_note") or "").strip()
+        w_str = self._compute_row_warnings(meta.get("cur_flat_text", ""))
+        if user_note:
+            return user_note, QColor("#67e8f9"), Qt.AlignRight | Qt.AlignAbsolute | Qt.AlignVCenter, bool(w_str)
+        if w_str:
+            return w_str, QColor("#fbbf24"), Qt.AlignRight | Qt.AlignAbsolute | Qt.AlignVCenter, True
+        return "—", QColor("#475569"), Qt.AlignCenter, False
+
+    def _build_ui(self):
+        self.root_layout = QVBoxLayout(self.content_widget)
+        self.root_layout.setContentsMargins(12, 10, 12, 10)
+        self.root_layout.setSpacing(8)
+
+        top_bar = QHBoxLayout()
+        top_bar.setSpacing(8)
+
+        self.search_edit = QLineEdit()
+        self.search_edit.setFixedHeight(30)
+        self.search_edit.setPlaceholderText("ابحث في المصدر أو النص أو الملاحظات...")
+        self.search_edit.textChanged.connect(self._apply_filters)
+        top_bar.addWidget(self.search_edit, 1)
+
+        self.only_warn_cb = QCheckBox("التنبيهات والملاحظات فقط")
+        self.only_warn_cb.toggled.connect(self._apply_filters)
+        top_bar.addWidget(self.only_warn_cb)
+
+        self.btn_glossary = QPushButton(f"القاموس: {self._glossary_name}")
+        self.btn_glossary.setIcon(svg_icon("book-open", "#d8b4fe", 13))
+        self.btn_glossary.setIconSize(QSize(13, 13))
+        self.btn_glossary.setFixedHeight(30)
+        set_widget_variant(self.btn_glossary, "secondary")
+        self.btn_glossary.setToolTip("فتح القاموس العام أو التبديل إلى قاموس مخصّص وتحديث التنبيهات فورًا")
+        self.btn_glossary.clicked.connect(self._open_glossary_shortcut)
+        top_bar.addWidget(self.btn_glossary)
+
+        self.lbl_summary = QLabel("")
+        self.lbl_summary.setStyleSheet(
+            "background-color: #1e293b; border: 1px solid #334155; border-radius: 12px; "
+            "padding: 3px 11px; color: #7dd3fc; font-weight: 700; font-size: 12px;"
+        )
+        top_bar.addWidget(self.lbl_summary)
+
+        # أزرار الإرساء أسفل البرنامج / الفصل في نافذة مستقلة / الإغلاق
+        self.btn_dock_bottom = QPushButton("")
+        self.btn_dock_bottom.setIcon(svg_icon("panel-bottom", "#90caf9", 15))
+        self.btn_dock_bottom.setIconSize(QSize(15, 15))
+        self.btn_dock_bottom.setFixedSize(30, 30)
+        set_widget_variant(self.btn_dock_bottom, "secondary")
+        self.btn_dock_bottom.setToolTip("تصغير وإرساء أسفل الشاشة الرئيسية")
+        self.btn_dock_bottom.clicked.connect(lambda: self.set_docked_mode(True))
+        top_bar.addWidget(self.btn_dock_bottom)
+
+        self.btn_undock = QPushButton("")
+        self.btn_undock.setIcon(svg_icon("external-link", "#ffffff", 14))
+        self.btn_undock.setIconSize(QSize(14, 14))
+        self.btn_undock.setFixedSize(30, 30)
+        set_widget_variant(self.btn_undock, "secondary")
+        self.btn_undock.setToolTip("فصل وتكبير في نافذة مستقلة")
+        self.btn_undock.clicked.connect(lambda: self.set_docked_mode(False))
+        self.btn_undock.setVisible(False)
+        top_bar.addWidget(self.btn_undock)
+
+        self.btn_close_dock = QPushButton("")
+        self.btn_close_dock.setIcon(svg_icon("x", "#fca5a5", 14))
+        self.btn_close_dock.setIconSize(QSize(14, 14))
+        self.btn_close_dock.setFixedSize(30, 30)
+        set_widget_variant(self.btn_close_dock, "danger-ghost")
+        self.btn_close_dock.setToolTip("إغلاق شريط التدقيق السريع")
+        self.btn_close_dock.clicked.connect(self.hide_docked_panel)
+        self.btn_close_dock.setVisible(False)
+        top_bar.addWidget(self.btn_close_dock)
+
+        self.root_layout.addLayout(top_bar)
+
+        self.splitter = QSplitter(Qt.Horizontal)
+        self.splitter.setHandleWidth(6)
+        self.splitter.setStyleSheet("""
+            QSplitter::handle {
+                background-color: #262e42;
+                border-radius: 3px;
+                margin: 2px 1px;
+            }
+            QSplitter::handle:hover {
+                background-color: #3b82f6;
+            }
+        """)
+
+        # جدول التدقيق (4 أعمدة مدمجة ومقيدة داخل عرض الجدول)
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(["الفقاعة", "نص المصدر", "نص الفقاعة", "الملاحظات والقاموس"])
+        self.table.setLayoutDirection(Qt.RightToLeft)
+        self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setAlternatingRowColors(True)
+        self.table.setShowGrid(True)
+        self.table.setWordWrap(True)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._show_context_menu)
+        self.table.setStyleSheet("""
+            QTableWidget {
+                background-color: #141822;
+                alternate-background-color: #1b202e;
+                gridline-color: #2b3448;
+                border: 1px solid #2d364d;
+                border-radius: 7px;
+                font-size: 13px;
+                color: #edf2f7;
+            }
+            QTableWidget::item {
+                padding: 7px 9px;
+                border-bottom: 1px solid #262e42;
+            }
+            QTableWidget::item:selected {
+                background-color: #1e40af;
+                color: #ffffff;
+            }
+            QHeaderView::section {
+                background-color: #222839;
+                color: #93c5fd;
+                font-weight: 700;
+                font-size: 12px;
+                padding: 7px 8px;
+                border: none;
+                border-bottom: 1px solid #35405c;
+                border-left: 1px solid #2b3448;
+            }
+        """)
+        hdr = self.table.horizontalHeader()
+        hdr.setDefaultAlignment(Qt.AlignCenter)
+        hdr.setMinimumSectionSize(44)
+        hdr.setSectionResizeMode(0, QHeaderView.Interactive)
+        hdr.setSectionResizeMode(1, QHeaderView.Interactive)
+        hdr.setSectionResizeMode(2, QHeaderView.Interactive)
+        hdr.setSectionResizeMode(3, QHeaderView.Interactive)
+        hdr.setStretchLastSection(False)
+        self.table.setColumnWidth(0, 76)
+        self.table.setColumnWidth(1, 175)
+        self.table.setColumnWidth(2, 290)
+        self.table.setColumnWidth(3, 140)
+        hdr.sectionResized.connect(self._on_header_section_resized)
+        self.table.itemChanged.connect(self._on_cell_edited)
+        self.table.currentCellChanged.connect(self._on_row_selected)
+        self.splitter.addWidget(self.table)
+        self.splitter.splitterMoved.connect(lambda _p, _i: (self._fit_table_columns(), self._rescale_preview()))
+
+        # لوحة المعاينة الجانبية (أوسع لعرض المشهد المحيط بالفقاعة)
+        self.prev_grp = QGroupBox("معاينة اللوحة والفقاعة")
+        prev_l = QVBoxLayout(self.prev_grp)
+        prev_l.setContentsMargins(8, 12, 8, 8)
+        prev_l.setSpacing(8)
+        self.preview_lbl = QLabel("اختر صفًّا من الجدول لمعاينة موضعه في اللوحة.")
+        self.preview_lbl.setAlignment(Qt.AlignCenter)
+        self.preview_lbl.setMinimumSize(280, 280)
+        self.preview_lbl.setWordWrap(True)
+        self.preview_lbl.setStyleSheet(
+            "background-color: #0d1119; border: 1px solid #2d364d; border-radius: 7px; "
+            "color: #94a3b8; padding: 6px;"
+        )
+        prev_l.addWidget(self.preview_lbl, 1)
+
+        btn_jump = QPushButton("فتح الصفحة وتحديد الفقاعة")
+        btn_jump.setIcon(svg_icon("external-link", "#e2e8f0", 13))
+        btn_jump.setIconSize(QSize(13, 13))
+        btn_jump.setFixedHeight(32)
+        set_widget_variant(btn_jump, "secondary")
+        btn_jump.clicked.connect(self._jump_to_selected_bubble)
+        prev_l.addWidget(btn_jump)
+        self.splitter.addWidget(self.prev_grp)
+        self.splitter.setStretchFactor(0, 3)
+        self.splitter.setStretchFactor(1, 2)
+        self.splitter.setSizes([690, 340])
+        self.root_layout.addWidget(self.splitter, 1)
+
+        self.bot_bar_widget = QWidget()
+        bot = QHBoxLayout(self.bot_bar_widget)
+        bot.setContentsMargins(0, 0, 0, 0)
+        bot.setSpacing(8)
+
+        hint_lbl = QLabel("انقر بالزر الأيمن على أي صف لاقتراح ترجمة أو نسخ المصدر، واكتب ملاحظاتك مباشرةً في العمود الأخير.")
+        hint_lbl.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        bot.addWidget(hint_lbl)
+        bot.addStretch()
+
+        self.btn_save = QPushButton("حفظ وتطبيق التعديلات")
+        self.btn_save.setIcon(svg_icon("save", "#ffffff", 13))
+        self.btn_save.setIconSize(QSize(13, 13))
+        self.btn_save.setFixedHeight(32)
+        set_widget_variant(self.btn_save, "primary")
+        self.btn_save.clicked.connect(self._save_and_apply)
+
+        self.btn_close = QPushButton("إغلاق")
+        self.btn_close.setFixedHeight(32)
+        set_widget_variant(self.btn_close, "secondary")
+        self.btn_close.clicked.connect(self._on_close_clicked)
+
+        bot.addWidget(self.btn_save)
+        bot.addWidget(self.btn_close)
+        self.root_layout.addWidget(self.bot_bar_widget)
+
+    def _on_row_selected(self, r, _c, _pr, _pc):
+        self._update_bubble_preview(r)
+        if self._is_docked and 0 <= r < len(self._rows_meta):
+            self._jump_to_selected_bubble(row_override=r)
+
+    def _open_glossary_shortcut(self):
+        dlg = SeriesGlossaryDialog(self.main_window, parent=self)
+        dlg.exec_()
+        self._glossary_name = get_active_glossary_name()
+        self._glossary = get_active_glossary_entries()
+        self.btn_glossary.setText(f"القاموس: {self._glossary_name}")
+        self._refresh_note_warnings()
+
+    def _refresh_note_warnings(self):
+        self._updating_table = True
+        warn_count = 0
+        for r, meta in enumerate(self._rows_meta):
+            txt, fg, align, has_w = self._format_note_cell(meta)
+            it_w = self.table.item(r, 3)
+            if it_w is not None:
+                it_w.setText(txt)
+                it_w.setForeground(fg)
+                it_w.setTextAlignment(align)
+            if has_w or (meta.get("cur_note") or "").strip():
+                warn_count += 1
+        self._updating_table = False
+        self.lbl_summary.setText(f"{len(self._rows_meta)} فقاعة | {warn_count} تنبيه/ملاحظة")
+        self._apply_filters()
+
+    def is_docked(self) -> bool:
+        return bool(self._is_docked)
+
+    def set_docked_mode(self, docked: bool):
+        docked = bool(docked)
+        dock_host = getattr(self.main_window, "align_dock_host", None)
+        dock_layout = getattr(self.main_window, "align_dock_layout", None)
+        if docked and (dock_host is None or dock_layout is None):
+            return
+        if docked == self._is_docked:
+            self.show_in_current_mode()
+            return
+
+        self._is_docked = docked
+        if docked:
+            # إخفاء جدول المطابقة إن كان مرسىً في نفس المكان
+            align_dlg = getattr(self.main_window, "subtitle_align_dialog", None)
+            if align_dlg is not None and hasattr(align_dlg, "is_docked") and align_dlg.is_docked():
+                align_dlg.hide_docked_panel()
+            while dock_layout.count():
+                old_it = dock_layout.takeAt(0)
+                if old_it and old_it.widget() is not None and old_it.widget() is not self.content_widget:
+                    dock_layout.removeWidget(old_it.widget())
+            self._saved_floating_geo = self.saveGeometry()
+            self._dialog_layout.removeWidget(self.content_widget)
+            self.hide()
+            dock_layout.addWidget(self.content_widget)
+            self.root_layout.setContentsMargins(6, 4, 6, 4)
+            self.root_layout.setSpacing(4)
+            self.prev_grp.setVisible(False)
+            self.btn_dock_bottom.setVisible(False)
+            self.btn_undock.setVisible(True)
+            self.btn_close_dock.setVisible(True)
+            self.btn_close.setVisible(False)
+            dock_host.setVisible(True)
+            v_split = getattr(self.main_window, "outer_v_splitter", None)
+            if v_split is not None:
+                total_h = max(540, v_split.height())
+                dock_h = max(210, min(320, int(total_h * 0.34)))
+                v_split.setSizes([max(260, total_h - dock_h), dock_h])
+        else:
+            dock_layout.removeWidget(self.content_widget)
+            dock_host.setVisible(False)
+            self._dialog_layout.addWidget(self.content_widget)
+            self.root_layout.setContentsMargins(12, 10, 12, 10)
+            self.root_layout.setSpacing(8)
+            self.prev_grp.setVisible(True)
+            self.btn_dock_bottom.setVisible(True)
+            self.btn_undock.setVisible(False)
+            self.btn_close_dock.setVisible(False)
+            self.btn_close.setVisible(True)
+            if self._saved_floating_geo is not None:
+                self.restoreGeometry(self._saved_floating_geo)
+            self.show()
+            self.raise_()
+            self.activateWindow()
+        self._fit_table_columns()
+
+    def hide_docked_panel(self):
+        dock_host = getattr(self.main_window, "align_dock_host", None)
+        dock_layout = getattr(self.main_window, "align_dock_layout", None)
+        if dock_layout is not None:
+            dock_layout.removeWidget(self.content_widget)
+        if dock_host is not None:
+            dock_host.setVisible(False)
+        self._is_docked = False
+        self._dialog_layout.addWidget(self.content_widget)
+        self.prev_grp.setVisible(True)
+        self.btn_dock_bottom.setVisible(True)
+        self.btn_undock.setVisible(False)
+        self.btn_close_dock.setVisible(False)
+        self.btn_close.setVisible(True)
+
+    def show_in_current_mode(self):
+        if self._is_docked:
+            dock_host = getattr(self.main_window, "align_dock_host", None)
+            if dock_host is not None:
+                dock_host.setVisible(True)
+                v_split = getattr(self.main_window, "outer_v_splitter", None)
+                if v_split is not None:
+                    sizes = v_split.sizes()
+                    if len(sizes) >= 2 and sizes[1] < 175:
+                        total_h = max(540, sum(sizes))
+                        dock_h = max(210, min(320, int(total_h * 0.34)))
+                        v_split.setSizes([max(260, total_h - dock_h), dock_h])
+        else:
+            self.show()
+            self.raise_()
+            self.activateWindow()
+        self._fit_table_columns()
+
+    def _on_close_clicked(self):
+        self._cancel_workers()
+        if self._is_docked:
+            self.hide_docked_panel()
+        else:
+            self.reject()
+
+    def closeEvent(self, event):
+        self._cancel_workers()
+        super().closeEvent(event)
+
+    def _cancel_workers(self):
+        for w in list(self._active_workers):
+            try:
+                if w.isRunning():
+                    w.wait(250)
+            except Exception:
+                pass
+        self._active_workers.clear()
+
+    def _col_min_widths(self):
+        return (72, 120, 180, 130)
+
+    def _fit_table_columns(self):
+        """إبقاء مجموع عروض الأعمدة مطابقًا لعرض الجدول المرئي كي لا يخرج أي عمود من الشاشة."""
+        if getattr(self, "_resizing_cols", False):
+            return
+        vp_w = self.table.viewport().width()
+        if vp_w < 420:
+            return
+        mins = self._col_min_widths()
+        cur = [max(mins[i], self.table.columnWidth(i)) for i in range(4)]
+        total = sum(cur)
+        diff = vp_w - total
+        if abs(diff) <= 1:
+            return
+        self._resizing_cols = True
+        try:
+            order = (2, 1, 3, 0)
+            for idx in order:
+                if diff == 0:
+                    break
+                if diff > 0:
+                    cur[idx] += diff
+                    diff = 0
+                else:
+                    room = cur[idx] - mins[idx]
+                    take = min(room, -diff)
+                    cur[idx] -= take
+                    diff += take
+            for i, w in enumerate(cur):
+                self.table.setColumnWidth(i, int(w))
+        finally:
+            self._resizing_cols = False
+
+    def _on_header_section_resized(self, logical_idx, old_sz, new_sz):
+        if getattr(self, "_resizing_cols", False):
+            return
+        vp_w = self.table.viewport().width()
+        if vp_w < 420:
+            return
+        mins = self._col_min_widths()
+        neighbor = logical_idx + 1 if logical_idx < 3 else logical_idx - 1
+        delta = new_sz - old_sz
+        if delta == 0:
+            return
+        self._resizing_cols = True
+        try:
+            if new_sz < mins[logical_idx]:
+                new_sz = mins[logical_idx]
+                delta = new_sz - old_sz
+                self.table.setColumnWidth(logical_idx, new_sz)
+            cur = [self.table.columnWidth(i) for i in range(4)]
+            target_n = cur[neighbor] - delta
+            if target_n < mins[neighbor]:
+                overflow = mins[neighbor] - target_n
+                target_n = mins[neighbor]
+                new_sz = max(mins[logical_idx], new_sz - overflow)
+                self.table.setColumnWidth(logical_idx, new_sz)
+            self.table.setColumnWidth(neighbor, target_n)
+            total_now = sum(self.table.columnWidth(i) for i in range(4))
+            rem = vp_w - total_now
+            if rem != 0:
+                adj = 2 if logical_idx != 2 else 1
+                self.table.setColumnWidth(adj, max(mins[adj], self.table.columnWidth(adj) + rem))
+        finally:
+            self._resizing_cols = False
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._fit_table_columns()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_table_columns()
+        self._rescale_preview()
+
+    def _populate_table(self):
+        self._updating_table = True
+        self.table.setRowCount(len(self._rows_meta))
+        warn_count = 0
+        prev_page = None
+        for r, meta in enumerate(self._rows_meta):
+            p_num = meta["page_num"]
+
+            # 0. الفقاعة (مطابق لجدول المطابقة P1-B1)
+            it_code = QTableWidgetItem(meta["bubble_code"])
+            it_code.setFlags(it_code.flags() & ~Qt.ItemIsEditable)
+            it_code.setTextAlignment(Qt.AlignCenter)
+            f_c = QFont("Arial", 10, QFont.Bold)
+            it_code.setFont(f_c)
+            it_code.setForeground(QColor("#90caf9"))
+            if p_num != prev_page:
+                it_code.setBackground(QColor("#1e293b"))
+                prev_page = p_num
+
+            # 1. نص المصدر (للقراءة فقط، سطر متّصل)
+            src_txt = meta.get("source_text") or ""
+            it_src = QTableWidgetItem(src_txt if src_txt else "—")
+            it_src.setFlags(it_src.flags() & ~Qt.ItemIsEditable)
+            it_src.setTextAlignment(Qt.AlignRight | Qt.AlignAbsolute | Qt.AlignVCenter if src_txt else Qt.AlignCenter)
+            it_src.setForeground(QColor("#cbd5e1") if src_txt else QColor("#475569"))
+
+            # 2. نص الفقاعة (قابل للتعديل، معروض كسطر متّصل بلا تقطيع أسطر)
+            it_t = QTableWidgetItem(meta["cur_flat_text"])
+            it_t.setTextAlignment(Qt.AlignRight | Qt.AlignAbsolute | Qt.AlignVCenter)
+
+            # 3. الملاحظات والقاموس (قابل للتحرير من المدقّق)
+            note_disp, note_fg, note_align, has_w = self._format_note_cell(meta)
+            it_w = QTableWidgetItem(note_disp)
+            it_w.setTextAlignment(note_align)
+            it_w.setForeground(note_fg)
+            if has_w or (meta.get("cur_note") or "").strip():
+                warn_count += 1
+
+            self.table.setItem(r, 0, it_code)
+            self.table.setItem(r, 1, it_src)
+            self.table.setItem(r, 2, it_t)
+            self.table.setItem(r, 3, it_w)
+        self.table.resizeRowsToContents()
+        for r in range(self.table.rowCount()):
+            self.table.setRowHeight(r, max(38, self.table.rowHeight(r) + 12))
+        self._updating_table = False
+        self.lbl_summary.setText(f"{len(self._rows_meta)} فقاعة | {warn_count} تنبيه/ملاحظة")
+        self._apply_filters()
+
+    def _on_cell_edited(self, item):
+        if self._updating_table:
+            return
+        r = item.row()
+        col = item.column()
+        if not (0 <= r < len(self._rows_meta)):
+            return
+        meta = self._rows_meta[r]
+        if col == 2:
+            new_flat = _flatten_single_line(item.text())
+            meta["cur_flat_text"] = new_flat
+            self._updating_table = True
+            if item.text() != new_flat:
+                item.setText(new_flat)
+            n_disp, n_fg, n_align, _ = self._format_note_cell(meta)
+            w_item = self.table.item(r, 3)
+            if w_item is not None and not (meta.get("cur_note") or "").strip():
+                w_item.setText(n_disp)
+                w_item.setTextAlignment(n_align)
+                w_item.setForeground(n_fg)
+            self._updating_table = False
+        elif col == 3:
+            raw_note = item.text().strip()
+            if raw_note == "—":
+                raw_note = ""
+            # تجنّب تحويل نص التنبيه التلقائي إلى ملاحظة مخصّصة إن لم يتغيّر عن التنبيه
+            auto_w = self._compute_row_warnings(meta.get("cur_flat_text", ""))
+            meta["cur_note"] = "" if (raw_note == auto_w and not meta.get("cur_note")) else raw_note
+            self._updating_table = True
+            n_disp, n_fg, n_align, _ = self._format_note_cell(meta)
+            item.setText(n_disp)
+            item.setTextAlignment(n_align)
+            item.setForeground(n_fg)
+            self._updating_table = False
+        else:
+            return
+
+        warn_count = sum(
+            1 for m in self._rows_meta
+            if self._compute_row_warnings(m["cur_flat_text"]) or (m.get("cur_note") or "").strip()
+        )
+        self.lbl_summary.setText(f"{len(self._rows_meta)} فقاعة | {warn_count} تنبيه/ملاحظة")
+
+    def _apply_filters(self):
+        q = self.search_edit.text().strip().lower()
+        only_w = self.only_warn_cb.isChecked()
+        for r, meta in enumerate(self._rows_meta):
+            txt_l = meta["cur_flat_text"].lower()
+            src_l = (meta.get("source_text") or "").lower()
+            note_l = (meta.get("cur_note") or "").lower()
+            code_l = meta.get("bubble_code", "").lower()
+            w_str = self._compute_row_warnings(meta["cur_flat_text"])
+            hide = False
+            if q and q not in txt_l and q not in src_l and q not in note_l and q not in code_l and q not in w_str.lower():
+                hide = True
+            if only_w and not w_str and not note_l:
+                hide = True
+            self.table.setRowHidden(r, hide)
+
+    def _show_context_menu(self, pos):
+        item = self.table.itemAt(pos)
+        if not item:
+            return
+        row = item.row()
+        if not (0 <= row < len(self._rows_meta)):
+            return
+        self.table.selectRow(row)
+        meta = self._rows_meta[row]
+
+        menu = QMenu(self)
+        menu.setLayoutDirection(Qt.RightToLeft)
+        act_suggest = menu.addAction(svg_icon("sparkles", "#fde68a", 14), "اقتراح ترجمة")
+        act_jump = menu.addAction(svg_icon("external-link", "#93c5fd", 14), "فتح الصفحة وتحديد الفقاعة")
+        act_copy_src = None
+        if meta.get("source_text"):
+            act_copy_src = menu.addAction(svg_icon("copy", "#cbd5e1", 14), "نسخ نص المصدر")
+
+        chosen = menu.exec_(self.table.viewport().mapToGlobal(pos))
+        if chosen is None:
+            return
+        if chosen == act_suggest:
+            self._suggest_translation_for_row(row)
+        elif chosen == act_jump:
+            self._jump_to_selected_bubble(row_override=row)
+        elif act_copy_src is not None and chosen == act_copy_src:
+            QApplication.clipboard().setText(meta["source_text"])
+
+    def _suggest_translation_for_row(self, row: int):
+        if not (0 <= row < len(self._rows_meta)):
+            return
+        meta = self._rows_meta[row]
+        src_txt = (meta.get("source_text") or "").strip()
+        if not src_txt:
+            QMessageBox.information(self, "اقتراح ترجمة", "لا يوجد نص مصدر مستخرج لهذه الفقاعة بعد.")
+            return
+        if not confirm_ai_first_use("ai_translation", parent=self):
+            return
+        cm = _get_cleaner_module()
+        if cm is None:
+            QMessageBox.warning(self, "اقتراح ترجمة", "تعذّر الوصول إلى خدمة اقتراح الترجمة.")
+            return
+
+        prev_lines = [m["source_text"] for m in self._rows_meta[max(0, row - 4):row] if m.get("source_text")]
+        next_lines = [m["source_text"] for m in self._rows_meta[row + 1:row + 5] if m.get("source_text")]
+        api_cfg = None
+        try:
+            api_mod = getattr(cm, "api_translator", None)
+            if api_mod is not None:
+                api_cfg = api_mod.load_api_translation_config()
+        except Exception:
+            api_cfg = None
+
+        session_key = ""
+        try:
+            imgs = getattr(self.main_window, "images_list", None) or []
+            if imgs:
+                session_key = os.path.dirname(os.path.abspath(imgs[0]))
+        except Exception:
+            session_key = ""
+
+        if hasattr(self.main_window, "status_bar") and self.main_window.status_bar:
+            self.main_window.status_bar.showMessage("جارٍ اقتراح الترجمة للفقاعة...", 4000)
+
+        worker = cm.TranslationSuggestionWorker(
+            row, src_txt,
+            prev_lines=prev_lines,
+            next_lines=next_lines,
+            api_cfg=api_cfg,
+            session_key=session_key,
+            parent=self,
+        )
+        worker.suggestion_ready.connect(self._on_suggestion_ready)
+        worker.finished.connect(lambda w=worker: self._active_workers.remove(w) if w in self._active_workers else None)
+        self._active_workers.append(worker)
+        worker.start()
+
+    def _on_suggestion_ready(self, row_idx: int, trans_text: str, err_msg: str):
+        if not (0 <= row_idx < len(self._rows_meta)):
+            return
+        if err_msg and not trans_text:
+            QMessageBox.warning(self, "اقتراح ترجمة", f"تعذّر جلب اقتراح الترجمة:\n{err_msg}")
+            return
+        if not trans_text:
+            return
+        flat_tr = _flatten_single_line(trans_text)
+        meta = self._rows_meta[row_idx]
+        meta["cur_flat_text"] = flat_tr
+        self._updating_table = True
+        it_t = self.table.item(row_idx, 2)
+        if it_t is not None:
+            it_t.setText(flat_tr)
+        self._updating_table = False
+        self._refresh_note_warnings()
+        if hasattr(self.main_window, "status_bar") and self.main_window.status_bar:
+            self.main_window.status_bar.showMessage(f"أُدرج اقتراح الترجمة في {meta['bubble_code']} — راجعه قبل الحفظ.", 4500)
+
+    def _rescale_preview(self):
+        if self._last_preview_pm is not None and not self._last_preview_pm.isNull():
+            sz = self.preview_lbl.size()
+            if sz.width() > 20 and sz.height() > 20:
+                self.preview_lbl.setPixmap(self._last_preview_pm.scaled(sz, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+
+    def _update_bubble_preview(self, row: int):
+        if not (0 <= row < len(self._rows_meta)):
+            return
+        meta = self._rows_meta[row]
+        fp = meta["fp"]
+        t_dict = meta["t_dict"]
+        if fp not in self._page_img_cache:
+            self._page_img_cache[fp] = _read_bgr_unicode(fp)
+        img = self._page_img_cache.get(fp)
+        if img is None:
+            self._last_preview_pm = None
+            self.preview_lbl.setText("تعذّر تحميل معاينة الصفحة.")
+            return
+        h, w = img.shape[:2]
+        bw = float(t_dict.get("width", 140) or 140)
+        bh_est = max(60.0, min(260.0, bw * 0.85))
+        cx = float(t_dict.get("center_x", float(t_dict.get("x", w * 0.5)) + bw * 0.5))
+        cy = float(t_dict.get("center_y", float(t_dict.get("y", h * 0.5)) + bh_est * 0.45))
+
+        # مشهد أوسع ليظهر سياق اللوحة كاملًا حول الفقاعة
+        pad_x = max(320.0, bw * 2.6, w * 0.30)
+        pad_y = max(300.0, bh_est * 2.8, h * 0.24)
+        x1 = max(0, int(cx - pad_x))
+        y1 = max(0, int(cy - pad_y))
+        x2 = min(w, int(cx + pad_x))
+        y2 = min(h, int(cy + pad_y))
+        crop = img[y1:y2, x1:x2].copy()
+
+        rx1 = max(0, int(cx - bw * 0.5) - x1)
+        rx2 = min(crop.shape[1] - 1, int(cx + bw * 0.5) - x1)
+        ry1 = max(0, int(cy - bh_est * 0.5) - y1)
+        ry2 = min(crop.shape[0] - 1, int(cy + bh_est * 0.5) - y1)
+        cv2.rectangle(crop, (rx1, ry1), (rx2, ry2), (238, 211, 34), 2)
+        self._last_preview_pm = _bgr_to_qpixmap(crop)
+        self._rescale_preview()
+
+    def _jump_to_selected_bubble(self, _checked=False, row_override=None):
+        r = row_override if row_override is not None else self.table.currentRow()
+        if not (0 <= r < len(self._rows_meta)):
+            return
+        meta = self._rows_meta[r]
+        fp = meta["fp"]
+        t_dict = meta["t_dict"]
+        images_list = getattr(self.main_window, "images_list", []) or []
+        if fp in images_list and hasattr(self.main_window, "list_widget"):
+            if self.main_window.current_index != images_list.index(fp):
+                self.main_window.list_widget.setCurrentRow(images_list.index(fp))
+        t_item = t_dict.get("item")
+        if t_item is not None and hasattr(self.main_window, "scene"):
+            try:
+                self.main_window.scene.clearSelection()
+                t_item.setSelected(True)
+                self.main_window.view.centerOn(t_item)
+            except RuntimeError:
+                pass
+
+    def _save_and_apply(self):
+        changes = []
+        notes_changed = False
+        for m in self._rows_meta:
+            if m["cur_flat_text"] != m["orig_flat_text"]:
+                changes.append((m["fp"], m["t_dict"], m["orig_raw_text"], m["cur_flat_text"]))
+                m["orig_raw_text"] = m["cur_flat_text"]
+                m["orig_flat_text"] = m["cur_flat_text"]
+            if m["cur_note"] != m["orig_note"]:
+                if m["cur_note"]:
+                    m["t_dict"]["proofread_note"] = m["cur_note"]
+                else:
+                    m["t_dict"].pop("proofread_note", None)
+                m["orig_note"] = m["cur_note"]
+                notes_changed = True
+        if changes and hasattr(self.main_window, "apply_bulk_text_replacements"):
+            self.main_window.apply_bulk_text_replacements(changes, "تعديلات التدقيق السريع للفصل")
+        elif notes_changed and hasattr(self.main_window, "queue_session_save"):
+            self.main_window.queue_session_save()
+            if hasattr(self.main_window, "status_bar") and self.main_window.status_bar:
+                self.main_window.status_bar.showMessage("حُفظت ملاحظات التدقيق.", 3000)
+        if not self._is_docked:
+            self.accept()
+
+
+# ===========================================================================
+# 4. حزمة إعدادات الفريق (Team Settings Pack)
+# ===========================================================================
+
+def export_team_pack(out_path: str, payload: dict) -> bool:
+    doc = {
+        "format": "Mutarris_Team_Pack",
+        "version": "1.0",
+        "exported_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "data": payload or {},
+    }
+    try:
+        _atomic_write_json(out_path, doc)
+        return True
+    except Exception:
+        return False
+
+
+def load_team_pack(in_path: str):
+    if not in_path or not os.path.exists(in_path):
+        return None, "ملف الحزمة غير موجود."
+    try:
+        with open(in_path, "r", encoding="utf-8") as f:
+            doc = json.load(f)
+        if not isinstance(doc, dict) or doc.get("format") != "Mutarris_Team_Pack":
+            return None, "هذا الملف ليس حزمة إعدادات صالحة لبرنامج المُطَرِّس."
+        return doc.get("data", {}) or {}, ""
+    except Exception as e:
+        return None, f"تعذّرت قراءة ملف الحزمة: {e}"
+
+
+class TeamPackDialog(QDialog):
+    """نافذة تصدير واستيراد حزمة إعدادات الفريق في ملف واحد."""
+
+    def __init__(self, main_window, parent=None):
+        super().__init__(parent or main_window)
+        self.main_window = main_window
+        self.setWindowTitle("حزمة إعدادات الفريق — المُطَرِّس")
+        self.setLayoutDirection(Qt.RightToLeft)
+        self.resize(560, 420)
+        self._loaded_pack_data = None
+        self._build_ui()
+        install_rtl_button_icon_fix(self)
+
+    def _build_ui(self):
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 12, 12, 12)
+        root.setSpacing(10)
+
+        desc = QLabel(
+            "شارك إعدادات فريقك في ملف واحد يشمل القوالب الجاهزة وقائمة الخطوط وإعدادات الشعار "
+            "وقاموس مصطلحات العمل وترتيب الشريط العلوي."
+        )
+        desc.setWordWrap(True)
+        desc.setStyleSheet("color: #cbd5e1; font-size: 12px;")
+        root.addWidget(desc)
+
+        tabs = QTabWidget()
+
+        # تبويب التصدير
+        exp_tab = QWidget()
+        exp_l = QVBoxLayout(exp_tab)
+        exp_l.setSpacing(8)
+        exp_grp = QGroupBox("اختر ما تريد تضمينه في الحزمة")
+        eg_l = QVBoxLayout(exp_grp)
+        self.cb_exp_presets = QCheckBox("القوالب الجاهزة لتنسيق النصوص")
+        self.cb_exp_presets.setChecked(True)
+        self.cb_exp_fonts = QCheckBox("قائمة خطوط المانغا المعتمدة")
+        self.cb_exp_fonts.setChecked(True)
+        self.cb_exp_watermark = QCheckBox("إعدادات الشعار النصي وموضعه (دون مسار الصور المحلية)")
+        self.cb_exp_watermark.setChecked(True)
+        self.cb_exp_glossary = QCheckBox("قاموس مصطلحات وأسماء العمل الحالي")
+        self.cb_exp_glossary.setChecked(True)
+        self.cb_exp_toolbar = QCheckBox("ترتيب وتخصيص أدوات الشريط العلوي")
+        self.cb_exp_toolbar.setChecked(True)
+        for cb in (self.cb_exp_presets, self.cb_exp_fonts, self.cb_exp_watermark, self.cb_exp_glossary, self.cb_exp_toolbar):
+            eg_l.addWidget(cb)
+        exp_l.addWidget(exp_grp)
+
+        btn_export = QPushButton("تصدير حزمة الفريق...")
+        btn_export.setIcon(svg_icon("download", "#ffffff", 14))
+        btn_export.setIconSize(QSize(14, 14))
+        btn_export.setFixedHeight(34)
+        set_widget_variant(btn_export, "primary")
+        btn_export.clicked.connect(self._do_export)
+        exp_l.addWidget(btn_export)
+        exp_l.addStretch()
+        tabs.addTab(exp_tab, "تصدير حزمة")
+
+        # تبويب الاستيراد
+        imp_tab = QWidget()
+        imp_l = QVBoxLayout(imp_tab)
+        imp_l.setSpacing(8)
+        btn_pick = QPushButton("اختيار ملف حزمة الفريق...")
+        btn_pick.setIcon(svg_icon("folder", "#e2e8f0", 14))
+        btn_pick.setIconSize(QSize(14, 14))
+        btn_pick.setFixedHeight(32)
+        set_widget_variant(btn_pick, "secondary")
+        btn_pick.clicked.connect(self._pick_import_file)
+        imp_l.addWidget(btn_pick)
+
+        self.lbl_pack_summary = QLabel("لم يُختر ملف بعد.")
+        self.lbl_pack_summary.setWordWrap(True)
+        self.lbl_pack_summary.setStyleSheet(
+            "background-color: #14161c; border: 1px solid #2c2f3e; border-radius: 6px; padding: 10px; color: #cbd5e1;"
+        )
+        imp_l.addWidget(self.lbl_pack_summary)
+
+        imp_btns = QHBoxLayout()
+        self.btn_imp_merge = QPushButton("دمج مع إعداداتي")
+        self.btn_imp_merge.setFixedHeight(32)
+        self.btn_imp_merge.setEnabled(False)
+        set_widget_variant(self.btn_imp_merge, "teal")
+        self.btn_imp_merge.clicked.connect(lambda: self._do_import(replace=False))
+
+        self.btn_imp_replace = QPushButton("استبدال الإعدادات")
+        self.btn_imp_replace.setFixedHeight(32)
+        self.btn_imp_replace.setEnabled(False)
+        set_widget_variant(self.btn_imp_replace, "primary")
+        self.btn_imp_replace.clicked.connect(lambda: self._do_import(replace=True))
+
+        imp_btns.addWidget(self.btn_imp_merge)
+        imp_btns.addWidget(self.btn_imp_replace)
+        imp_l.addLayout(imp_btns)
+        imp_l.addStretch()
+        tabs.addTab(imp_tab, "استيراد حزمة")
+
+        root.addWidget(tabs, 1)
+
+        close_row = QHBoxLayout()
+        close_row.addStretch()
+        btn_close = QPushButton("إغلاق")
+        btn_close.setFixedHeight(30)
+        set_widget_variant(btn_close, "secondary")
+        btn_close.clicked.connect(self.reject)
+        close_row.addWidget(btn_close)
+        root.addLayout(close_row)
+
+    def _do_export(self):
+        out_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "حفظ حزمة إعدادات الفريق",
+            os.path.expanduser("~/حزمة_فريق_المطرس.json"),
+            "ملفات حزمة الفريق (*.json)",
+        )
+        if not out_path:
+            return
+        payload = {}
+        if self.cb_exp_presets.isChecked() and hasattr(self.main_window, "presets"):
+            payload["presets"] = list(self.main_window.presets)
+        if self.cb_exp_fonts.isChecked() and hasattr(self.main_window, "manga_fonts"):
+            payload["fonts"] = list(self.main_window.manga_fonts)
+        if self.cb_exp_watermark.isChecked() and hasattr(self.main_window, "watermark_config"):
+            wm_copy = dict(self.main_window.watermark_config)
+            wm_copy.pop("image_path", None)
+            payload["watermark"] = wm_copy
+        if self.cb_exp_glossary.isChecked():
+            payload["glossaries"] = load_glossaries_store()
+            payload["glossary"] = get_active_glossary_entries()
+        if self.cb_exp_toolbar.isChecked():
+            payload["toolbar_config"] = load_toolbar_config()
+
+        if export_team_pack(out_path, payload):
+            QMessageBox.information(self, "تصدير الحزمة", "حُفظت حزمة إعدادات الفريق بنجاح.")
+        else:
+            QMessageBox.warning(self, "خطأ", "تعذّر حفظ ملف حزمة إعدادات الفريق.")
+
+    def _pick_import_file(self):
+        in_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "اختيار حزمة إعدادات الفريق",
+            os.path.expanduser("~"),
+            "ملفات حزمة الفريق (*.json)",
+        )
+        if not in_path:
+            return
+        data, err = load_team_pack(in_path)
+        if err:
+            QMessageBox.warning(self, "حزمة غير صالحة", err)
+            return
+        self._loaded_pack_data = data
+        parts = []
+        if "presets" in data:
+            parts.append(f"• القوالب الجاهزة: {len(data['presets'])}")
+        if "fonts" in data:
+            parts.append(f"• قائمة الخطوط: {len(data['fonts'])}")
+        if "watermark" in data:
+            parts.append("• إعدادات الشعار النصي وموضعه")
+        if "glossaries" in data and isinstance(data["glossaries"], dict):
+            d_map = data["glossaries"].get("dictionaries", {}) or {}
+            total_terms = sum(len(v) for v in d_map.values() if isinstance(v, list))
+            parts.append(f"• القواميس: {len(d_map)} ({total_terms} مصطلح)")
+        elif "glossary" in data:
+            parts.append(f"• مصطلحات القاموس: {len(data['glossary'])}")
+        if "toolbar_config" in data:
+            parts.append("• ترتيب أدوات الشريط العلوي")
+        self.lbl_pack_summary.setText("محتويات الحزمة:\n" + ("\n".join(parts) if parts else "الحزمة فارغة."))
+        self.btn_imp_merge.setEnabled(bool(parts))
+        self.btn_imp_replace.setEnabled(bool(parts))
+
+    def _do_import(self, replace: bool):
+        if not self._loaded_pack_data:
+            return
+        if hasattr(self.main_window, "apply_team_pack_data"):
+            self.main_window.apply_team_pack_data(self._loaded_pack_data, replace=replace)
+        QMessageBox.information(
+            self,
+            "استيراد الحزمة",
+            "استوردنا إعدادات الفريق وحدّثنا الواجهة فورًا.",
+        )
+        self.accept()
+
+
+# ===========================================================================
+# 5. تخصيص وترتيب أدوات الشريط العلوي وقائمة «متقدم»
+# ===========================================================================
+
+def _default_toolbar_config() -> list:
+    return [
+        {"id": it["id"], "pinned": bool(it["default_pinned"])}
+        for it in TOOLBAR_DEFAULT_ITEMS
+    ]
+
+
+def normalize_toolbar_config(raw_cfg) -> list:
+    seen = set()
+    result = []
+    if isinstance(raw_cfg, list):
+        for entry in raw_cfg:
+            if not isinstance(entry, dict):
+                continue
+            tid = str(entry.get("id", "") or "").strip()
+            if tid in _TOOLBAR_ITEMS_MAP and tid not in seen:
+                result.append({"id": tid, "pinned": bool(entry.get("pinned", _TOOLBAR_ITEMS_MAP[tid]["default_pinned"]))})
+                seen.add(tid)
+    for it in TOOLBAR_DEFAULT_ITEMS:
+        if it["id"] not in seen:
+            result.append({"id": it["id"], "pinned": bool(it["default_pinned"])})
+    return result
+
+
+def load_toolbar_config(config_path: str = None) -> list:
+    p = config_path or TOOLBAR_CONFIG_PATH
+    if os.path.exists(p):
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            return normalize_toolbar_config(data)
+        except Exception:
+            pass
+    return _default_toolbar_config()
+
+
+def save_toolbar_config(cfg: list, config_path: str = None) -> bool:
+    p = config_path or TOOLBAR_CONFIG_PATH
+    try:
+        _atomic_write_json(p, normalize_toolbar_config(cfg))
+        return True
+    except Exception:
+        return False
+
+
+class ToolbarCustomizerDialog(QDialog):
+    """نافذة اختيار الأدوات الظاهرة في الشريط العلوي وترتيبها مع أدوات قائمة «متقدم»."""
+
+    def __init__(self, current_config, on_apply=None, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("ترتيب وتخصيص أدوات الشريط العلوي — المُطَرِّس")
+        self.setLayoutDirection(Qt.RightToLeft)
+        self.resize(520, 520)
+        self._on_apply = on_apply
+        self._cfg = normalize_toolbar_config(current_config)
+        self._build_ui()
+        self._populate_list()
+        install_rtl_button_icon_fix(self)
+
+    def _build_ui(self):
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 12, 12, 12)
+        root.setSpacing(8)
+
+        hint = QLabel(
+            "فعّل المربع لإظهار الأداة مباشرةً في الشريط العلوي، وألغِ التحديد لنقلها إلى قائمة «متقدم». "
+            "استخدم زري «تقديم» و«تأخير» لتغيير ترتيب الأدوات."
+        )
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: #cbd5e1; font-size: 12px;")
+        root.addWidget(hint)
+
+        body = QHBoxLayout()
+        body.setSpacing(8)
+
+        self.list_widget = QListWidget()
+        self.list_widget.setLayoutDirection(Qt.RightToLeft)
+        body.addWidget(self.list_widget, 1)
+
+        order_col = QVBoxLayout()
+        order_col.setSpacing(6)
+        btn_up = QPushButton("تقديم")
+        btn_up.setIcon(svg_icon("arrow-up", "#e2e8f0", 13))
+        btn_up.setIconSize(QSize(13, 13))
+        btn_up.setFixedHeight(30)
+        set_widget_variant(btn_up, "secondary")
+        btn_up.clicked.connect(lambda: self._move_current(-1))
+
+        btn_down = QPushButton("تأخير")
+        btn_down.setIcon(svg_icon("arrow-down", "#e2e8f0", 13))
+        btn_down.setIconSize(QSize(13, 13))
+        btn_down.setFixedHeight(30)
+        set_widget_variant(btn_down, "secondary")
+        btn_down.clicked.connect(lambda: self._move_current(1))
+
+        btn_reset = QPushButton("الافتراضي")
+        btn_reset.setIcon(svg_icon("rotate-ccw", "#e2e8f0", 13))
+        btn_reset.setIconSize(QSize(13, 13))
+        btn_reset.setFixedHeight(30)
+        set_widget_variant(btn_reset, "secondary")
+        btn_reset.clicked.connect(self._reset_defaults)
+
+        order_col.addWidget(btn_up)
+        order_col.addWidget(btn_down)
+        order_col.addSpacing(8)
+        order_col.addWidget(btn_reset)
+        order_col.addStretch()
+        body.addLayout(order_col)
+        root.addLayout(body, 1)
+
+        bot = QHBoxLayout()
+        bot.addStretch()
+        btn_save = QPushButton("حفظ وتطبيق")
+        btn_save.setIcon(svg_icon("check", "#ffffff", 13))
+        btn_save.setIconSize(QSize(13, 13))
+        btn_save.setFixedHeight(32)
+        set_widget_variant(btn_save, "primary")
+        btn_save.clicked.connect(self._save_and_apply)
+
+        btn_cancel = QPushButton("إلغاء")
+        btn_cancel.setFixedHeight(32)
+        set_widget_variant(btn_cancel, "secondary")
+        btn_cancel.clicked.connect(self.reject)
+
+        bot.addWidget(btn_save)
+        bot.addWidget(btn_cancel)
+        root.addLayout(bot)
+
+    def _populate_list(self):
+        self.list_widget.clear()
+        for entry in self._cfg:
+            tid = entry["id"]
+            meta = _TOOLBAR_ITEMS_MAP[tid]
+            label = meta["label"]
+            if meta["shortcut"]:
+                label = f"{label} ({meta['shortcut']})"
+            item = QListWidgetItem(label)
+            item.setData(Qt.UserRole, tid)
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable | Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            item.setCheckState(Qt.Checked if entry["pinned"] else Qt.Unchecked)
+            self.list_widget.addItem(item)
+
+    def _move_current(self, delta: int):
+        row = self.list_widget.currentRow()
+        if row < 0:
+            return
+        target = row + delta
+        if not (0 <= target < self.list_widget.count()):
+            return
+        item = self.list_widget.takeItem(row)
+        self.list_widget.insertItem(target, item)
+        self.list_widget.setCurrentRow(target)
+
+    def _reset_defaults(self):
+        self._cfg = _default_toolbar_config()
+        self._populate_list()
+
+    def get_config(self) -> list:
+        out = []
+        for i in range(self.list_widget.count()):
+            it = self.list_widget.item(i)
+            out.append({
+                "id": it.data(Qt.UserRole),
+                "pinned": it.checkState() == Qt.Checked,
+            })
+        return normalize_toolbar_config(out)
+
+    def _save_and_apply(self):
+        cfg = self.get_config()
+        self._cfg = cfg
+        save_toolbar_config(cfg)
+        if callable(self._on_apply):
+            self._on_apply(cfg)
+        self.accept()

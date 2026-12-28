@@ -1,0 +1,146 @@
+name: بناء وإصدار المُطَرِّس (ويندوز ولينكس)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'رقم الإصدار (مثال: v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: بناء نسخة ويندوز
+    runs-on: windows-latest
+    steps:
+      - name: جلب الشيفرة المصدرية
+        uses: actions/checkout@v4
+
+      - name: إعداد بايثون 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: تثبيت المتطلبات وأداة البناء
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: بناء البرنامج لويندوز
+        run: pyinstaller --noconfirm --clean mutarris.spec
+
+      - name: تنزيل ملفات النماذج الذكية
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download models-v1 -p models-bundle.zip -D .
+          Expand-Archive -Path models-bundle.zip -DestinationPath dist\Mutarris\models -Force
+          Remove-Item models-bundle.zip -Force
+
+      - name: نسخ الخطوط الأربعة المعتمدة
+        shell: pwsh
+        run: |
+          if (!(Test-Path "dist\Mutarris\fonts")) { New-Item -ItemType Directory -Path "dist\Mutarris\fonts" | Out-Null }
+          Copy-Item -Path "fonts\*" -Destination "dist\Mutarris\fonts" -Recurse -Force
+
+      - name: ضغط نسخة ويندوز المحمولة
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "dist\Mutarris" -DestinationPath "Mutarris-Windows.zip" -Force
+
+      - name: رفع حزمة ويندوز
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mutarris-Windows
+          path: Mutarris-Windows.zip
+
+  build-linux:
+    name: بناء نسخة لينكس
+    runs-on: ubuntu-latest
+    steps:
+      - name: جلب الشيفرة المصدرية
+        uses: actions/checkout@v4
+
+      - name: إعداد بايثون 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: تثبيت مكتبات النظام المطلوبة
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgl1 libglib2.0-0 libxkbcommon-x11-0 libxcb-cursor0 libfontconfig1 zip unzip
+
+      - name: تثبيت المتطلبات وأداة البناء
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: بناء البرنامج للينكس
+        run: pyinstaller --noconfirm --clean mutarris.spec
+
+      - name: تنزيل ملفات النماذج الذكية
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download models-v1 -p models-bundle.zip -D .
+          mkdir -p dist/Mutarris/models
+          unzip -o models-bundle.zip -d dist/Mutarris/models
+          rm -f models-bundle.zip
+
+      - name: نسخ الخطوط الأربعة وتفعيل التشغيل
+        run: |
+          mkdir -p dist/Mutarris/fonts
+          cp -rf fonts/* dist/Mutarris/fonts/
+          chmod +x dist/Mutarris/Mutarris
+
+      - name: ضغط نسخة لينكس المحمولة
+        run: |
+          cd dist
+          zip -r ../Mutarris-Linux.zip Mutarris
+
+      - name: رفع حزمة لينكس
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mutarris-Linux
+          path: Mutarris-Linux.zip
+
+  publish-release:
+    name: نشر الإصدار على GitHub
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - name: تنزيل الحزمتين
+        uses: actions/download-artifact@v4
+        with:
+          path: release_assets
+          merge-multiple: true
+
+      - name: نشر صفحة الإصدار بالعربية
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag_name || github.ref_name }}
+          name: "المُطَرِّس — الإصدار ${{ github.event.inputs.tag_name || github.ref_name }}"
+          body: |
+            <div dir="rtl" align="right">
+
+            ## المُطَرِّس — نسخة محمولة جاهزة للتشغيل
+
+            حمّل الملف المناسب لجهازك فقط، فكّ الضغط، ثم شغّل البرنامج بنقرتين دون تثبيت:
+
+            - **ويندوز (64 بت):** حمّل `Mutarris-Windows.zip` ← فكّ الضغط ← شغّل `Mutarris.exe`
+            - **لينكس (64 بت):** حمّل `Mutarris-Linux.zip` ← فكّ الضغط ← شغّل `Mutarris`
+
+            تشمل كل حزمة الخطوط الأربعة المعتمدة وجميع نماذج الذكاء الاصطناعي المطلوبة للعمل دون إنترنت.
+
+            </div>
+          files: |
+            release_assets/Mutarris-Windows.zip
+            release_assets/Mutarris-Linux.zip

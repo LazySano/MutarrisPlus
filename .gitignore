@@ -1,0 +1,48 @@
+# Private & creator-only files
+_private_creator/
+creator_bridge*.py
+
+# Backups & temp files
+backups/
+*.bak
+*.bak_*
+*.tmp
+*.orig
+
+# Large ONNX AI models (hosted in GitHub Release tag models-v1)
+models/
+
+# Personal manga chapters, samples, and stray test files
+559/
+1197/
+Test/
+samples/
+/os
+/cleaner
+/sys
+chapter_aligned_ar.txt
+
+# Stray images (keep only the app icon)
+*.png
+*.jpg
+*.jpeg
+*.webp
+!mutarris_icon.png
+
+# Local benchmark scripts containing personal absolute paths
+style_engine/benchmark_188_outputs/
+style_engine/blind_benchmark_188.py
+style_engine/ground_truth_extractor.py
+
+# Python & build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+dist/
+build/
+.venv*/
+*.egg-info/
+
+# OS files
+.DS_Store
+Thumbs.db
