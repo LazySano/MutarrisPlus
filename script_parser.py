@@ -247,6 +247,17 @@ class UniversalScriptParser:
         ass_styles = {}
         events_list = []
 
+        skip_styles = (
+            'sign', 'credit', 'note', 'title', 'karaoke', 'kara', 'logo', 'romaji',
+            '[rom', 'rom]', '[artr]', '[tr]', 'lyric', 'song', 'insert', 'kanji',
+            'furigana', 'namecard', 'preview', 'next hint', "don'tmiss", 'eyecatch',
+            'caption', 'ملاحظات', 'شعار', 'شارة', 'أغنية', 'كاريوكي',
+        )
+        skip_op_ed_re = re.compile(r'\b(?:op|ed)\b', re.IGNORECASE)
+        skip_effect_re = re.compile(r'karaoke|fx|template|text_shake|syl|code|furigana', re.IGNORECASE)
+        vector_tag_re = re.compile(r'\{[^}]*\\p[1-9]')
+        karaoke_tag_re = re.compile(r'\\(?:k|kf|ko|K)\d')
+
         for line in lines:
             clean = line.strip()
             if clean.startswith('['):
@@ -271,12 +282,22 @@ class UniversalScriptParser:
                     parts = clean[9:].split(',', 9)
                     if len(parts) >= 10:
                         style_name = parts[3].strip()
+                        style_lower = style_name.lower()
+                        if any(sk in style_lower for sk in skip_styles) or skip_op_ed_re.search(style_lower):
+                            continue
+                        effect_val = parts[8].strip()
+                        if effect_val and skip_effect_re.search(effect_val):
+                            continue
                         speaker = parts[4].strip()
                         raw_dia = parts[9]
+                        if vector_tag_re.search(raw_dia) or karaoke_tag_re.search(raw_dia):
+                            continue
 
                         # إزالة وسوم ASS مثل {\an8} و {\b1}
                         clean_dia = re.sub(r'\{[^}]*\}', '', raw_dia)
-                        clean_dia = clean_dia.replace(r'\N', '\n').replace(r'\n', '\n').strip()
+                        clean_dia = clean_dia.replace(r'\N', '\n').replace(r'\n', '\n').replace(r'\h', ' ').strip()
+                        if not clean_dia:
+                            continue
 
                         events_list.append({
                             'text': clean_dia,
@@ -294,7 +315,18 @@ class UniversalScriptParser:
 
         self.styles = ass_styles
 
-        # تجميع الحوارات حسب الصفحات
+        # إصلاح علامات الترقيم البصرية المعكوسة تلقائيًّا في ملفات ASS العربية
+        try:
+            from subtitle_aligner import _detect_ass_visual_rtl_mode, fix_ass_visual_rtl_arabic_text
+            all_txts = [ev['text'] for ev in events_list if 'text' in ev]
+            if _detect_ass_visual_rtl_mode(all_txts):
+                for ev in events_list:
+                    if 'text' in ev:
+                        ev['text'] = fix_ass_visual_rtl_arabic_text(ev['text'])
+        except Exception:
+            pass
+
+        # تجميع الحوارات حسب الصفحات مع إزالة التكرار المتلاصق (مثل \clip)
         current_page = 1
         page_dialogues = {current_page: []}
         for ev in events_list:
@@ -302,6 +334,10 @@ class UniversalScriptParser:
                 current_page = ev['page_break']
                 if current_page not in page_dialogues:
                     page_dialogues[current_page] = []
+                continue
+
+            cur_list = page_dialogues.setdefault(current_page, [])
+            if cur_list and cur_list[-1].get('text') == ev['text']:
                 continue
 
             style_info = ev.get('style_info', {})
@@ -328,7 +364,7 @@ class UniversalScriptParser:
                 'point_size': pt_size,
                 'rel_center': None
             }
-            page_dialogues.setdefault(current_page, []).append(item)
+            cur_list.append(item)
 
         self.pages = {p: items for p, items in page_dialogues.items() if items}
 

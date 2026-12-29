@@ -420,6 +420,290 @@ def _sync_parallel_txt_timings(jp_subs, ar_subs):
     return jp_out, ar_out
 
 
+_ASS_ARABIC_CHAR_RE = re.compile(r'[\u0600-\u06FF]')
+_ASS_BIDI_MARK_RE = re.compile(r'[\u202b\u202e\u2067\u200f]')
+_ASS_VISUAL_LTR_LEAD_RE = re.compile(r'^([!؟?\.\…\:\،\؛]+)(?=\s*[\u0600-\u06FF«"\'،\؛])')
+
+
+def _detect_ass_visual_rtl_mode(texts):
+    """اكتشاف ما إذا كان ملف ASS العربي يستخدم الترتيب البصري (LTR) لوضع علامات الترقيم في بداية السطر."""
+    if not texts:
+        return False
+    lead_hits = 0
+    trail_hits = 0
+    for txt in texts:
+        for raw_ln in (txt or '').splitlines():
+            ln = raw_ln.strip()
+            if not ln or not _ASS_ARABIC_CHAR_RE.search(ln) or _ASS_BIDI_MARK_RE.search(ln):
+                continue
+            check = ln[1:].lstrip() if (ln.startswith('«') and ln[1:].count('«') > ln[1:].count('»')) else ln
+            if _ASS_VISUAL_LTR_LEAD_RE.match(check):
+                lead_hits += 1
+            elif re.search(r'[!؟?\.\…\:\،\؛]+$', ln):
+                trail_hits += 1
+    return lead_hits >= 3 and lead_hits >= max(3, int(0.25 * (lead_hits + trail_hits)))
+
+
+def fix_ass_visual_rtl_arabic_line(line):
+    """تحويل السطر العربي ذي الترقيم البصري (Aegisub visual-LTR) إلى ترتيبه المنطقي الصحيح."""
+    if not line or not _ASS_ARABIC_CHAR_RE.search(line) or _ASS_BIDI_MARK_RE.search(line):
+        return line
+    s = line.strip()
+    if not s:
+        return line
+
+    close_guillemet = False
+    if s.startswith('«'):
+        tail = s[1:]
+        if tail.count('«') > tail.count('»'):
+            close_guillemet = True
+            s = tail
+
+    m = _ASS_VISUAL_LTR_LEAD_RE.match(s)
+    if not m and not close_guillemet:
+        return line
+
+    lead_punct = m.group(1) if m else ''
+    rest = (s[m.end():] if m else s).strip()
+    if not rest:
+        return line
+
+    # في الترتيب البصري، تُعكس سلسلة علامات الترقيم الختامية (مثل "!..." ← "...!")
+    fixed_punct = lead_punct[::-1]
+    if close_guillemet:
+        return f"{rest}»{fixed_punct}"
+    return f"{rest}{fixed_punct}"
+
+
+def fix_ass_visual_rtl_arabic_text(text):
+    """إصلاح علامات الترقيم المعكوسة بصريًّا في نص عربي متعدد الأسطر مستخرج من ملف ASS."""
+    if not text:
+        return text
+    return '\n'.join(fix_ass_visual_rtl_arabic_line(ln) for ln in text.splitlines())
+
+
+def _interval_overlap_ms(jp_intervals, ar_intervals, shift_ms):
+    """حساب مجموع التداخل الزمني (مللي ثانية) بعد إزاحة التوقيت العربي بمقدار -shift_ms."""
+    total = 0
+    j_idx = 0
+    n_j = len(jp_intervals)
+    for a_s, a_e in ar_intervals:
+        s = a_s - shift_ms
+        e = a_e - shift_ms
+        if e <= 0:
+            continue
+        while j_idx < n_j and jp_intervals[j_idx][1] <= s:
+            j_idx += 1
+        k = j_idx
+        while k < n_j and jp_intervals[k][0] < e:
+            ov = min(e, jp_intervals[k][1]) - max(s, jp_intervals[k][0])
+            if ov > 0:
+                total += ov
+            k += 1
+    return total
+
+
+def _fft_best_shift(jp_intervals, ar_intervals, bin_ms=100, center_shift_ms=0, half_window_ms=180_000):
+    """إيجاد أفضل إزاحة زمنية عبر الارتباط المتبادل (FFT) لمتجهات النشاط الحواري."""
+    if not jp_intervals or not ar_intervals:
+        return 0, 0.0, 0.0, 0.0
+    max_t = max(
+        max(e for _, e in jp_intervals),
+        max(e for _, e in ar_intervals),
+    ) + 5000
+    n_bins = int(max_t // bin_ms) + 2
+    if n_bins < 8:
+        return 0, 0.0, 0.0, 0.0
+
+    j_vec = np.zeros(n_bins, dtype=np.float32)
+    a_vec = np.zeros(n_bins, dtype=np.float32)
+    for s, e in jp_intervals:
+        i1 = max(0, int(s // bin_ms))
+        i2 = min(n_bins, max(i1 + 1, int(e // bin_ms) + 1))
+        j_vec[i1:i2] = 1.0
+    for s, e in ar_intervals:
+        i1 = max(0, int(s // bin_ms))
+        i2 = min(n_bins, max(i1 + 1, int(e // bin_ms) + 1))
+        a_vec[i1:i2] = 1.0
+
+    j_std = float(np.std(j_vec))
+    a_std = float(np.std(a_vec))
+    if j_std < 1e-6 or a_std < 1e-6:
+        return 0, 0.0, 0.0, 0.0
+
+    j_c = (j_vec - float(np.mean(j_vec))) / j_std
+    a_c = (a_vec - float(np.mean(a_vec))) / a_std
+    norm = float(n_bins)
+
+    n_fft = 1 << (2 * n_bins - 1).bit_length()
+    cc = np.fft.irfft(np.fft.rfft(a_c, n_fft) * np.conj(np.fft.rfft(j_c, n_fft)), n_fft) / norm
+
+    min_lag = int(round((center_shift_ms - half_window_ms) / float(bin_ms)))
+    max_lag = int(round((center_shift_ms + half_window_ms) / float(bin_ms)))
+    min_lag = max(-(n_bins - 2), min_lag)
+    max_lag = min(n_bins - 2, max_lag)
+    if min_lag > max_lag:
+        return 0, 0.0, 0.0, 0.0
+
+    lags = np.arange(min_lag, max_lag + 1)
+    vals = cc[lags % n_fft]
+    best_pos = int(np.argmax(vals))
+    best_lag = int(lags[best_pos])
+    best_r = float(vals[best_pos])
+
+    zero_lag = int(round(center_shift_ms / float(bin_ms)))
+    zero_r = float(cc[zero_lag % n_fft])
+
+    med = float(np.median(vals))
+    mad = float(np.median(np.abs(vals - med)))
+    sigma = max(1e-6, 1.4826 * mad)
+    z_score = (best_r - med) / sigma
+
+    shift_ms = best_lag * bin_ms
+    # تنقيح دقيق ضمن ±300 مللي ثانية بخطوة 25 مللي ثانية عبر التداخل الفعلي
+    fine_best_s = shift_ms
+    fine_best_ov = _interval_overlap_ms(jp_intervals, ar_intervals, shift_ms)
+    for d in range(-300, 301, 25):
+        if d == 0:
+            continue
+        cand_s = shift_ms + d
+        ov = _interval_overlap_ms(jp_intervals, ar_intervals, cand_s)
+        if ov > fine_best_ov:
+            fine_best_ov = ov
+            fine_best_s = cand_s
+
+    return int(fine_best_s), best_r, zero_r, float(z_score)
+
+
+def _split_ar_into_acts(ar_subs, min_gap_ms=20_000):
+    """تقسيم سطور الترجمة العربية عند الفجوات الزمنية الكبيرة (مقدمة / جسم الحلقة / ما بعد النهاية)."""
+    if not ar_subs:
+        return []
+    ordered = sorted(range(len(ar_subs)), key=lambda idx: (ar_subs[idx]['start'], ar_subs[idx]['end']))
+    acts = []
+    cur = [ordered[0]]
+    prev_end = ar_subs[ordered[0]]['end']
+    for idx in ordered[1:]:
+        s = ar_subs[idx]['start']
+        e = ar_subs[idx]['end']
+        if s - prev_end >= min_gap_ms:
+            acts.append(cur)
+            cur = [idx]
+            prev_end = e
+        else:
+            cur.append(idx)
+            if e > prev_end:
+                prev_end = e
+    if cur:
+        acts.append(cur)
+    return acts
+
+
+def sync_jp_ar_subtitles(jp_subs, ar_subs):
+    """
+    مزامنة توقيتات ملف الترجمة العربي تلقائيًّا مع ملف الترجمة الياباني (عبر FFT + تنقيح المقاطع).
+    يعيد: (قائمة ar_subs المزامَنة بنسخة جديدة، مقدار الإزاحة العامة المطبّقة بالمللي ثانية).
+    """
+    if not jp_subs or not ar_subs:
+        return ar_subs, 0
+    if jp_subs[0].get('is_plain_txt') or ar_subs[0].get('is_plain_txt'):
+        return ar_subs, 0
+
+    jp_intervals = sorted(
+        [(int(s['start']), int(s['end'])) for s in jp_subs if normalize_jp_for_match(s.get('text', '')) and s.get('end', 0) > s.get('start', 0)],
+        key=lambda x: (x[0], x[1])
+    )
+    ar_all_intervals = sorted(
+        [(int(a['start']), int(a['end'])) for a in ar_subs if a.get('end', 0) > a.get('start', 0)],
+        key=lambda x: (x[0], x[1])
+    )
+    if len(jp_intervals) < 5 or len(ar_all_intervals) < 5:
+        return ar_subs, 0
+
+    global_shift, best_r, zero_r, z_score = _fft_best_shift(
+        jp_intervals, ar_all_intervals, bin_ms=100, center_shift_ms=0, half_window_ms=180_000
+    )
+    if abs(global_shift) >= 300 and z_score >= 4.0 and best_r >= zero_r + 0.03:
+        applied_global = int(global_shift)
+    else:
+        applied_global = 0
+
+    # تقسيم المقاطع عند الصمت الطويل، ثم فحص المقاطع الطويلة بحثًا عن فاصل إعلاني مختلف الإزاحة
+    raw_acts = _split_ar_into_acts(ar_subs, min_gap_ms=20_000)
+    acts = []
+    for act in raw_acts:
+        if len(act) >= 40:
+            t_start = ar_subs[act[0]]['start']
+            t_end = max(ar_subs[i]['end'] for i in act)
+            if t_end - t_start >= 300_000:
+                mid = len(act) // 2
+                iv_1 = [(int(ar_subs[i]['start']), int(ar_subs[i]['end'])) for i in act[:mid]]
+                iv_2 = [(int(ar_subs[i]['start']), int(ar_subs[i]['end'])) for i in act[mid:]]
+                s1, _, _, z1 = _fft_best_shift(jp_intervals, iv_1, bin_ms=100, center_shift_ms=applied_global, half_window_ms=30_000)
+                s2, _, _, z2 = _fft_best_shift(jp_intervals, iv_2, bin_ms=100, center_shift_ms=applied_global, half_window_ms=30_000)
+                if z1 >= 4.0 and z2 >= 4.0 and abs(s1 - s2) >= 1500:
+                    lo = int(len(act) * 0.30)
+                    hi = int(len(act) * 0.70)
+                    best_cut = mid
+                    best_gap = -1
+                    for k in range(max(1, lo), min(len(act), hi)):
+                        gap = ar_subs[act[k]]['start'] - ar_subs[act[k - 1]]['end']
+                        if gap > best_gap:
+                            best_gap = gap
+                            best_cut = k
+                    acts.append(act[:best_cut])
+                    acts.append(act[best_cut:])
+                    continue
+        acts.append(act)
+
+    # حساب الإزاحة الأنسب لكل مقطع
+    shifts_by_idx = {}
+    for act in acts:
+        act_shift = applied_global
+        if len(act) >= 4:
+            act_iv = sorted(
+                [(int(ar_subs[i]['start']), int(ar_subs[i]['end'])) for i in act if ar_subs[i].get('end', 0) > ar_subs[i].get('start', 0)],
+                key=lambda x: (x[0], x[1])
+            )
+            act_dur = (act_iv[-1][1] - act_iv[0][0]) if act_iv else 0
+            if act_iv:
+                base_ov = _interval_overlap_ms(jp_intervals, act_iv, applied_global)
+                candidates = [
+                    _fft_best_shift(jp_intervals, act_iv, bin_ms=100, center_shift_ms=applied_global, half_window_ms=45_000)
+                ]
+                if act_iv[0][0] < 45_000 and act_dur < 45_000 and abs(applied_global) >= 1000:
+                    candidates.append(
+                        _fft_best_shift(jp_intervals, act_iv, bin_ms=100, center_shift_ms=0, half_window_ms=15_000)
+                    )
+                best_cand_shift = act_shift
+                best_cand_ov = base_ov
+                for cand_s, _, _, cand_z in candidates:
+                    if cand_z < 3.5 or abs(cand_s - applied_global) < 300:
+                        continue
+                    cand_ov = _interval_overlap_ms(jp_intervals, act_iv, cand_s)
+                    if cand_ov > best_cand_ov and (base_ov == 0 or cand_ov >= base_ov * 1.15):
+                        best_cand_ov = cand_ov
+                        best_cand_shift = int(cand_s)
+                act_shift = best_cand_shift
+        for i in act:
+            shifts_by_idx[i] = act_shift
+
+    if not any(v != 0 for v in shifts_by_idx.values()):
+        return ar_subs, 0
+
+    synced = []
+    for i, a in enumerate(ar_subs):
+        sh = shifts_by_idx.get(i, applied_global)
+        na = dict(a)
+        if sh != 0:
+            ns = max(0, int(a['start']) - sh)
+            ne = max(ns + 1, int(a['end']) - sh)
+            na['start'] = ns
+            na['end'] = ne
+        synced.append(na)
+    return synced, applied_global
+
+
 def parse_subtitle_file(path, lang=None):
     """
     تحليل ملفات الترجمة بصيغتي SRT و ASS/SSA واستخراج الأسطر الحوارية مع توقيتها بالمللي ثانية
@@ -437,7 +721,17 @@ def parse_subtitle_file(path, lang=None):
     if ext in ('.ass', '.ssa') or '[Events]' in text:
         in_events = False
         format_cols = ['layer', 'start', 'end', 'style', 'name', 'marginl', 'marginr', 'marginv', 'effect', 'text']
-        skip_styles = ('sign', 'op', 'ed', 'credit', 'note', 'title', 'karaoke', 'logo', 'romaji', 'song', 'ملاحظات', 'شعار', 'شارة')
+        skip_styles = (
+            'sign', 'credit', 'note', 'title', 'karaoke', 'kara', 'logo', 'romaji',
+            '[rom', 'rom]', '[artr]', '[tr]', 'lyric', 'song', 'insert', 'kanji',
+            'furigana', 'namecard', 'preview', 'next hint', "don'tmiss", 'eyecatch',
+            'caption', 'ملاحظات', 'شعار', 'شارة', 'أغنية', 'كاريوكي',
+        )
+        skip_op_ed_re = re.compile(r'\b(?:op|ed)\b', re.IGNORECASE)
+        skip_effect_re = re.compile(r'karaoke|fx|template|text_shake|syl|code|furigana', re.IGNORECASE)
+        vector_tag_re = re.compile(r'\{[^}]*\\p[1-9]')
+        karaoke_tag_re = re.compile(r'\\(?:k|kf|ko|K)\d')
+
         for raw_line in text.splitlines():
             line = raw_line.strip()
             if line.lower().startswith('[events]'):
@@ -457,9 +751,14 @@ def parse_subtitle_file(path, lang=None):
                     continue
                 row = dict(zip(format_cols, parts))
                 style_name = row.get('style', '').strip().lower()
-                if any(sk in style_name for sk in skip_styles):
+                if any(sk in style_name for sk in skip_styles) or skip_op_ed_re.search(style_name):
+                    continue
+                effect_val = row.get('effect', '').strip()
+                if effect_val and skip_effect_re.search(effect_val):
                     continue
                 content = row.get('text', '').strip()
+                if vector_tag_re.search(content) or karaoke_tag_re.search(content):
+                    continue
                 if re.search(r'\{\\an9|\\fnHacen Casablanca|\\pos\(|\\move\(', content):
                     continue
                 content_clean = re.sub(r'\{[^\}]*\}', '', content)
@@ -482,7 +781,25 @@ def parse_subtitle_file(path, lang=None):
                         'text': content_clean
                     })
         if subs:
-            return subs
+            if _detect_ass_visual_rtl_mode([s['text'] for s in subs]):
+                for s in subs:
+                    s['text'] = fix_ass_visual_rtl_arabic_text(s['text'])
+            subs.sort(key=lambda s: (s['start'], s['end']))
+            # دمج الأسطر المتتالية المتطابقة تمامًا (مثل تأثيرات \clip المتكررة)
+            merged_subs = []
+            for s in subs:
+                if (
+                    merged_subs
+                    and merged_subs[-1]['text'] == s['text']
+                    and s['start'] <= merged_subs[-1]['end'] + 150
+                ):
+                    merged_subs[-1]['end'] = max(merged_subs[-1]['end'], s['end'])
+                else:
+                    merged_subs.append(s)
+            for idx_m, s in enumerate(merged_subs):
+                s['idx'] = idx_m
+                s['num'] = str(idx_m + 1)
+            return merged_subs
 
     # دعم صيغة SRT القياسية
     blocks = re.split(r'\n\s*\n', text.strip())
@@ -1314,6 +1631,7 @@ def align_chapter_to_episode(chapter_data, jp_subs, ar_subs, page_meta=None):
     jp_subs, ar_subs = _sync_parallel_txt_timings(jp_subs, ar_subs)
     jp_subs = _split_multispeaker_cc_subs(jp_subs)
     jp_subs = _merge_duplicate_cc_subs(jp_subs)
+    ar_subs, _auto_shift_ms = sync_jp_ar_subtitles(jp_subs, ar_subs)
 
     long_start_bubbles = [b for b in all_bubbles[:15] if len(normalize_jp_for_match(b.get('jp_text', ''))) >= 6][:5]
     best_start_idx = 0

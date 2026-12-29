@@ -59,12 +59,13 @@ except Exception:
     api_translator = None
 
 creator_bridge = None
-if os.environ.get("MUTARRIS_ENABLE_CREATOR_BRIDGE") == "1":
+if not getattr(sys, "frozen", False) and os.environ.get("MUTARRIS_ENABLE_CREATOR_BRIDGE", "1") != "0":
     try:
         _priv_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_private_creator")
-        if os.path.isdir(_priv_dir) and _priv_dir not in sys.path:
-            sys.path.insert(0, _priv_dir)
-        import creator_bridge
+        if os.path.isfile(os.path.join(_priv_dir, "creator_bridge.py")):
+            if _priv_dir not in sys.path:
+                sys.path.insert(0, _priv_dir)
+            import creator_bridge
     except Exception:
         creator_bridge = None
 

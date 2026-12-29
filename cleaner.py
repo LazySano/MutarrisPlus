@@ -152,12 +152,13 @@ except Exception as _api_tr_err:
     api_translator = None
 
 creator_bridge = None
-if os.environ.get("MUTARRIS_ENABLE_CREATOR_BRIDGE") == "1":
+if not getattr(sys, "frozen", False) and os.environ.get("MUTARRIS_ENABLE_CREATOR_BRIDGE", "1") != "0":
     try:
         _priv_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_private_creator")
-        if os.path.isdir(_priv_dir) and _priv_dir not in sys.path:
-            sys.path.insert(0, _priv_dir)
-        import creator_bridge
+        if os.path.isfile(os.path.join(_priv_dir, "creator_bridge.py")):
+            if _priv_dir not in sys.path:
+                sys.path.insert(0, _priv_dir)
+            import creator_bridge
     except Exception:
         creator_bridge = None
 
@@ -16117,7 +16118,8 @@ class SubtitleAlignmentWorker(QThread):
                     with open(align_cache_path, "r", encoding="utf-8") as f:
                         cdata = json.load(f)
                     if (
-                        cdata.get("jp_sub_path") == self.jp_sub_path
+                        cdata.get("aligner_version") == 2
+                        and cdata.get("jp_sub_path") == self.jp_sub_path
                         and cdata.get("ar_sub_path") == self.ar_sub_path
                         and abs(cdata.get("jp_mtime", 0.0) - jp_mtime) < 1.0
                         and abs(cdata.get("ar_mtime", 0.0) - ar_mtime) < 1.0
@@ -16256,6 +16258,7 @@ class SubtitleAlignmentWorker(QThread):
                             pass
                         _save_timestamped_align_backup(align_cache_path, max_keep=15)
                     payload_cache = {
+                        "aligner_version": 2,
                         "jp_sub_path": self.jp_sub_path,
                         "ar_sub_path": self.ar_sub_path,
                         "jp_mtime": jp_mtime,
