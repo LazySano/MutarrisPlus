@@ -1089,7 +1089,7 @@ def analyze_region_vision_via_api(
 
     if provider in ("deepl", "deepseek"):
         raise RuntimeError(
-            "المزوّد المحدّد حاليًّا يدعم النص فقط ولا يقرأ الصور. اختر Google Gemini أو OpenAI أو خادمًا بصريًّا مخصّصًا في إعدادات API."
+            "المزوّد المحدّد حاليًّا يدعم النص فقط ولا يقرأ الصور. اختر مزوّدًا بصريًّا مثل Google Gemini أو خادمًا مخصّصًا في إعدادات API."
         )
     if not api_key and provider != "openai_compat":
         raise RuntimeError("أدخل مفتاح API أولًا من نافذة إعدادات API.")
@@ -1227,7 +1227,7 @@ def refine_region_vision_via_api(
 
     if provider in ("deepl", "deepseek"):
         raise RuntimeError(
-            "المزوّد المحدّد حاليًّا يدعم النص فقط ولا يقرأ الصور. اختر Google Gemini أو OpenAI أو خادمًا بصريًّا مخصّصًا في إعدادات API."
+            "المزوّد المحدّد حاليًّا يدعم النص فقط ولا يقرأ الصور. اختر مزوّدًا بصريًّا مثل Google Gemini أو خادمًا مخصّصًا في إعدادات API."
         )
     if not api_key and provider != "openai_compat":
         raise RuntimeError("أدخل مفتاح API أولًا من نافذة إعدادات API.")
@@ -1445,5 +1445,5 @@ def redraw_region_graphic_via_api(
         return out_bgr
 
     raise RuntimeError(
-        "تعريب الرسوم والشعارات عبر API يتطلب Google Gemini (gemini-3.1-flash-image) أو OpenAI (gpt-image-1). اختر أحدهما في إعدادات API."
+        "تعريب الرسوم والشعارات عبر API يتطلب مزوّد صور مثل Google Gemini (gemini-3.1-flash-image). اختره في إعدادات API."
     )
