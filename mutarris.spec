@@ -21,12 +21,16 @@ datas = [
 if sys.platform == "win32" and os.path.exists(os.path.join(project_root, "mutarris_icon.ico")):
     datas.append((os.path.join(project_root, "mutarris_icon.ico"), "."))
 
-# pykakasi needs its bundled Japanese dictionary data files
+# pykakasi & sudachipy need their bundled Japanese dictionary data files
 datas += collect_data_files("pykakasi")
+datas += collect_data_files("sudachipy")
+datas += collect_data_files("sudachidict_core")
 
 hiddenimports = [
     "pykakasi",
     "jaconv",
+    "sudachipy",
+    "sudachidict_core",
     "pytoshop",
     "pytoshop.codecs",
     "packbits",
@@ -45,6 +49,7 @@ hiddenimports = [
     "script_parser",
     "subtitle_aligner",
     "ui_theme",
+    "cleaner",
 ]
 
 excludes = [
@@ -87,7 +92,7 @@ if sys.platform == "win32":
             extra_binaries.append((dll_path, "."))
 
 a = Analysis(
-    ["cleaner.py"],
+    ["mutarris.py"],
     pathex=[project_root],
     binaries=extra_binaries,
     datas=datas,

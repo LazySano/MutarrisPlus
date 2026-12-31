@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-IDML Importer for CleanManga (مِداد)
+IDML Importer for المُطَرِّس
 يقوم بقراءة وتحليل ملفات Adobe InDesign (IDML) واستخراج النصوص، الخطوط، أحجام البونت،
 تباعد الأسطر (Leading)، التمدد، والتنسيقات الطباعية بدقة 100% لكل صفحة وفقاعة،
 مع استخراج إحداثيات ومراكز الفقاعات الهندسية الحقيقية (Geometric Centers & Bounds)
@@ -33,7 +33,7 @@ class IDMLDocument:
             stat = os.stat(self.idml_path)
             cache_key = f"v3_{self.idml_path}_{stat.st_size}_{stat.st_mtime}"
             cache_hash = hashlib.md5(cache_key.encode('utf-8')).hexdigest()
-            cache_dir = os.path.expanduser("~/.config/CleanManga/idml_cache")
+            cache_dir = os.path.expanduser("~/.config/Mutarris/idml_cache")
             os.makedirs(cache_dir, exist_ok=True)
             cache_file = os.path.join(cache_dir, f"{cache_hash}.json")
             if os.path.exists(cache_file):

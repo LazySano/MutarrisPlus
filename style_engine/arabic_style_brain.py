@@ -18,18 +18,18 @@ from collections import defaultdict
 import cv2
 import numpy as np
 
-from PyQt5.QtGui import QFont, QFontMetrics, QFontInfo, QImage, QPainter, QTextDocument, QColor
+from PyQt5.QtGui import QFont, QFontMetrics, QImage, QPainter, QTextDocument, QColor
 from PyQt5.QtCore import Qt
 
 
-USER_MEMORY_PATH = os.path.expanduser("~/.config/CleanManga/user_style_memory.json")
-RESTORE_POINT_PATH = os.path.expanduser("~/.config/CleanManga/user_style_memory.restore_point_20261224.json")
-CUSTOM_RESTORE_POINT_PATH = os.path.expanduser("~/.config/CleanManga/user_style_memory.restore_point.json")
+USER_MEMORY_PATH = os.path.expanduser("~/.config/Mutarris/user_style_memory.json")
+RESTORE_POINT_PATH = os.path.expanduser("~/.config/Mutarris/user_style_memory.restore_point_20261224.json")
+CUSTOM_RESTORE_POINT_PATH = os.path.expanduser("~/.config/Mutarris/user_style_memory.restore_point.json")
 
 
 def _host_cleaner():
     """
-    Lazily resolve the host CleanManga module whether running inside `python cleaner.py`
+    Lazily resolve the host Mutarris module whether running inside `python cleaner.py`
     (__main__) or imported as `cleaner`, avoiding circular imports and duplicate loading.
     """
     mod_c = sys.modules.get("cleaner")
@@ -146,7 +146,7 @@ def inspect_bubble_mask_1200(lobe_mask_1200, raw_shape="oval"):
 
 def build_mask_from_poly_1200(poly_pts, orig_bbox, img_w, img_h):
     """
-    Rasterize a CleanManga bubble polygon (or fallback ellipse/rect from orig_bbox) onto a canonical
+    Rasterize a Mutarris bubble polygon (or fallback ellipse/rect from orig_bbox) onto a canonical
     page mask scaled to height=1200px and return (mask_1200, w_1200, 1200, scale_from_page_to_1200).
     """
     h_img = max(1.0, float(img_h or 1200.0))
@@ -476,9 +476,7 @@ class ArabicStyleBrain:
         b_shape = bubble_geom.get("bubble_shape", "oval")
         is_inv = bool(bubble_geom.get("is_inverted", False))
         is_screentone = bool(bubble_geom.get("is_screentone", False))
-        circularity = float(bubble_geom.get("circularity", 0.75))
         solidity = float(bubble_geom.get("solidity", 0.95))
-        deep_defects = int(bubble_geom.get("deep_defects", 0))
         cbw = float(bubble_geom.get("core_bw", 100.0))
         cbh = float(bubble_geom.get("core_bh", 100.0))
         aspect_hw = cbh / max(1.0, cbw)

@@ -1,5 +1,5 @@
 """
-CleanManga (المُطَرِّس) — Unified Studio Dark Design System & SVG Icon Library.
+المُطَرِّس — Unified Studio Dark Design System & SVG Icon Library.
 
 Zero external dependencies beyond PyQt5 (including PyQt5.QtSvg) and stdlib.
 """
@@ -13,16 +13,17 @@ import sys
 import tempfile
 import types
 
-from PyQt5.QtCore import QByteArray, QEvent, QLocale, QObject, QPoint, QPointF, QRect, QRectF, QSize, Qt, QUrl
+from PyQt5.QtCore import QByteArray, QEvent, QLocale, QObject, QPoint, QPointF, QRect, QRectF, QSize, QStorageInfo, Qt, QThread, QUrl, pyqtSignal
 from PyQt5.QtGui import (
-    QColor, QDesktopServices, QFont, QFontDatabase, QIcon, QLinearGradient,
-    QPainter, QPalette, QPixmap, QRadialGradient,
+    QBrush, QColor, QDesktopServices, QFont, QFontDatabase, QIcon, QImage, QImageReader, QLinearGradient,
+    QPainter, QPalette, QPen, QPixmap, QPolygonF, QRadialGradient,
 )
 from PyQt5.QtSvg import QSvgRenderer
 from PyQt5.QtWidgets import (
-    QApplication, QColorDialog, QFrame, QGridLayout, QHBoxLayout, QHeaderView,
-    QLabel, QLineEdit, QPushButton, QSlider, QSpinBox, QStackedWidget,
-    QStyle, QStyleOptionButton, QStylePainter, QVBoxLayout, QWidget,
+    QAbstractButton, QAbstractItemView, QAction, QApplication, QColorDialog, QDialog, QDialogButtonBox, QFileDialog, QFrame,
+    QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLayout, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox,
+    QPushButton, QSizePolicy, QSlider, QSpinBox, QSplitter, QStackedWidget, QStyle, QStyleOptionButton,
+    QStylePainter, QToolTip, QVBoxLayout, QWidget, QWidgetAction,
 )
 
 PRIMARY_FONT_FAMILY = "Noto Sans Arabic UI"
@@ -183,6 +184,20 @@ _SVG_PATHS = {
         '<polyline points="1 4 1 10 7 10"/>'
         '<path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>'
     ),
+    "rotate-cw": (
+        '<polyline points="23 4 23 10 17 10"/>'
+        '<path d="M20.49 15a9 9 0 1 1-2.13-9.36L23 10"/>'
+    ),
+    "flip-h": (
+        '<line x1="12" y1="3" x2="12" y2="21" stroke-dasharray="2 2"/>'
+        '<polygon points="16 7 21 12 16 17 16 7"/>'
+        '<polygon points="8 7 3 12 8 17 8 7"/>'
+    ),
+    "flip-v": (
+        '<line x1="3" y1="12" x2="21" y2="12" stroke-dasharray="2 2"/>'
+        '<polygon points="7 8 12 3 17 8 7 8"/>'
+        '<polygon points="7 16 12 21 17 16 7 16"/>'
+    ),
     "shapes": (
         '<circle cx="17" cy="17" r="4"/>'
         '<rect x="3" y="13" width="8" height="8" rx="1"/>'
@@ -296,6 +311,24 @@ _SVG_PATHS = {
         '<polyline points="9 11 12 14 22 4"/>'
         '<path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>'
     ),
+    "pipette": (
+        '<path d="M2 22l1-1h3l9-9"/>'
+        '<path d="M3 21v-3l9-9"/>'
+        '<path d="M15 6l3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a2.1 2.1 0 1 1-3 3l-3.8-3.8a2.1 2.1 0 1 1 3-3l.4.4z"/>'
+    ),
+    "lock": (
+        '<rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>'
+        '<path d="M7 11V7a5 5 0 0 1 10 0v4"/>'
+    ),
+    "shield": (
+        '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>'
+    ),
+    "paint-bucket": (
+        '<path d="M19 11l-8-8-8.6 8.6a2 2 0 0 0 0 2.8l5.2 5.2c.8.8 2 .8 2.8 0L19 11z"/>'
+        '<path d="M5 2l5 5"/>'
+        '<path d="M2 13h15"/>'
+        '<path d="M22 20a2 2 0 1 1-4 0c0-1.6 1.7-2.4 2-4 .3 1.6 2 2.4 2 4z"/>'
+    ),
     "package": (
         '<path d="M16.5 9.4l-9-5.19"/>'
         '<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8'
@@ -323,10 +356,53 @@ _SVG_PATHS = {
         '<line x1="12" y1="5" x2="12" y2="19"/>'
         '<polyline points="19 12 12 19 5 12"/>'
     ),
+    "grid": (
+        '<rect x="3" y="3" width="7" height="7" rx="1"/>'
+        '<rect x="14" y="3" width="7" height="7" rx="1"/>'
+        '<rect x="3" y="14" width="7" height="7" rx="1"/>'
+        '<rect x="14" y="14" width="7" height="7" rx="1"/>'
+    ),
+    "list": (
+        '<line x1="8" y1="6" x2="21" y2="6"/>'
+        '<line x1="8" y1="12" x2="21" y2="12"/>'
+        '<line x1="8" y1="18" x2="21" y2="18"/>'
+        '<circle cx="4" cy="6" r="1"/>'
+        '<circle cx="4" cy="12" r="1"/>'
+        '<circle cx="4" cy="18" r="1"/>'
+    ),
+    "hard-drive": (
+        '<line x1="22" y1="12" x2="2" y2="12"/>'
+        '<path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>'
+        '<line x1="6" y1="16" x2="6.01" y2="16"/>'
+        '<line x1="10" y1="16" x2="10.01" y2="16"/>'
+    ),
 }
 
+APP_CONFIG_DIR = os.path.expanduser("~/.config/Mutarris")
+_LEGACY_CONFIG_DIR = os.path.expanduser("~/.config/CleanManga")
+
+
+def ensure_mutarris_config_dir():
+    """Ensure ~/.config/Mutarris exists, migrating active JSON configs once from legacy path."""
+    os.makedirs(APP_CONFIG_DIR, exist_ok=True)
+    if os.path.isdir(_LEGACY_CONFIG_DIR):
+        for fname in os.listdir(_LEGACY_CONFIG_DIR):
+            if not fname.endswith(".json") or ".backup" in fname or ".bak" in fname:
+                continue
+            src = os.path.join(_LEGACY_CONFIG_DIR, fname)
+            dst = os.path.join(APP_CONFIG_DIR, fname)
+            if os.path.isfile(src) and not os.path.exists(dst):
+                try:
+                    shutil.copy2(src, dst)
+                except Exception:
+                    pass
+    return APP_CONFIG_DIR
+
+
+ensure_mutarris_config_dir()
+
 _ICON_CACHE = {}
-_QSS_ASSET_DIR = os.path.join(tempfile.gettempdir(), "cleanmanga_ui_icons")
+_QSS_ASSET_DIR = os.path.join(tempfile.gettempdir(), "mutarris_ui_icons")
 _QSS_ASSETS_READY = False
 
 
@@ -443,43 +519,76 @@ def style_color_swatch(btn, qcolor: QColor, text_mode: bool = False):
 
 
 def normalize_fill_gradient(grad):
-    """تطبيع بيانات التدرّج اللوني (خطي أو دائري) وإرجاع قاموس قياسي أو None."""
+    """تطبيع بيانات التدرّج اللوني (خطي أو دائري متعدد الألوان) وإرجاع قاموس قياسي أو None."""
     if not isinstance(grad, dict):
         return None
     g_type = str(grad.get("type", "") or "").strip().lower()
     if g_type not in ("linear", "radial"):
         return None
-    c1 = QColor(str(grad.get("color1", "#ef4444") or "#ef4444"))
-    c2 = QColor(str(grad.get("color2", "#facc15") or "#facc15"))
-    if not c1.isValid():
-        c1 = QColor("#ef4444")
-    if not c2.isValid():
-        c2 = QColor("#facc15")
+    raw_stops = grad.get("stops")
+    stops = []
+    if isinstance(raw_stops, (list, tuple)):
+        for st in raw_stops:
+            if not isinstance(st, dict):
+                continue
+            qc = QColor(str(st.get("color", "") or ""))
+            if not qc.isValid():
+                continue
+            try:
+                pos = max(0.0, min(1.0, float(st.get("pos", 0.0))))
+            except Exception:
+                pos = 0.0
+            stops.append({"pos": round(pos, 3), "color": qc.name().lower()})
+    if len(stops) < 2:
+        c1 = QColor(str(grad.get("color1", "#ef4444") or "#ef4444"))
+        c2 = QColor(str(grad.get("color2", "#facc15") or "#facc15"))
+        if not c1.isValid():
+            c1 = QColor("#ef4444")
+        if not c2.isValid():
+            c2 = QColor("#facc15")
+        stops = [
+            {"pos": 0.0, "color": c1.name().lower()},
+            {"pos": 1.0, "color": c2.name().lower()},
+        ]
+    else:
+        stops.sort(key=lambda s: s["pos"])
+        stops = stops[:10]
     try:
         ang = float(grad.get("angle", 90.0)) % 360.0
     except Exception:
         ang = 90.0
+    try:
+        radius = max(15.0, min(150.0, float(grad.get("radius", 55.0))))
+    except Exception:
+        radius = 55.0
     return {
         "type": g_type,
-        "color1": c1.name().lower(),
-        "color2": c2.name().lower(),
+        "stops": stops,
+        "color1": stops[0]["color"],
+        "color2": stops[-1]["color"],
         "angle": ang,
+        "radius": round(radius, 1),
     }
 
 
 def style_gradient_swatch(btn, grad, text_mode: bool = True):
-    """تلوين زر اختيار اللون بالتدرّج اللوني النشط (خطي أو دائري)."""
+    """تلوين زر اختيار اللون بالتدرّج اللوني النشط (خطي أو دائري متعدد الألوان)."""
     g = normalize_fill_gradient(grad)
     if btn is None or g is None:
         return
-    c1 = QColor(g["color1"])
-    c2 = QColor(g["color2"])
-    avg_l = (c1.lightness() + c2.lightness()) // 2
+    stops = g.get("stops", [])
+    if stops:
+        avg_l = sum(QColor(s["color"]).lightness() for s in stops) // len(stops)
+        stops_css = ", ".join(f"stop:{s['pos']:.3f} {s['color']}" for s in stops)
+    else:
+        avg_l = 128
+        stops_css = f"stop:0 {g['color1']}, stop:1 {g['color2']}"
     fg = "#ffffff" if avg_l < 145 else "#111217"
     if g["type"] == "radial":
+        rad_f = max(0.15, min(1.5, float(g.get("radius", 55.0)) / 100.0))
         bg_css = (
-            f"qradialgradient(cx:0.5, cy:0.5, radius:0.65, fx:0.5, fy:0.5, "
-            f"stop:0 {g['color1']}, stop:1 {g['color2']})"
+            f"qradialgradient(cx:0.5, cy:0.5, radius:{rad_f:.2f}, fx:0.5, fy:0.5, "
+            f"{stops_css})"
         )
     else:
         rad = math.radians(g["angle"])
@@ -488,7 +597,7 @@ def style_gradient_swatch(btn, grad, text_mode: bool = True):
         bg_css = (
             f"qlineargradient(x1:{0.5 - dx:.3f}, y1:{0.5 - dy:.3f}, "
             f"x2:{0.5 + dx:.3f}, y2:{0.5 + dy:.3f}, "
-            f"stop:0 {g['color1']}, stop:1 {g['color2']})"
+            f"{stops_css})"
         )
     if text_mode:
         btn.setStyleSheet(
@@ -648,13 +757,60 @@ def open_folder_in_file_manager(folder_path: str) -> bool:
         return False
 
 
+_QT_STD_BTN_AR = {
+    "ok": "حسنًا",
+    "yes": "نعم",
+    "no": "لا",
+    "cancel": "إلغاء",
+    "close": "إغلاق",
+    "save": "حفظ",
+    "discard": "تجاهل",
+    "apply": "تطبيق",
+    "yes to all": "نعم للكل",
+    "no to all": "لا للكل",
+    "retry": "إعادة المحاولة",
+    "ignore": "تجاهل",
+    "abort": "إيقاف",
+    "reset": "إعادة ضبط",
+    "open": "فتح",
+    "help": "مساعدة",
+}
+
+
+def _localize_qt_button(btn):
+    """ترجمة أزرار نوافذ Qt القياسية تلقائيًّا من الإنجليزية إلى العربية الفصيحة."""
+    try:
+        raw = btn.text() or ""
+        if not raw:
+            return
+        key = raw.replace("&", "").strip().lower()
+        ar = _QT_STD_BTN_AR.get(key)
+        if ar and raw != ar:
+            btn.setText(ar)
+    except Exception:
+        pass
+
+
 class _GlobalRTLFixFilter(QObject):
-    """Automatically patch QPushButton icon+text painting and horizontal QHeaderView RTL alignment."""
+    """Automatically patch QPushButton icon+text painting, horizontal QHeaderView RTL alignment, and Arabic RTL QMessageBox/QDialogButtonBox localization."""
 
     def eventFilter(self, obj, event):
         et = event.type()
         if et in (QEvent.Polish, QEvent.Show):
-            if isinstance(obj, QPushButton):
+            if isinstance(obj, QMessageBox):
+                obj.setLayoutDirection(Qt.RightToLeft)
+                for lbl in obj.findChildren(QLabel):
+                    if lbl.pixmap() is None:
+                        lbl.setLayoutDirection(Qt.RightToLeft)
+                        lbl.setAlignment(Qt.AlignRight | Qt.AlignAbsolute | Qt.AlignVCenter)
+                for btn in obj.findChildren(QAbstractButton):
+                    _localize_qt_button(btn)
+            elif isinstance(obj, QDialogButtonBox):
+                obj.setLayoutDirection(Qt.RightToLeft)
+                for btn in obj.buttons():
+                    _localize_qt_button(btn)
+            elif isinstance(obj, QPushButton):
+                _localize_qt_button(obj)
                 if not getattr(obj, "_rtl_icon_paint_patched", False) and not isinstance(obj, RTLButton):
                     obj.paintEvent = types.MethodType(_paint_rtl_pushbutton, obj)
                     obj._rtl_icon_paint_patched = True
@@ -741,7 +897,7 @@ def install_rtl_button_icon_fix(root_widget):
 
 
 def build_master_qss() -> str:
-    """Return the single unified Studio Dark QSS stylesheet for CleanManga."""
+    """Return the single unified Studio Dark QSS stylesheet for Mutarris."""
     asset_dir = _ensure_qss_svg_assets()
     up_url = f"{asset_dir}/spin_up.svg"
     down_url = f"{asset_dir}/spin_down.svg"
@@ -759,6 +915,7 @@ def build_master_qss() -> str:
         }}
         QWidget {{
             font-family: {FONT_STACK};
+            font-size: 11px;
             color: {C_TEXT_PRIMARY};
         }}
         #centralWidget, #left_panel, #right_panel, #canvas_container {{
@@ -782,13 +939,17 @@ def build_master_qss() -> str:
             background-color: {C_BG_WINDOW};
             top: -1px;
         }}
+        QTabBar {{
+            font-size: 11px;
+            font-weight: 600;
+        }}
         QTabBar::tab {{
             background-color: #121318;
             color: {C_TEXT_SECONDARY};
             font-size: 11px;
             font-weight: 600;
-            padding: 5px 12px;
-            min-width: 68px;
+            padding: 6px 18px;
+            min-width: 108px;
             margin-left: 2px;
             border-top-left-radius: 5px;
             border-top-right-radius: 5px;
@@ -855,6 +1016,8 @@ def build_master_qss() -> str:
         QLabel {{
             background: transparent;
             border: none;
+            font-size: 11px;
+            font-weight: 600;
         }}
         QLabel[role="section-title"] {{
             font-size: 11px;
@@ -1255,7 +1418,7 @@ def build_master_qss() -> str:
             border-radius: 5px;
             padding: 2px 6px 2px 18px;
             font-size: 11px;
-            font-weight: 500;
+            font-weight: 600;
         }}
         QComboBox:hover {{
             border-color: #4b5470;
@@ -1287,12 +1450,12 @@ def build_master_qss() -> str:
             padding: 3px;
         }}
 
-        /* Checkboxes */
-        QCheckBox {{
-            spacing: 4px;
-            color: #cbd5e1;
+        /* Checkboxes & RadioButtons */
+        QCheckBox, QRadioButton {{
+            spacing: 5px;
+            color: #e2e8f0;
             font-size: 11px;
-            font-weight: 500;
+            font-weight: 600;
         }}
         QCheckBox::indicator {{
             width: 14px;
@@ -1309,6 +1472,24 @@ def build_master_qss() -> str:
             border-color: {C_ACCENT_BLUE_HOVER};
             image: url("{check_url}");
         }}
+        QRadioButton::indicator {{
+            width: 14px;
+            height: 14px;
+            border: 1px solid #4a526b;
+            border-radius: 7px;
+            background-color: {C_BG_INPUT};
+        }}
+        QRadioButton::indicator:hover {{
+            border-color: {C_ACCENT_BLUE_HOVER};
+        }}
+        QRadioButton::indicator:checked {{
+            width: 14px;
+            height: 14px;
+            border: 1.5px solid #60a5fa;
+            border-radius: 7px;
+            background-color: qradialgradient(cx:0.5, cy:0.5, radius:0.45, fx:0.5, fy:0.5,
+                stop:0 #60a5fa, stop:0.55 #3b82f6, stop:0.6 {C_BG_INPUT}, stop:1 {C_BG_INPUT});
+        }}
 
         /* Text inputs & list widget */
         QLineEdit, QTextEdit, QPlainTextEdit {{
@@ -1316,10 +1497,15 @@ def build_master_qss() -> str:
             color: #f8fafc;
             border: 1px solid {C_BORDER_INPUT};
             border-radius: 5px;
-            padding: 5px 7px;
-            font-size: 12px;
+            padding: 3px 7px;
+            font-size: 11px;
+            font-weight: 600;
             selection-background-color: {C_ACCENT_BLUE};
             selection-color: #ffffff;
+        }}
+        QLineEdit {{
+            min-height: 20px;
+            padding: 2px 7px;
         }}
         QLineEdit:focus, QTextEdit:focus, QPlainTextEdit:focus {{
             border: 1px solid {C_ACCENT_BLUE_HOVER};
@@ -1483,14 +1669,14 @@ def apply_app_theme(app: QApplication):
         app._rtl_btn_filter = _GlobalRTLFixFilter(app)
         app.installEventFilter(app._rtl_btn_filter)
         app.setProperty("_rtl_btn_filter_installed", True)
-    app.setProperty("_cleanmanga_theme_applied", True)
+    app.setProperty("_mutarris_theme_applied", True)
     sync_recent_colors_to_qcolordialog()
 
 
 # ---------------------------------------------------------------------------
 # Persistent Recent Colors & Fast Quick Color Picker (synced to QColorDialog)
 # ---------------------------------------------------------------------------
-RECENT_COLORS_PATH = os.path.expanduser("~/.config/CleanManga/recent_colors.json")
+RECENT_COLORS_PATH = os.path.join(APP_CONFIG_DIR, "recent_colors.json")
 MAX_RECENT_COLORS = 16
 DEFAULT_RECENT_COLORS = [
     "#000000", "#ffffff", "#dc2626", "#2563eb",
@@ -1603,43 +1789,124 @@ def open_color_dialog_with_recents(initial_color, parent=None, title: str = "ا�
 
 
 QUICK_GRADIENT_PRESETS = [
-    ("#ef4444", "#facc15", 90, "ناري"),
-    ("#2563eb", "#67e8f9", 90, "جليدي"),
-    ("#f59e0b", "#fef08a", 90, "ذهبي"),
-    ("#111827", "#6b7280", 90, "داكن"),
-    ("#ec4899", "#a855f7", 45, "وردي"),
-    ("#059669", "#6ee7b7", 90, "زمردي"),
+    ([{"pos": 0.0, "color": "#dc2626"}, {"pos": 0.5, "color": "#f97316"}, {"pos": 1.0, "color": "#fde047"}], 90, "ناري"),
+    ([{"pos": 0.0, "color": "#1d4ed8"}, {"pos": 0.5, "color": "#38bdf8"}, {"pos": 1.0, "color": "#e0f2fe"}], 90, "جليدي"),
+    ([{"pos": 0.0, "color": "#92400e"}, {"pos": 0.48, "color": "#facc15"}, {"pos": 1.0, "color": "#fef9c3"}], 90, "ذهبي"),
+    ([{"pos": 0.0, "color": "#7c3aed"}, {"pos": 0.5, "color": "#ec4899"}, {"pos": 1.0, "color": "#fb923c"}], 45, "غروب"),
+    ([{"pos": 0.0, "color": "#0f172a"}, {"pos": 0.5, "color": "#475569"}, {"pos": 1.0, "color": "#cbd5e1"}], 90, "معدني"),
+    ([{"pos": 0.0, "color": "#065f46"}, {"pos": 0.5, "color": "#10b981"}, {"pos": 1.0, "color": "#a7f3d0"}], 90, "زمردي"),
 ]
 
 
+def _interp_hex_color(c1_hex: str, c2_hex: str, t: float) -> str:
+    a = QColor(c1_hex)
+    b = QColor(c2_hex)
+    if not a.isValid():
+        a = QColor("#ef4444")
+    if not b.isValid():
+        b = QColor("#facc15")
+    t = max(0.0, min(1.0, float(t)))
+    r = int(round(a.red() + (b.red() - a.red()) * t))
+    g = int(round(a.green() + (b.green() - a.green()) * t))
+    bl = int(round(a.blue() + (b.blue() - a.blue()) * t))
+    return QColor(r, g, bl).name().lower()
+
+
 class _GradientPreviewBar(QWidget):
-    """شريط معاينة حيّة يرسم التدرّج الخطي أو الدائري بالزاوية الدقيقة."""
+    """شريط معاينة وتفاعل حيّ للتدرّج الخطي أو الدائري متعدد الألوان مع سحب نقاط الألوان وإضافتها."""
+    stopSelected = pyqtSignal(int)
+    stopMoved = pyqtSignal(int, float)
+    stopAdded = pyqtSignal(float)
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedHeight(26)
+        self.setFixedHeight(42)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip("اسحب أي مؤشر لتغيير موضع اللون وقوّته، أو انقر في الشريط السفلي لإضافة لون جديد")
         self._grad = {
             "type": "linear",
+            "stops": [{"pos": 0.0, "color": "#ef4444"}, {"pos": 1.0, "color": "#facc15"}],
             "color1": "#ef4444",
             "color2": "#facc15",
             "angle": 90.0,
+            "radius": 55.0,
         }
+        self._active_idx = 0
+        self._dragging_idx = None
 
-    def set_gradient(self, grad_dict):
+    def _bar_rect(self) -> QRectF:
+        return QRectF(7.0, 2.0, max(20.0, self.width() - 14.0), 22.0)
+
+    def set_gradient(self, grad_dict, active_idx: int = None):
         norm = normalize_fill_gradient(grad_dict)
         if norm is not None:
             self._grad = norm
+            if active_idx is not None:
+                self._active_idx = max(0, min(len(norm["stops"]) - 1, int(active_idx)))
             self.update()
+
+    def set_active_index(self, idx: int):
+        stops = self._grad.get("stops", [])
+        if stops:
+            self._active_idx = max(0, min(len(stops) - 1, int(idx)))
+            self.update()
+
+    def _hit_stop(self, pos: QPointF):
+        r = self._bar_rect()
+        stops = self._grad.get("stops", [])
+        best_i, best_d = None, 10.0
+        for i, st in enumerate(stops):
+            sx = r.left() + float(st["pos"]) * r.width()
+            d = abs(pos.x() - sx)
+            if d < best_d:
+                best_d = d
+                best_i = i
+        return best_i
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            pos = QPointF(event.pos())
+            hit = self._hit_stop(pos)
+            if hit is not None:
+                self._active_idx = hit
+                self._dragging_idx = hit
+                self.stopSelected.emit(hit)
+                self.update()
+                event.accept()
+                return
+            if pos.y() >= 20.0:
+                r = self._bar_rect()
+                frac = max(0.0, min(1.0, (pos.x() - r.left()) / max(1.0, r.width())))
+                self.stopAdded.emit(round(frac, 3))
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._dragging_idx is not None:
+            r = self._bar_rect()
+            frac = max(0.0, min(1.0, (event.pos().x() - r.left()) / max(1.0, r.width())))
+            self.stopMoved.emit(self._dragging_idx, round(frac, 3))
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._dragging_idx is not None:
+            self._dragging_idx = None
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
-        r = QRectF(self.rect()).adjusted(1.0, 1.0, -1.0, -1.0)
-        c1 = QColor(self._grad["color1"])
-        c2 = QColor(self._grad["color2"])
+        r = self._bar_rect()
+        stops = self._grad.get("stops", [])
         if self._grad["type"] == "radial":
             center = r.center()
-            rad = max(r.width(), r.height()) * 0.55
+            rad_f = max(0.15, min(1.5, float(self._grad.get("radius", 55.0)) / 100.0))
+            rad = max(r.width(), r.height()) * rad_f
             brush = QRadialGradient(center, rad)
         else:
             ang = math.radians(float(self._grad.get("angle", 90.0)))
@@ -1647,22 +1914,169 @@ class _GradientPreviewBar(QWidget):
             dx = math.cos(ang) * (r.width() * 0.5)
             dy = math.sin(ang) * (r.height() * 0.5)
             brush = QLinearGradient(QPointF(cx - dx, cy - dy), QPointF(cx + dx, cy + dy))
-        brush.setColorAt(0.0, c1)
-        brush.setColorAt(1.0, c2)
+        for st in stops:
+            brush.setColorAt(max(0.0, min(1.0, float(st["pos"]))), QColor(st["color"]))
         p.setBrush(brush)
         p.setPen(QColor("#58607a"))
         p.drawRoundedRect(r, 5.0, 5.0)
+
+        track_y = 33.0
+        p.setPen(QPen(QColor("#334155"), 2.0))
+        p.drawLine(QPointF(r.left(), track_y), QPointF(r.right(), track_y))
+
+        for i, st in enumerate(stops):
+            sx = r.left() + float(st["pos"]) * r.width()
+            is_act = (i == self._active_idx)
+            tri = QPolygonF([
+                QPointF(sx, 24.5),
+                QPointF(sx - (6.0 if is_act else 4.8), 32.0),
+                QPointF(sx + (6.0 if is_act else 4.8), 32.0),
+            ])
+            p.setBrush(QColor(st["color"]))
+            p.setPen(QPen(QColor("#fde047") if is_act else QColor("#cbd5e1"), 1.8 if is_act else 1.1))
+            p.drawPolygon(tri)
+            dot_r = QRectF(sx - (5.5 if is_act else 4.2), 30.5, 11.0 if is_act else 8.4, 9.0 if is_act else 7.4)
+            p.drawRoundedRect(dot_r, 2.5, 2.5)
         p.end()
+
+
+class _InlineHSVColorPicker(QWidget):
+    """مختار ألوان متقدم مدمج داخل نفس النافذة (مربع التشبع/السطوع + شريط تدرّج الألوان)."""
+    colorChanged = pyqtSignal(QColor)
+
+    def __init__(self, initial_color=None, parent=None):
+        super().__init__(parent)
+        self._hue = 0.0
+        self._sat = 1.0
+        self._val = 1.0
+        self._sv_h = 94
+        self._pad = 6
+        self._gap = 6
+        self._hue_h = 14
+        self._dragging = None
+        total_h = self._pad * 2 + self._sv_h + self._gap + self._hue_h
+        self.setMinimumSize(208, total_h)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setFixedHeight(total_h)
+        self.setCursor(Qt.CrossCursor)
+        if isinstance(initial_color, QColor) and initial_color.isValid():
+            self.set_color(initial_color)
+
+    def _sv_rect(self):
+        p = float(self._pad)
+        return QRectF(p, p, max(10.0, self.width() - 2.0 * p), float(self._sv_h))
+
+    def _hue_rect(self):
+        p = float(self._pad)
+        return QRectF(p, p + float(self._sv_h + self._gap), max(10.0, self.width() - 2.0 * p), float(self._hue_h))
+
+    def current_color(self) -> QColor:
+        return QColor.fromHsvF(max(0.0, min(0.9999, self._hue)), max(0.0, min(1.0, self._sat)), max(0.0, min(1.0, self._val)))
+
+    def set_color(self, qc: QColor):
+        if not isinstance(qc, QColor) or not qc.isValid():
+            return
+        h, s, v, _ = qc.getHsvF()
+        if h >= 0.0:
+            self._hue = float(h)
+        self._sat = max(0.0, min(1.0, float(s)))
+        self._val = max(0.0, min(1.0, float(v)))
+        self.update()
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+
+        # مربع التشبع × السطوع
+        sv = self._sv_rect()
+        base_hue_col = QColor.fromHsvF(max(0.0, min(0.9999, self._hue)), 1.0, 1.0)
+        g_sat = QLinearGradient(sv.left(), sv.top(), sv.right(), sv.top())
+        g_sat.setColorAt(0.0, QColor("#ffffff"))
+        g_sat.setColorAt(1.0, base_hue_col)
+        p.setPen(QPen(QColor("#3c4257"), 1.0))
+        p.setBrush(g_sat)
+        p.drawRoundedRect(sv, 4.0, 4.0)
+
+        g_val = QLinearGradient(sv.left(), sv.top(), sv.left(), sv.bottom())
+        g_val.setColorAt(0.0, QColor(0, 0, 0, 0))
+        g_val.setColorAt(1.0, QColor(0, 0, 0, 255))
+        p.setBrush(g_val)
+        p.drawRoundedRect(sv, 4.0, 4.0)
+
+        # مؤشر اللون الحالي داخل المربع
+        ix = sv.left() + self._sat * sv.width()
+        iy = sv.top() + (1.0 - self._val) * sv.height()
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor("#000000"), 2.4))
+        p.drawEllipse(QPointF(ix, iy), 5.5, 5.5)
+        p.setPen(QPen(QColor("#ffffff"), 1.4))
+        p.drawEllipse(QPointF(ix, iy), 5.5, 5.5)
+
+        # شريط الطيف (Hue)
+        hr = self._hue_rect()
+        g_hue = QLinearGradient(hr.left(), hr.top(), hr.right(), hr.top())
+        for step in range(7):
+            frac = step / 6.0
+            g_hue.setColorAt(frac, QColor.fromHsvF(min(0.9999, frac), 1.0, 1.0))
+        p.setPen(QPen(QColor("#3c4257"), 1.0))
+        p.setBrush(g_hue)
+        p.drawRoundedRect(hr, 4.0, 4.0)
+
+        hx = hr.left() + self._hue * hr.width()
+        p.setBrush(QColor("#ffffff"))
+        p.setPen(QPen(QColor("#111827"), 1.2))
+        p.drawRoundedRect(QRectF(hx - 3.0, hr.top() - 1.5, 6.0, hr.height() + 3.0), 2.5, 2.5)
+        p.end()
+
+    def _update_from_pos(self, pos):
+        if self._dragging == "sv":
+            sv = self._sv_rect()
+            self._sat = max(0.0, min(1.0, (pos.x() - sv.left()) / max(1.0, sv.width())))
+            self._val = max(0.0, min(1.0, 1.0 - (pos.y() - sv.top()) / max(1.0, sv.height())))
+            self.update()
+            self.colorChanged.emit(self.current_color())
+        elif self._dragging == "hue":
+            hr = self._hue_rect()
+            self._hue = max(0.0, min(0.9999, (pos.x() - hr.left()) / max(1.0, hr.width())))
+            if self._sat < 0.05:
+                self._sat = 0.85
+            if self._val < 0.05:
+                self._val = 0.90
+            self.update()
+            self.colorChanged.emit(self.current_color())
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            pos = event.pos()
+            if self._hue_rect().adjusted(0, -3, 0, 3).contains(pos):
+                self._dragging = "hue"
+            else:
+                self._dragging = "sv"
+            self._update_from_pos(pos)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._dragging:
+            self._update_from_pos(event.pos())
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._dragging:
+            self._dragging = None
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
 
 class QuickColorPopup(QFrame):
     """
-    نافذة اختيار اللون السريعة:
-    - آخر الألوان المستخدمة
-    - ألوان سريعة جاهزة
-    - إدخال مباشر لكود اللون
-    - زر لفتح نافذة الألوان الكاملة
-    - وعند allow_gradient=True: وضع «لون واحد» / «تدرّج خطي» / «تدرّج دائري» داخل نفس النافذة.
+    نافذة اختيار اللون والتدرّج الموحّدة:
+    - محرّك ألوان متقدم مدمج (مربع تشبع/سطوع + شريط طيف + كود لون + ألوان سريعة وآخر المستخدمة)
+    - وعند allow_gradient=True: وضع «لون واحد» / «تدرّج خطي» / «تدرّج دائري» داخل نفس النافذة دون أي نوافذ إضافية.
     """
 
     def __init__(
@@ -1682,11 +2096,8 @@ class QuickColorPopup(QFrame):
         self.setObjectName("quickColorPopup")
         self.setLayoutDirection(Qt.RightToLeft)
         self.setAttribute(Qt.WA_DeleteOnClose, True)
-        self._current_color = (
-            QColor(current_color)
-            if isinstance(current_color, QColor) and current_color.isValid()
-            else QColor("#000000")
-        )
+        qc_init = QColor(current_color) if isinstance(current_color, (QColor, str)) else QColor("#000000")
+        self._current_color = qc_init if qc_init.isValid() else QColor("#000000")
         self._on_select = on_select
         self._on_select_gradient = on_select_gradient
         self._allow_gradient = bool(allow_gradient and callable(on_select_gradient))
@@ -1703,11 +2114,13 @@ class QuickColorPopup(QFrame):
             c2_def = "#facc15" if c1_def != "#facc15" else "#ef4444"
             self._grad_state = {
                 "type": "linear",
+                "stops": [{"pos": 0.0, "color": c1_def}, {"pos": 1.0, "color": c2_def}],
                 "color1": c1_def,
                 "color2": c2_def,
                 "angle": 90.0,
+                "radius": 55.0,
             }
-        self._active_stop = 2 if _initial_active_stop == 2 else 1
+        self._active_stop_idx = max(0, min(len(self._grad_state["stops"]) - 1, int(_initial_active_stop) - 1 if _initial_active_stop in (1, 2) else 0))
         if _initial_mode in ("solid", "linear", "radial"):
             self._mode = _initial_mode
         elif self._allow_gradient and norm_g is not None:
@@ -1715,6 +2128,7 @@ class QuickColorPopup(QFrame):
         else:
             self._mode = "solid"
 
+        self.setFixedWidth(274)
         self.setStyleSheet(f"""
             #quickColorPopup {{
                 background-color: #1a1c26;
@@ -1742,27 +2156,33 @@ class QuickColorPopup(QFrame):
         """)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(8, 7, 8, 8)
-        root.setSpacing(5)
+        root.setContentsMargins(9, 8, 9, 9)
+        root.setSpacing(6)
+        root.setSizeConstraint(QLayout.SetFixedSize)
 
         hdr = QHBoxLayout()
         hdr.setContentsMargins(0, 0, 0, 0)
         hdr.setSpacing(4)
         lbl_t = QLabel(title)
         lbl_t.setStyleSheet("color: #e2e8f0; font-size: 11px; font-weight: 700;")
+        lbl_t.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        lbl_t.setFixedHeight(18)
         hdr.addWidget(lbl_t)
         hdr.addStretch()
-        lbl_hex_cur = QLabel(self._current_color.name().upper())
-        lbl_hex_cur.setStyleSheet("color: #7c879e; font-family: monospace; font-size: 10px;")
-        hdr.addWidget(lbl_hex_cur)
+        self._lbl_hex_cur = QLabel(self._current_color.name().upper())
+        self._lbl_hex_cur.setStyleSheet("color: #7c879e; font-family: monospace; font-size: 10px;")
+        self._lbl_hex_cur.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        self._lbl_hex_cur.setFixedHeight(18)
+        hdr.addWidget(self._lbl_hex_cur)
         root.addLayout(hdr)
 
         self._mode_btns = {}
+        self._grad_type_btns = {}
         if self._allow_gradient:
             mode_row = QHBoxLayout()
-            mode_row.setContentsMargins(0, 0, 0, 2)
-            mode_row.setSpacing(3)
-            for m_key, m_label in [("solid", "لون واحد"), ("linear", "تدرّج خطي"), ("radial", "تدرّج دائري")]:
+            mode_row.setContentsMargins(0, 0, 0, 1)
+            mode_row.setSpacing(4)
+            for m_key, m_label in [("solid", "لون واحد"), ("gradient", "تدرّج")]:
                 mb = QPushButton(m_label)
                 mb.setCheckable(True)
                 mb.setFixedHeight(24)
@@ -1771,7 +2191,7 @@ class QuickColorPopup(QFrame):
                     QPushButton {
                         background-color: #232736; color: #cbd5e1;
                         border: 1px solid #3a4158; border-radius: 5px;
-                        padding: 0 6px; font-size: 10px; font-weight: 700;
+                        padding: 0 8px; font-size: 11px; font-weight: 700;
                     }
                     QPushButton:hover { background-color: #2e3448; border-color: #60a5fa; }
                     QPushButton:checked { background-color: #1d4ed8; color: #ffffff; border-color: #93c5fd; }
@@ -1781,123 +2201,121 @@ class QuickColorPopup(QFrame):
                 self._mode_btns[m_key] = mb
             root.addLayout(mode_row)
 
-        self._stack = QStackedWidget()
-        root.addWidget(self._stack)
-
-        # الصفحة 0: لون واحد
-        solid_page = QWidget()
-        solid_l = QVBoxLayout(solid_page)
-        solid_l.setContentsMargins(0, 0, 0, 0)
-        solid_l.setSpacing(5)
-
-        recents = load_recent_colors(16)
-        solid_l.addWidget(QLabel("آخر الألوان المستخدمة"))
-        rec_grid = QGridLayout()
-        rec_grid.setContentsMargins(0, 0, 0, 0)
-        rec_grid.setSpacing(4)
-        cur_hx = self._current_color.name().lower()
-        for idx, hx in enumerate(recents[:16]):
-            btn = self._make_swatch_btn(hx, hx.upper(), is_active=(hx == cur_hx))
-            rec_grid.addWidget(btn, idx // 8, idx % 8)
-        solid_l.addLayout(rec_grid)
-
-        div = QFrame()
-        div.setFrameShape(QFrame.HLine)
-        div.setFixedHeight(1)
-        div.setStyleSheet("background-color: #2b3042; border: none;")
-        solid_l.addWidget(div)
-
-        solid_l.addWidget(QLabel("ألوان سريعة"))
-        pal_grid = QGridLayout()
-        pal_grid.setContentsMargins(0, 0, 0, 0)
-        pal_grid.setSpacing(4)
-        for idx, (hx, name_ar) in enumerate(QUICK_PALETTE_COLORS):
-            btn = self._make_swatch_btn(hx, f"{name_ar} ({hx.upper()})", is_active=(hx.lower() == cur_hx))
-            pal_grid.addWidget(btn, idx // 8, idx % 8)
-        solid_l.addLayout(pal_grid)
-
-        bot = QHBoxLayout()
-        bot.setContentsMargins(0, 2, 0, 0)
-        bot.setSpacing(4)
-        self._hex_edit = QLineEdit(self._current_color.name().upper())
-        self._hex_edit.setFixedHeight(24)
-        self._hex_edit.setFixedWidth(74)
-        self._hex_edit.setLayoutDirection(Qt.LeftToRight)
-        self._hex_edit.setAlignment(Qt.AlignCenter)
-        self._hex_edit.setToolTip("اكتب كود اللون بصيغة #RRGGBB ثم اضغط Enter")
-        self._hex_edit.returnPressed.connect(self._apply_hex_input)
-
-        btn_more = QPushButton("ألوان أخرى...")
-        btn_more.setIcon(svg_icon("palette", "#e2e8f0", 12))
-        btn_more.setIconSize(QSize(12, 12))
-        btn_more.setFixedHeight(24)
-        btn_more.setToolTip("فتح نافذة الألوان الكاملة مع آخر الألوان المستخدمة والقطّارة")
-        set_widget_variant(btn_more, "secondary")
-        btn_more.clicked.connect(self._open_full_dialog)
-
-        bot.addWidget(self._hex_edit)
-        bot.addWidget(btn_more, 1)
-        solid_l.addLayout(bot)
-        self._stack.addWidget(solid_page)
-
-        # الصفحة 1: التدرّج اللوني (خطي أو دائري)
+        # قسم التدرّج المدمج (خيار خطي / دائري داخل نفس التبويب)
+        self._grad_section = QWidget()
+        self._grad_section.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
+        grad_l = QVBoxLayout(self._grad_section)
+        grad_l.setContentsMargins(0, 0, 0, 0)
+        grad_l.setSpacing(5)
         if self._allow_gradient:
-            grad_page = QWidget()
-            grad_l = QVBoxLayout(grad_page)
-            grad_l.setContentsMargins(0, 0, 0, 0)
-            grad_l.setSpacing(5)
+            gtype_row = QHBoxLayout()
+            gtype_row.setContentsMargins(0, 0, 0, 0)
+            gtype_row.setSpacing(4)
+            gtype_row.addWidget(QLabel("النوع:"))
+            for gt_key, gt_label in [("linear", "خطي"), ("radial", "دائري")]:
+                gb = QPushButton(gt_label)
+                gb.setCheckable(True)
+                gb.setFixedHeight(22)
+                gb.setCursor(Qt.PointingHandCursor)
+                gb.setStyleSheet("""
+                    QPushButton {
+                        background-color: #232736; color: #cbd5e1;
+                        border: 1px solid #3a4158; border-radius: 4px;
+                        padding: 0 10px; font-size: 10px; font-weight: 700;
+                    }
+                    QPushButton:hover { background-color: #2e3448; border-color: #60a5fa; }
+                    QPushButton:checked { background-color: #0369a1; color: #ffffff; border-color: #7dd3fc; }
+                """)
+                gb.clicked.connect(lambda _=False, k=gt_key: self._set_gradient_type(k))
+                gtype_row.addWidget(gb, 1)
+                self._grad_type_btns[gt_key] = gb
+            grad_l.addLayout(gtype_row)
 
             self._grad_preview = _GradientPreviewBar()
+            self._grad_preview.stopSelected.connect(self._select_stop_idx)
+            self._grad_preview.stopMoved.connect(self._move_stop_pos)
+            self._grad_preview.stopAdded.connect(self._add_stop_at_pos)
             grad_l.addWidget(self._grad_preview)
 
             stops_row = QHBoxLayout()
+            stops_row.setContentsMargins(0, 0, 0, 0)
             stops_row.setSpacing(4)
-            self._btn_stop1 = QPushButton("اللون الأول")
-            self._btn_stop1.setFixedHeight(26)
-            self._btn_stop1.setCursor(Qt.PointingHandCursor)
-            self._btn_stop1.clicked.connect(lambda: self._select_active_stop(1))
+            self._lbl_stop_info = QLabel("لون 1/2")
+            self._lbl_stop_info.setStyleSheet("color: #e2e8f0; font-size: 10px; font-weight: 700;")
+            self._stop_color_dot = QLabel()
+            self._stop_color_dot.setFixedSize(16, 16)
+            self._stop_color_dot.setStyleSheet("background-color: #ef4444; border: 1px solid #fde047; border-radius: 3px;")
+
+            self._btn_add_stop = QPushButton("+")
+            self._btn_add_stop.setFixedSize(26, 22)
+            self._btn_add_stop.setToolTip("إضافة لون جديد للتدرّج (حتى 10 ألوان)")
+            self._btn_add_stop.setCursor(Qt.PointingHandCursor)
+            set_widget_variant(self._btn_add_stop, "secondary")
+            self._btn_add_stop.clicked.connect(self._add_stop_midpoint)
+
+            self._btn_del_stop = QPushButton("−")
+            self._btn_del_stop.setFixedSize(26, 22)
+            self._btn_del_stop.setToolTip("حذف اللون المحدّد")
+            self._btn_del_stop.setCursor(Qt.PointingHandCursor)
+            set_widget_variant(self._btn_del_stop, "secondary")
+            self._btn_del_stop.clicked.connect(self._remove_active_stop)
 
             btn_swap = QPushButton("عكس")
-            btn_swap.setFixedHeight(26)
+            btn_swap.setFixedHeight(22)
             btn_swap.setFixedWidth(44)
-            btn_swap.setToolTip("تبديل اللون الأول والثاني")
+            btn_swap.setToolTip("عكس ترتيب الألوان ومواضعها")
             set_widget_variant(btn_swap, "secondary")
             btn_swap.clicked.connect(self._swap_grad_stops)
 
-            self._btn_stop2 = QPushButton("اللون الثاني")
-            self._btn_stop2.setFixedHeight(26)
-            self._btn_stop2.setCursor(Qt.PointingHandCursor)
-            self._btn_stop2.clicked.connect(lambda: self._select_active_stop(2))
-
-            stops_row.addWidget(self._btn_stop1, 1)
+            stops_row.addWidget(self._stop_color_dot)
+            stops_row.addWidget(self._lbl_stop_info)
+            stops_row.addStretch()
+            stops_row.addWidget(self._btn_add_stop)
+            stops_row.addWidget(self._btn_del_stop)
             stops_row.addWidget(btn_swap)
-            stops_row.addWidget(self._btn_stop2, 1)
             grad_l.addLayout(stops_row)
 
-            self._lbl_active_stop_hint = QLabel("")
-            self._lbl_active_stop_hint.setStyleSheet("color: #7dd3fc; font-size: 10px;")
-            grad_l.addWidget(self._lbl_active_stop_hint)
+            # موضع وقوة اللون المحدّد (0%–100%)
+            pos_row = QHBoxLayout()
+            pos_row.setContentsMargins(0, 0, 0, 0)
+            pos_row.setSpacing(4)
+            pos_row.addWidget(QLabel("الموضع:"))
+            self._stop_pos_slider = QSlider(Qt.Horizontal)
+            self._stop_pos_slider.setRange(0, 100)
+            self._stop_pos_slider.setValue(0)
+            self._stop_pos_spin = QSpinBox()
+            self._stop_pos_spin.setRange(0, 100)
+            self._stop_pos_spin.setSuffix("%")
+            configure_spinbox(self._stop_pos_spin, min_w=54, height=22)
+            self._stop_pos_slider.valueChanged.connect(self._on_stop_pos_control_changed)
+            self._stop_pos_spin.valueChanged.connect(self._on_stop_pos_control_changed)
+            pos_row.addWidget(self._stop_pos_slider, 1)
+            pos_row.addWidget(self._stop_pos_spin)
+            grad_l.addLayout(pos_row)
 
-            g_pal_grid = QGridLayout()
-            g_pal_grid.setContentsMargins(0, 0, 0, 0)
-            g_pal_grid.setSpacing(4)
-            for idx, (hx, name_ar) in enumerate(QUICK_PALETTE_COLORS):
-                btn_gp = self._make_grad_swatch_btn(hx, f"{name_ar} ({hx.upper()})")
-                g_pal_grid.addWidget(btn_gp, idx // 8, idx % 8)
-            grad_l.addLayout(g_pal_grid)
+            # خاصية التدرّج الدائري: المدى / الانتشار
+            self._radial_container = QWidget()
+            rad_l = QHBoxLayout(self._radial_container)
+            rad_l.setContentsMargins(0, 0, 0, 0)
+            rad_l.setSpacing(4)
+            rad_l.addWidget(QLabel("المدى:"))
+            self._radius_slider = QSlider(Qt.Horizontal)
+            self._radius_slider.setRange(15, 150)
+            self._radius_slider.setValue(int(round(self._grad_state.get("radius", 55.0))))
+            self._radius_spin = QSpinBox()
+            self._radius_spin.setRange(15, 150)
+            self._radius_spin.setSuffix("%")
+            self._radius_spin.setValue(int(round(self._grad_state.get("radius", 55.0))))
+            configure_spinbox(self._radius_spin, min_w=58, height=22)
+            self._radius_slider.valueChanged.connect(self._on_radius_changed)
+            self._radius_spin.valueChanged.connect(self._on_radius_changed)
+            rad_l.addWidget(self._radius_slider, 1)
+            rad_l.addWidget(self._radius_spin)
+            grad_l.addWidget(self._radial_container)
 
-            btn_stop_full = QPushButton("مختار ألوان كامل للون النشط...")
-            btn_stop_full.setIcon(svg_icon("palette", "#e2e8f0", 12))
-            btn_stop_full.setIconSize(QSize(12, 12))
-            btn_stop_full.setFixedHeight(24)
-            set_widget_variant(btn_stop_full, "secondary")
-            btn_stop_full.clicked.connect(self._open_full_dialog_for_stop)
-            grad_l.addWidget(btn_stop_full)
-
-            # صف الزاوية (يظهر فقط في التدرّج الخطي)
             self._angle_container = QWidget()
             ang_l = QVBoxLayout(self._angle_container)
-            ang_l.setContentsMargins(0, 2, 0, 0)
+            ang_l.setContentsMargins(0, 0, 0, 0)
             ang_l.setSpacing(3)
             ang_top = QHBoxLayout()
             ang_top.setSpacing(4)
@@ -1920,10 +2338,10 @@ class QuickColorPopup(QFrame):
             ang_presets.setSpacing(3)
             for lbl_a, val_a in [("عمودي 90°", 90), ("أفقي 0°", 0), ("مائل 45°", 45), ("مائل 135°", 135)]:
                 ba = QPushButton(lbl_a)
-                ba.setFixedHeight(21)
+                ba.setFixedHeight(20)
                 ba.setStyleSheet(
                     "QPushButton { background:#232736; color:#cbd5e1; border:1px solid #3a4158; "
-                    "border-radius:4px; padding:0 4px; font-size:9px; }"
+                    "border-radius:4px; padding:0 3px; font-size:9px; }"
                     "QPushButton:hover { border-color:#93c5fd; color:#fff; }"
                 )
                 ba.clicked.connect(lambda _=False, v=val_a: self._on_angle_changed(v))
@@ -1931,66 +2349,280 @@ class QuickColorPopup(QFrame):
             ang_l.addLayout(ang_presets)
             grad_l.addWidget(self._angle_container)
 
-            grad_l.addWidget(QLabel("تدرّجات سريعة:"))
             pre_row = QHBoxLayout()
             pre_row.setSpacing(4)
-            for c1_p, c2_p, ang_p, tip_p in QUICK_GRADIENT_PRESETS:
+            pre_row.addWidget(QLabel("جاهزة:"))
+            for stops_p, ang_p, tip_p in QUICK_GRADIENT_PRESETS:
                 bp = QPushButton()
-                bp.setFixedSize(30, 20)
+                bp.setFixedSize(28, 18)
                 bp.setCursor(Qt.PointingHandCursor)
                 bp.setToolTip(tip_p)
+                st_css = ", ".join(f"stop:{s['pos']:.3f} {s['color']}" for s in stops_p)
                 bp.setStyleSheet(
-                    f"QPushButton {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:1, "
-                    f"stop:0 {c1_p}, stop:1 {c2_p}); border: 1px solid #464d66; border-radius: 4px; padding: 0; }}"
+                    f"QPushButton {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:1, {st_css}); "
+                    f"border: 1px solid #464d66; border-radius: 4px; padding: 0; }}"
                     f"QPushButton:hover {{ border: 2px solid #fde047; }}"
                 )
                 bp.clicked.connect(
-                    lambda _=False, a=c1_p, b=c2_p, g=ang_p: self._apply_gradient_preset(a, b, g)
+                    lambda _=False, st=stops_p, g=ang_p: self._apply_gradient_preset(st, g)
                 )
                 pre_row.addWidget(bp)
             pre_row.addStretch()
             grad_l.addLayout(pre_row)
+        self._grad_section.setVisible(self._allow_gradient and self._mode in ("linear", "radial"))
+        root.addWidget(self._grad_section)
 
-            btn_apply_grad = QPushButton("تطبيق التدرّج")
-            btn_apply_grad.setFixedHeight(27)
-            set_widget_variant(btn_apply_grad, "primary")
-            btn_apply_grad.clicked.connect(self._commit_gradient)
-            grad_l.addWidget(btn_apply_grad)
+        # مختار الألوان المدمج (مشترك للون الواحد ولطرفَي التدرّج داخل نفس النافذة)
+        self._hsv_picker = _InlineHSVColorPicker(self._active_target_color())
+        self._hsv_picker.colorChanged.connect(self._on_picker_color_changed)
+        root.addWidget(self._hsv_picker)
 
-            self._stack.addWidget(grad_page)
+        hex_row = QHBoxLayout()
+        hex_row.setContentsMargins(0, 0, 0, 0)
+        hex_row.setSpacing(5)
+        self._preview_pill = QLabel()
+        self._preview_pill.setFixedSize(36, 24)
+        self._preview_pill.setStyleSheet(
+            f"background-color: {self._active_target_color().name()}; border: 1px solid #58607a; border-radius: 4px;"
+        )
+        self._hex_edit = QLineEdit(self._active_target_color().name().upper())
+        self._hex_edit.setFixedHeight(24)
+        self._hex_edit.setLayoutDirection(Qt.LeftToRight)
+        self._hex_edit.setAlignment(Qt.AlignCenter)
+        self._hex_edit.setToolTip("اكتب كود اللون بصيغة #RRGGBB ثم اضغط Enter")
+        self._hex_edit.returnPressed.connect(self._apply_hex_input)
+        self._btn_apply = QPushButton("تطبيق")
+        self._btn_apply.setFixedHeight(24)
+        self._btn_apply.setMinimumWidth(82)
+        set_widget_variant(self._btn_apply, "primary")
+        self._btn_apply.clicked.connect(self._commit_current)
+
+        hex_row.addWidget(self._preview_pill)
+        hex_row.addWidget(self._hex_edit, 1)
+        hex_row.addWidget(self._btn_apply)
+        root.addLayout(hex_row)
+
+        div = QFrame()
+        div.setFrameShape(QFrame.HLine)
+        div.setFixedHeight(1)
+        div.setStyleSheet("background-color: #2b3042; border: none;")
+        root.addWidget(div)
+
+        # صف آخر الألوان المستخدمة
+        recents = load_recent_colors(8)
+        rec_grid = QHBoxLayout()
+        rec_grid.setContentsMargins(0, 0, 0, 0)
+        rec_grid.setSpacing(4)
+        cur_hx = self._current_color.name().lower()
+        for hx in recents[:8]:
+            rec_grid.addWidget(self._make_swatch_btn(hx, hx.upper(), is_active=(hx == cur_hx)))
+        rec_grid.addStretch()
+        root.addLayout(rec_grid)
+
+        # شبكة الألوان السريعة
+        pal_grid = QGridLayout()
+        pal_grid.setContentsMargins(0, 0, 0, 0)
+        pal_grid.setSpacing(4)
+        for idx, (hx, name_ar) in enumerate(QUICK_PALETTE_COLORS):
+            pal_grid.addWidget(self._make_swatch_btn(hx, f"{name_ar} ({hx.upper()})", is_active=(hx.lower() == cur_hx)), idx // 8, idx % 8)
+        root.addLayout(pal_grid)
+
+        if self._allow_gradient:
             self._set_mode(self._mode)
             self._refresh_gradient_ui()
+        else:
+            self._btn_apply.setText("تطبيق اللون")
+
+    def _active_target_color(self) -> QColor:
+        if self._allow_gradient and self._mode in ("linear", "radial"):
+            stops = self._grad_state.get("stops", [])
+            if stops:
+                idx = max(0, min(len(stops) - 1, self._active_stop_idx))
+                return QColor(stops[idx]["color"])
+        return QColor(self._current_color)
+
+    def _sync_picker_and_hex(self, qc: QColor):
+        if not qc or not qc.isValid():
+            return
+        self._hsv_picker.set_color(qc)
+        hx = qc.name().upper()
+        self._hex_edit.blockSignals(True)
+        self._hex_edit.setText(hx)
+        self._hex_edit.blockSignals(False)
+        self._lbl_hex_cur.setText(hx)
+        self._preview_pill.setStyleSheet(
+            f"background-color: {qc.name()}; border: 1px solid #58607a; border-radius: 4px;"
+        )
+
+    def _on_picker_color_changed(self, qc: QColor):
+        if not qc or not qc.isValid():
+            return
+        hx = qc.name().upper()
+        self._hex_edit.blockSignals(True)
+        self._hex_edit.setText(hx)
+        self._hex_edit.blockSignals(False)
+        self._lbl_hex_cur.setText(hx)
+        self._preview_pill.setStyleSheet(
+            f"background-color: {qc.name()}; border: 1px solid #58607a; border-radius: 4px;"
+        )
+        if self._allow_gradient and self._mode in ("linear", "radial"):
+            stops = self._grad_state.get("stops", [])
+            if stops:
+                idx = max(0, min(len(stops) - 1, self._active_stop_idx))
+                stops[idx]["color"] = qc.name().lower()
+                self._grad_state["color1"] = stops[0]["color"]
+                self._grad_state["color2"] = stops[-1]["color"]
+                self._refresh_gradient_ui()
+        else:
+            self._current_color = QColor(qc)
+
+    def _set_gradient_type(self, gtype: str):
+        if not self._allow_gradient:
+            return
+        gt = "radial" if gtype == "radial" else "linear"
+        self._grad_state["type"] = gt
+        self._mode = gt
+        for k, b in self._grad_type_btns.items():
+            b.blockSignals(True)
+            b.setChecked(k == gt)
+            b.blockSignals(False)
+        self._angle_container.setVisible(gt == "linear")
+        self._radial_container.setVisible(gt == "radial")
+        self._refresh_gradient_ui()
+        self._reposition_within_screen()
 
     def _set_mode(self, mode_key: str):
         if not self._allow_gradient:
             self._mode = "solid"
             return
+        if mode_key == "gradient":
+            mode_key = self._grad_state.get("type", "linear")
         if mode_key not in ("solid", "linear", "radial"):
             mode_key = "solid"
         self._mode = mode_key
+        is_grad = mode_key in ("linear", "radial")
         for k, b in self._mode_btns.items():
             b.blockSignals(True)
-            b.setChecked(k == mode_key)
+            b.setChecked((k == "gradient" and is_grad) or (k == "solid" and not is_grad))
             b.blockSignals(False)
-        if mode_key == "solid":
-            self._stack.setCurrentIndex(0)
-        else:
+        self._grad_section.setVisible(is_grad)
+        if is_grad:
             self._grad_state["type"] = mode_key
-            self._stack.setCurrentIndex(1)
+            for k, b in self._grad_type_btns.items():
+                b.blockSignals(True)
+                b.setChecked(k == mode_key)
+                b.blockSignals(False)
             self._angle_container.setVisible(mode_key == "linear")
+            self._radial_container.setVisible(mode_key == "radial")
+            self._btn_apply.setText("تطبيق التدرّج")
             self._refresh_gradient_ui()
-        self.adjustSize()
+        else:
+            self._btn_apply.setText("تطبيق اللون")
+        self._sync_picker_and_hex(self._active_target_color())
+        self._reposition_within_screen()
 
-    def _select_active_stop(self, stop_num: int):
-        self._active_stop = 2 if stop_num == 2 else 1
+    def _select_stop_idx(self, idx: int):
+        stops = self._grad_state.get("stops", [])
+        if not stops:
+            return
+        self._active_stop_idx = max(0, min(len(stops) - 1, int(idx)))
         self._refresh_gradient_ui()
+        self._sync_picker_and_hex(self._active_target_color())
+
+    def _move_stop_pos(self, idx: int, pos: float):
+        stops = self._grad_state.get("stops", [])
+        if not (0 <= idx < len(stops)):
+            return
+        active_obj = stops[idx]
+        active_obj["pos"] = round(max(0.0, min(1.0, float(pos))), 3)
+        stops.sort(key=lambda s: s["pos"])
+        self._active_stop_idx = stops.index(active_obj)
+        self._grad_state["color1"] = stops[0]["color"]
+        self._grad_state["color2"] = stops[-1]["color"]
+        self._refresh_gradient_ui()
+
+    def _on_stop_pos_control_changed(self, val: int):
+        stops = self._grad_state.get("stops", [])
+        if not stops:
+            return
+        idx = max(0, min(len(stops) - 1, self._active_stop_idx))
+        self._move_stop_pos(idx, max(0, min(100, int(val))) / 100.0)
+
+    def _add_stop_at_pos(self, pos: float):
+        stops = self._grad_state.get("stops", [])
+        if len(stops) >= 10:
+            return
+        p = round(max(0.0, min(1.0, float(pos))), 3)
+        stops.sort(key=lambda s: s["pos"])
+        # تحديد لون مدمج بين أقرب نقطتين تحيطان بالموضع الجديد
+        c_new = stops[0]["color"] if stops else "#ef4444"
+        for i in range(len(stops) - 1):
+            p0, p1 = float(stops[i]["pos"]), float(stops[i + 1]["pos"])
+            if p0 <= p <= p1:
+                t = (p - p0) / max(1e-6, p1 - p0)
+                c_new = _interp_hex_color(stops[i]["color"], stops[i + 1]["color"], t)
+                break
+        else:
+            if stops and p > float(stops[-1]["pos"]):
+                c_new = stops[-1]["color"]
+        new_st = {"pos": p, "color": c_new}
+        stops.append(new_st)
+        stops.sort(key=lambda s: s["pos"])
+        self._active_stop_idx = stops.index(new_st)
+        self._grad_state["color1"] = stops[0]["color"]
+        self._grad_state["color2"] = stops[-1]["color"]
+        self._refresh_gradient_ui()
+        self._sync_picker_and_hex(QColor(c_new))
+
+    def _add_stop_midpoint(self):
+        stops = self._grad_state.get("stops", [])
+        if len(stops) >= 10 or len(stops) < 2:
+            return
+        stops.sort(key=lambda s: s["pos"])
+        best_gap, best_mid = -1.0, 0.5
+        for i in range(len(stops) - 1):
+            g = float(stops[i + 1]["pos"]) - float(stops[i]["pos"])
+            if g > best_gap:
+                best_gap = g
+                best_mid = (float(stops[i]["pos"]) + float(stops[i + 1]["pos"])) * 0.5
+        self._add_stop_at_pos(best_mid)
+
+    def _remove_active_stop(self):
+        stops = self._grad_state.get("stops", [])
+        if len(stops) <= 2:
+            return
+        idx = max(0, min(len(stops) - 1, self._active_stop_idx))
+        stops.pop(idx)
+        self._active_stop_idx = max(0, min(len(stops) - 1, idx))
+        self._grad_state["color1"] = stops[0]["color"]
+        self._grad_state["color2"] = stops[-1]["color"]
+        self._refresh_gradient_ui()
+        self._sync_picker_and_hex(self._active_target_color())
 
     def _swap_grad_stops(self):
-        self._grad_state["color1"], self._grad_state["color2"] = (
-            self._grad_state["color2"],
-            self._grad_state["color1"],
-        )
+        stops = self._grad_state.get("stops", [])
+        if not stops:
+            return
+        active_obj = stops[max(0, min(len(stops) - 1, self._active_stop_idx))]
+        for st in stops:
+            st["pos"] = round(1.0 - float(st["pos"]), 3)
+        stops.sort(key=lambda s: s["pos"])
+        self._active_stop_idx = stops.index(active_obj)
+        self._grad_state["color1"] = stops[0]["color"]
+        self._grad_state["color2"] = stops[-1]["color"]
         self._refresh_gradient_ui()
+        self._sync_picker_and_hex(self._active_target_color())
+
+    def _on_radius_changed(self, val: int):
+        v = max(15, min(150, int(val)))
+        self._grad_state["radius"] = float(v)
+        self._radius_slider.blockSignals(True)
+        self._radius_spin.blockSignals(True)
+        self._radius_slider.setValue(v)
+        self._radius_spin.setValue(v)
+        self._radius_slider.blockSignals(False)
+        self._radius_spin.blockSignals(False)
+        self._grad_preview.set_gradient(self._grad_state, active_idx=self._active_stop_idx)
 
     def _on_angle_changed(self, val: int):
         v = max(0, min(360, int(val)))
@@ -2001,95 +2633,93 @@ class QuickColorPopup(QFrame):
         self._angle_spin.setValue(v)
         self._angle_slider.blockSignals(False)
         self._angle_spin.blockSignals(False)
-        self._grad_preview.set_gradient(self._grad_state)
+        self._grad_preview.set_gradient(self._grad_state, active_idx=self._active_stop_idx)
 
-    def _apply_gradient_preset(self, c1: str, c2: str, angle: float):
-        self._grad_state["color1"] = c1
-        self._grad_state["color2"] = c2
+    def _apply_gradient_preset(self, stops_list, angle: float):
+        self._grad_state["stops"] = [dict(s) for s in stops_list]
+        self._grad_state["color1"] = self._grad_state["stops"][0]["color"]
+        self._grad_state["color2"] = self._grad_state["stops"][-1]["color"]
+        self._active_stop_idx = 0
         if self._mode == "linear":
             self._on_angle_changed(int(angle))
         self._refresh_gradient_ui()
-
-    def _set_active_stop_color(self, qc: QColor):
-        if not qc or not qc.isValid():
-            return
-        record_recent_color(qc)
-        key = "color1" if self._active_stop == 1 else "color2"
-        self._grad_state[key] = qc.name().lower()
-        self._refresh_gradient_ui()
+        self._sync_picker_and_hex(self._active_target_color())
 
     def _refresh_gradient_ui(self):
         if not self._allow_gradient:
             return
-        self._grad_preview.set_gradient(self._grad_state)
-        c1 = QColor(self._grad_state["color1"])
-        c2 = QColor(self._grad_state["color2"])
-        fg1 = "#ffffff" if c1.lightness() < 140 else "#111217"
-        fg2 = "#ffffff" if c2.lightness() < 140 else "#111217"
-        brd1 = "2px solid #fde047" if self._active_stop == 1 else "1px solid #58607a"
-        brd2 = "2px solid #fde047" if self._active_stop == 2 else "1px solid #58607a"
-        self._btn_stop1.setStyleSheet(
-            f"QPushButton {{ background-color: {c1.name()}; color: {fg1}; border: {brd1}; "
-            f"border-radius: 5px; font-size: 10px; font-weight: 700; }}"
+        stops = self._grad_state.get("stops", [])
+        if not stops:
+            return
+        self._active_stop_idx = max(0, min(len(stops) - 1, self._active_stop_idx))
+        cur_st = stops[self._active_stop_idx]
+        self._grad_preview.set_gradient(self._grad_state, active_idx=self._active_stop_idx)
+        self._lbl_stop_info.setText(f"لون {self._active_stop_idx + 1}/{len(stops)}")
+        self._stop_color_dot.setStyleSheet(
+            f"background-color: {cur_st['color']}; border: 1px solid #fde047; border-radius: 3px;"
         )
-        self._btn_stop2.setStyleSheet(
-            f"QPushButton {{ background-color: {c2.name()}; color: {fg2}; border: {brd2}; "
-            f"border-radius: 5px; font-size: 10px; font-weight: 700; }}"
-        )
-        stop_name = "الأول" if self._active_stop == 1 else "الثاني"
-        self._lbl_active_stop_hint.setText(f"اختر لونًا للطرف {stop_name} من الشبكة بالأسفل:")
+        self._btn_del_stop.setEnabled(len(stops) > 2)
+        self._btn_add_stop.setEnabled(len(stops) < 10)
+        pct = int(round(float(cur_st["pos"]) * 100.0))
+        self._stop_pos_slider.blockSignals(True)
+        self._stop_pos_spin.blockSignals(True)
+        self._stop_pos_slider.setValue(pct)
+        self._stop_pos_spin.setValue(pct)
+        self._stop_pos_slider.blockSignals(False)
+        self._stop_pos_spin.blockSignals(False)
+        if hasattr(self, "_radius_slider"):
+            rv = int(round(float(self._grad_state.get("radius", 55.0))))
+            self._radius_slider.blockSignals(True)
+            self._radius_spin.blockSignals(True)
+            self._radius_slider.setValue(rv)
+            self._radius_spin.setValue(rv)
+            self._radius_slider.blockSignals(False)
+            self._radius_spin.blockSignals(False)
 
-    def _make_grad_swatch_btn(self, hex_code: str, tip: str) -> QPushButton:
-        btn = QPushButton()
-        btn.setFixedSize(22, 22)
-        btn.setCursor(Qt.PointingHandCursor)
-        btn.setToolTip(tip)
-        btn.setStyleSheet(
-            f"QPushButton {{ background-color: {hex_code}; border: 1px solid #464d66; "
-            f"border-radius: 4px; padding: 0; }}"
-            f"QPushButton:hover {{ border: 2px solid #93c5fd; }}"
-        )
-        btn.clicked.connect(lambda _=False, hx=hex_code: self._set_active_stop_color(QColor(hx)))
-        return btn
-
-    def _open_full_dialog_for_stop(self):
-        key = "color1" if self._active_stop == 1 else "color2"
-        init_c = QColor(self._grad_state[key])
-        parent_w = self._dialog_parent
-        title_t = self._title_text
-        dlg_t = self._dialog_title
-        cb_col = self._on_select
-        cb_grad = self._on_select_gradient
-        cur_col = QColor(self._current_color)
-        grad_copy = dict(self._grad_state)
-        active_stop = self._active_stop
-        mode_cur = self._mode
-        anchor = self._anchor_widget
-        self.close()
-        picked = open_color_dialog_with_recents(init_c, parent_w, "اختر لون طرف التدرّج")
-        if picked.isValid():
-            grad_copy[key] = picked.name().lower()
-        reopened = QuickColorPopup(
-            cur_col, cb_col, parent=parent_w, title=title_t, dialog_title=dlg_t,
-            allow_gradient=True, current_gradient=grad_copy, on_select_gradient=cb_grad,
-            _initial_mode=mode_cur, _initial_active_stop=active_stop,
-        )
-        reopened.popup_at(anchor)
+    def _commit_current(self):
+        if self._allow_gradient and self._mode in ("linear", "radial"):
+            self._commit_gradient()
+        else:
+            raw = self._hex_edit.text().strip()
+            if raw and not raw.startswith("#"):
+                raw = "#" + raw
+            qc = QColor(raw)
+            if not qc.isValid():
+                qc = self._hsv_picker.current_color()
+            self._choose_and_close(qc)
 
     def _commit_gradient(self):
         if not self._allow_gradient or not callable(self._on_select_gradient):
             return
-        g_out = dict(self._grad_state)
+        g_out = normalize_fill_gradient(self._grad_state)
+        if g_out is None:
+            return
         g_out["type"] = "radial" if self._mode == "radial" else "linear"
-        record_recent_color(g_out["color1"])
-        record_recent_color(g_out["color2"])
+        for st in g_out["stops"]:
+            record_recent_color(st["color"])
         cb = self._on_select_gradient
         self.close()
         cb(g_out)
 
+    def _on_swatch_clicked(self, qc: QColor):
+        if not qc or not qc.isValid():
+            return
+        if self._allow_gradient and self._mode in ("linear", "radial"):
+            stops = self._grad_state.get("stops", [])
+            if stops:
+                idx = max(0, min(len(stops) - 1, self._active_stop_idx))
+                stops[idx]["color"] = qc.name().lower()
+                self._grad_state["color1"] = stops[0]["color"]
+                self._grad_state["color2"] = stops[-1]["color"]
+            record_recent_color(qc)
+            self._refresh_gradient_ui()
+            self._sync_picker_and_hex(qc)
+        else:
+            self._choose_and_close(qc)
+
     def _make_swatch_btn(self, hex_code: str, tip: str, is_active: bool = False) -> QPushButton:
         btn = QPushButton()
-        btn.setFixedSize(22, 22)
+        btn.setFixedSize(24, 20)
         btn.setCursor(Qt.PointingHandCursor)
         btn.setToolTip(tip)
         border_col = "#60a5fa" if is_active else "#464d66"
@@ -2099,7 +2729,7 @@ class QuickColorPopup(QFrame):
             f"border-radius: 4px; padding: 0; }}"
             f"QPushButton:hover {{ border: 2px solid #93c5fd; }}"
         )
-        btn.clicked.connect(lambda _=False, hx=hex_code: self._choose_and_close(QColor(hx)))
+        btn.clicked.connect(lambda _=False, hx=hex_code: self._on_swatch_clicked(QColor(hx)))
         return btn
 
     def _choose_and_close(self, qc: QColor):
@@ -2117,24 +2747,31 @@ class QuickColorPopup(QFrame):
             raw = "#" + raw
         qc = QColor(raw)
         if qc.isValid():
-            self._choose_and_close(qc)
+            if self._allow_gradient and self._mode in ("linear", "radial"):
+                self._on_swatch_clicked(qc)
+            else:
+                self._choose_and_close(qc)
 
-    def _open_full_dialog(self):
-        cb = self._on_select
-        parent_w = self._dialog_parent
-        title = self._dialog_title
-        init_c = QColor(self._current_color)
-        self.close()
-        col = open_color_dialog_with_recents(init_c, parent_w, title)
-        if col.isValid() and callable(cb):
-            cb(col)
-
-    def popup_at(self, anchor_widget):
-        self._anchor_widget = anchor_widget
-        self.adjustSize()
-        sz = self.sizeHint()
+    def _reposition_within_screen(self):
+        if getattr(self, "_grad_section", None) is not None and self._grad_section.layout() is not None:
+            self._grad_section.layout().invalidate()
+            self._grad_section.layout().activate()
+            self._grad_section.adjustSize()
+        if self.layout() is not None:
+            self.layout().invalidate()
+            self.layout().activate()
+        self.setMinimumHeight(0)
+        self.setMaximumHeight(16777215)
+        sz = self.layout().sizeHint() if self.layout() is not None else self.sizeHint()
+        target_w = max(274, sz.width())
+        target_h = max(120, sz.height())
+        self.setFixedSize(target_w, target_h)
+        sz = QSize(target_w, target_h)
+        anchor_widget = self._anchor_widget
         if anchor_widget is not None:
             g_pos = anchor_widget.mapToGlobal(QPoint(0, anchor_widget.height() + 3))
+        elif self.isVisible():
+            g_pos = self.pos()
         else:
             from PyQt5.QtGui import QCursor
             g_pos = QCursor.pos()
@@ -2148,16 +2785,20 @@ class QuickColorPopup(QFrame):
                     y = anchor_widget.mapToGlobal(QPoint(0, -sz.height() - 3)).y()
                 else:
                     y = avail.bottom() - sz.height() - 4
-            y = max(avail.top() + 4, y)
+            y = max(avail.top() + 4, min(y, avail.bottom() - sz.height() - 4))
             g_pos = QPoint(x, y)
         self.move(g_pos)
+
+    def popup_at(self, anchor_widget):
+        self._anchor_widget = anchor_widget
+        self._reposition_within_screen()
         self.show()
 
 
 # ---------------------------------------------------------------------------
 # First-Use AI Tool Notices (Arabic RTL, concise, clear, per-tool persistence)
 # ---------------------------------------------------------------------------
-AI_NOTICES_CONFIG_PATH = os.path.expanduser("~/.config/CleanManga/ai_notices_seen.json")
+AI_NOTICES_CONFIG_PATH = os.path.join(APP_CONFIG_DIR, "ai_notices_seen.json")
 
 AI_TOOL_NOTICES = {
     "ai_translation": (
@@ -2300,4 +2941,1492 @@ def confirm_ai_first_use(tool_key, parent=None, title=None, message=None) -> boo
         seen[tool_key] = True
         _save_seen_ai_notices(seen)
     return accepted
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# محرّك رسم الفوريغانا (نطق الكانجي) فوق النص الياباني مباشرةً داخل الجداول
+# ═══════════════════════════════════════════════════════════════════════════
+
+def layout_furigana_lines(runs, max_width, base_font, ruby_font):
+    """تقسيم مقاطع الفوريغانا إلى أسطر قابلة للعرض مع إبقاء كل كلمة كانجي وقراءتها كتلةً واحدة."""
+    from PyQt5.QtGui import QFontMetricsF
+
+    base_fm = QFontMetricsF(base_font)
+    ruby_fm = QFontMetricsF(ruby_font)
+    limit_w = max(40.0, float(max_width))
+
+    clusters = []
+    has_any_ruby = False
+    for base, ruby, d_slice in (runs or []):
+        if not base:
+            continue
+        if ruby:
+            has_any_ruby = True
+            bw = float(base_fm.horizontalAdvance(base))
+            rw = float(ruby_fm.horizontalAdvance(ruby))
+            clusters.append([base, ruby, list(d_slice or [False] * len(base)), bw, bw, rw, 0.0])
+        else:
+            for idx_c, ch in enumerate(base):
+                if ch == '\n':
+                    clusters.append(['\n', '', [False], 0.0, 0.0, 0.0, 0.0])
+                else:
+                    raw_d = d_slice[idx_c] if (d_slice and idx_c < len(d_slice)) else 0
+                    is_d = int(raw_d) if (isinstance(raw_d, int) and not isinstance(raw_d, bool)) else (1 if raw_d else 0)
+                    cw = float(base_fm.horizontalAdvance(ch))
+                    clusters.append([ch, '', [is_d], cw, cw, 0.0, 0.0])
+
+    def _is_jp_ch(ch):
+        if not ch or ch == '\n':
+            return False
+        o = ord(ch)
+        return (0x3040 <= o <= 0x30FF) or (0x4E00 <= o <= 0x9FFF) or ch in '々〆ヶー'
+
+    # تقليص عرض المسافات الزائدة بين الأحرف اليابانية (شائعة في ملفات CC)
+    n_cl = len(clusters)
+    for i_c in range(1, n_cl - 1):
+        if clusters[i_c][0] in (' ', '\u3000') and not clusters[i_c][1]:
+            if _is_jp_ch(clusters[i_c - 1][0][-1]) and _is_jp_ch(clusters[i_c + 1][0][0]):
+                clusters[i_c][3] = min(clusters[i_c][3], 2.5)
+                clusters[i_c][4] = clusters[i_c][3]
+
+    # تداخل متماثل للفوريغانا فوق الفراغ المجاور فقط، مع فصل مضمون بين أي فوريغانتين متجاورتين
+    for i_c in range(n_cl):
+        base_c, ruby_c, _, _, bw_c, rw_c, _ = clusters[i_c]
+        if not ruby_c:
+            continue
+        extra = max(0.0, rw_c - bw_c)
+        prev_has_ruby = (i_c > 0 and bool(clusters[i_c - 1][1]))
+        next_has_ruby = (i_c + 1 < n_cl and bool(clusters[i_c + 1][1]))
+        avail_l = (
+            0.0 if (i_c == 0 or clusters[i_c - 1][0] == '\n' or prev_has_ruby)
+            else min(extra * 0.5, clusters[i_c - 1][3] * 0.55)
+        )
+        avail_r = (
+            0.0 if (i_c + 1 >= n_cl or clusters[i_c + 1][0] == '\n' or next_has_ruby)
+            else min(extra * 0.5, clusters[i_c + 1][3] * 0.55)
+        )
+        pad_l = max(0.0, extra * 0.5 - avail_l) + (2.0 if prev_has_ruby else 0.0)
+        pad_r = max(0.0, extra * 0.5 - avail_r) + (2.0 if next_has_ruby else 0.0)
+        clusters[i_c][6] = pad_l
+        clusters[i_c][3] = pad_l + bw_c + pad_r
+
+    clusters = [tuple(c) for c in clusters]
+
+    lines = [[]]
+    cur_w = 0.0
+    for cl in clusters:
+        if cl[0] == '\n':
+            lines.append([])
+            cur_w = 0.0
+            continue
+        cw = cl[3]
+        if lines[-1] and cur_w + cw > limit_w:
+            lines.append([cl])
+            cur_w = cw
+        else:
+            lines[-1].append(cl)
+            cur_w += cw
+
+    base_h = float(base_fm.height())
+    ruby_h = float(ruby_fm.height()) if has_any_ruby else 0.0
+    ruby_gap = 1.0 if has_any_ruby else 0.0
+    line_step = ruby_h + ruby_gap + base_h + 2.0
+    metrics = {
+        'base_h': base_h,
+        'base_ascent': float(base_fm.ascent()),
+        'ruby_h': ruby_h,
+        'ruby_ascent': float(ruby_fm.ascent()),
+        'ruby_gap': ruby_gap,
+        'line_step': line_step,
+        'has_ruby': has_any_ruby,
+    }
+    return lines, metrics
+
+
+def measure_furigana_height(runs, max_width, base_font, ruby_font, pad_v=10):
+    """حساب الارتفاع الكلي اللازم بالبكسل لعرض نص مع فوريغانا فوق الكانجي دون قصّ."""
+    lines, m = layout_furigana_lines(runs, max_width, base_font, ruby_font)
+    n_lines = max(1, len(lines))
+    return int(math.ceil(n_lines * m['line_step'] + float(pad_v)))
+
+
+def paint_furigana_runs(
+    painter,
+    rect,
+    runs,
+    base_font,
+    ruby_font,
+    text_color,
+    ruby_color,
+    diff_color=None,
+    diff_bg_color=None,
+    soft_diff_color=None,
+    soft_diff_bg_color=None,
+    pad_x=8.0,
+):
+    """رسم النص الياباني مع الفوريغانا فوق الكانجي بلون واضح مع تمييز الفوارق الحمراء والمرادفات/الحشو الخضراء."""
+    from PyQt5.QtGui import QBrush, QFont, QFontMetricsF, QPen
+    from PyQt5.QtCore import QPointF, QRectF
+
+    if diff_color is None:
+        diff_color = QColor("#ff5252")
+    if diff_bg_color is None:
+        diff_bg_color = QColor(255, 82, 82, 42)
+    if soft_diff_color is None:
+        soft_diff_color = QColor("#81c784")
+    if soft_diff_bg_color is None:
+        soft_diff_bg_color = QColor(102, 187, 106, 44)
+
+    avail_w = max(40.0, float(rect.width()) - 2.0 * float(pad_x))
+    lines, m = layout_furigana_lines(runs, avail_w, base_font, ruby_font)
+    total_h = len(lines) * m['line_step']
+    start_y = float(rect.top()) + max(2.0, (float(rect.height()) - total_h) * 0.5)
+    start_x = float(rect.left()) + float(pad_x)
+
+    bold_base_font = QFont(base_font)
+    bold_base_font.setBold(True)
+    base_fm = QFontMetricsF(base_font)
+
+    painter.save()
+    painter.setClipRect(rect.adjusted(2, 1, -2, -1))
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    painter.setRenderHint(QPainter.TextAntialiasing, True)
+
+    y = start_y
+    for line in lines:
+        x = start_x
+        ruby_baseline = y + m['ruby_ascent']
+        base_top = y + m['ruby_h'] + m['ruby_gap']
+        base_baseline = base_top + m['base_ascent']
+
+        for base, ruby, d_slice, cw, bw, rw, pad_l in line:
+            bx = x + pad_l
+            if ruby:
+                painter.setFont(ruby_font)
+                painter.setPen(QPen(ruby_color))
+                rx = bx + (bw - rw) * 0.5
+                rx = max(start_x, min(start_x + avail_w - rw, rx))
+                painter.drawText(QPointF(rx, ruby_baseline), ruby)
+
+            if any(d_slice):
+                cx = bx
+                for idx_ch, ch in enumerate(base):
+                    ch_w = float(base_fm.horizontalAdvance(ch))
+                    d_val = d_slice[idx_ch] if idx_ch < len(d_slice) else 0
+                    if d_val == 2:
+                        painter.fillRect(QRectF(cx, base_top, ch_w + 0.5, m['base_h']), QBrush(soft_diff_bg_color))
+                        painter.setFont(bold_base_font)
+                        painter.setPen(QPen(soft_diff_color))
+                    elif d_val:
+                        painter.fillRect(QRectF(cx, base_top, ch_w + 0.5, m['base_h']), QBrush(diff_bg_color))
+                        painter.setFont(bold_base_font)
+                        painter.setPen(QPen(diff_color))
+                    else:
+                        painter.setFont(base_font)
+                        painter.setPen(QPen(text_color))
+                    painter.drawText(QPointF(cx, base_baseline), ch)
+                    cx += ch_w
+            else:
+                painter.setFont(base_font)
+                painter.setPen(QPen(text_color))
+                painter.drawText(QPointF(bx, base_baseline), base)
+            x += cw
+
+        y += m['line_step']
+
+    painter.restore()
+
+
+class FilterableHeaderView(QHeaderView):
+    """رأس جدول تفاعلي بأزرار تصفية مدمجة لكل عمود ومؤشر واضح للفلتر النشط."""
+
+    filter_clicked = pyqtSignal(int, QPoint)
+
+    def __init__(self, filterable_cols=None, parent=None):
+        super().__init__(Qt.Horizontal, parent)
+        self._filterable_cols = set(filterable_cols or [])
+        self._active_filters = {}
+        self._hover_col = -1
+        self._press_pos = None
+        self._press_section = None
+        self.setMouseTracking(True)
+        self.setSectionsClickable(True)
+
+    def set_filterable_columns(self, cols):
+        self._filterable_cols = set(cols or [])
+        self.viewport().update()
+
+    def set_column_filter_active(self, col, active, active_label=""):
+        if active:
+            self._active_filters[int(col)] = str(active_label or "نشط")
+        else:
+            self._active_filters.pop(int(col), None)
+        self.viewport().update()
+
+    def is_column_filter_active(self, col):
+        return int(col) in self._active_filters
+
+    def paintSection(self, painter, rect, logicalIndex):
+        painter.save()
+        super().paintSection(painter, rect, logicalIndex)
+        painter.restore()
+
+        if logicalIndex not in self._filterable_cols or rect.width() < 40:
+            return
+
+        is_active = logicalIndex in self._active_filters
+        is_hover = (logicalIndex == self._hover_col)
+
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+
+        if is_active:
+            bar_rect = QRectF(rect.left() + 1, rect.bottom() - 2.0, max(1, rect.width() - 2), 2.5)
+            painter.fillRect(bar_rect, QColor("#38bdf8"))
+
+        btn_sz = 16.0 if rect.width() >= 95 else 13.0
+        btn_x = float(rect.left()) + 3.0
+        btn_y = float(rect.top()) + (float(rect.height()) - btn_sz) * 0.5
+        pill_rect = QRectF(btn_x, btn_y, btn_sz, btn_sz)
+
+        if is_active:
+            painter.setBrush(QBrush(QColor(56, 189, 248, 52)))
+            painter.setPen(QPen(QColor("#38bdf8"), 1.0))
+            icon_color = QColor("#38bdf8")
+        elif is_hover:
+            painter.setBrush(QBrush(QColor("#334155")))
+            painter.setPen(QPen(QColor("#64748b"), 0.8))
+            icon_color = QColor("#e2e8f0")
+        else:
+            painter.setBrush(QBrush(QColor(15, 23, 42, 70)))
+            painter.setPen(Qt.NoPen)
+            icon_color = QColor("#64748b")
+
+        painter.drawRoundedRect(pill_rect, 3.5, 3.5)
+
+        cx = pill_rect.center().x()
+        cy = pill_rect.center().y()
+        half = btn_sz * 0.28
+        if is_active:
+            funnel = QPolygonF([
+                QPointF(cx - half, cy - half * 0.72),
+                QPointF(cx + half, cy - half * 0.72),
+                QPointF(cx + half * 0.28, cy + half * 0.12),
+                QPointF(cx + half * 0.28, cy + half * 0.85),
+                QPointF(cx - half * 0.28, cy + half * 0.58),
+                QPointF(cx - half * 0.28, cy + half * 0.12),
+            ])
+            painter.setBrush(QBrush(icon_color))
+            painter.setPen(Qt.NoPen)
+            painter.drawPolygon(funnel)
+        else:
+            pen = QPen(icon_color, 1.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)
+            painter.setPen(pen)
+            painter.setBrush(Qt.NoBrush)
+            poly = QPolygonF([
+                QPointF(cx - half * 0.85, cy - half * 0.35),
+                QPointF(cx, cy + half * 0.45),
+                QPointF(cx + half * 0.85, cy - half * 0.35),
+            ])
+            painter.drawPolyline(poly)
+
+        painter.restore()
+
+    def mouseMoveEvent(self, event):
+        sec = self.logicalIndexAt(event.pos())
+        if sec != self._hover_col:
+            self._hover_col = sec if sec in self._filterable_cols else -1
+            self.viewport().update()
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event):
+        if self._hover_col != -1:
+            self._hover_col = -1
+            self.viewport().update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton and self.cursor().shape() != Qt.SplitHCursor:
+            sec = self.logicalIndexAt(event.pos())
+            if sec in self._filterable_cols:
+                self._press_pos = event.pos()
+                self._press_section = sec
+                event.accept()
+                return
+        self._press_pos = None
+        self._press_section = None
+        super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if (
+            event.button() == Qt.LeftButton
+            and self._press_pos is not None
+            and self._press_section is not None
+        ):
+            moved = (event.pos() - self._press_pos).manhattanLength()
+            sec = self._press_section
+            self._press_pos = None
+            self._press_section = None
+            if moved <= 5 and self.logicalIndexAt(event.pos()) == sec:
+                anchor = self.mapToGlobal(
+                    QPoint(self.sectionViewportPosition(sec) + self.sectionSize(sec), self.height())
+                )
+                self.filter_clicked.emit(sec, anchor)
+                event.accept()
+                return
+        self._press_pos = None
+        self._press_section = None
+        super().mouseReleaseEvent(event)
+
+    def event(self, ev):
+        if ev.type() == QEvent.ToolTip:
+            sec = self.logicalIndexAt(ev.pos())
+            if sec in self._filterable_cols:
+                if sec in self._active_filters:
+                    tip = f"الفلتر النشط: {self._active_filters[sec]} (انقر للتغيير)"
+                else:
+                    tip = "انقر لتصفية هذا العمود"
+                QToolTip.showText(ev.globalPos(), tip, self)
+                return True
+        return super().event(ev)
+
+
+def show_column_filter_menu(
+    parent,
+    anchor_right_global,
+    title,
+    options,
+    current_value="ALL",
+    on_select=None,
+    text_filter=None,
+    on_text_change=None,
+    show_reset_all=False,
+    on_reset_all=None,
+):
+    """عرض قائمة تصفية منسدلة عربية RTL أسفل رأس العمود."""
+    menu = QMenu(parent)
+    menu.setLayoutDirection(Qt.RightToLeft)
+    menu.setStyleSheet("""
+        QMenu {
+            background-color: #1a2030;
+            color: #e2e8f0;
+            border: 1px solid #334155;
+            border-radius: 7px;
+            padding: 5px 3px;
+            font-family: 'Noto Sans Arabic UI', 'Bahij Nassim', 'Segoe UI', sans-serif;
+            font-size: 12px;
+        }
+        QMenu::item {
+            padding: 6px 26px 6px 14px;
+            border-radius: 4px;
+            margin: 1px 3px;
+        }
+        QMenu::item:selected {
+            background-color: #1e3a5f;
+            color: #ffffff;
+        }
+        QMenu::item:checked {
+            color: #38bdf8;
+            font-weight: bold;
+        }
+        QMenu::separator {
+            height: 1px;
+            background-color: #2d3748;
+            margin: 4px 8px;
+        }
+    """)
+
+    if title:
+        hdr_w = QLabel(str(title))
+        hdr_w.setLayoutDirection(Qt.RightToLeft)
+        hdr_w.setAlignment(Qt.AlignRight | Qt.AlignAbsolute | Qt.AlignVCenter)
+        hdr_w.setStyleSheet(
+            "color: #93c5fd; font-weight: bold; font-size: 11px; "
+            "padding: 4px 10px 3px 10px; background: transparent;"
+        )
+        wa_hdr = QWidgetAction(menu)
+        wa_hdr.setDefaultWidget(hdr_w)
+        menu.addAction(wa_hdr)
+
+    if on_text_change is not None:
+        search_box = QWidget(menu)
+        search_box.setLayoutDirection(Qt.RightToLeft)
+        sb_lay = QHBoxLayout(search_box)
+        sb_lay.setContentsMargins(8, 3, 8, 5)
+        le = QLineEdit(search_box)
+        le.setLayoutDirection(Qt.RightToLeft)
+        le.setAlignment(Qt.AlignRight | Qt.AlignAbsolute)
+        le.setClearButtonEnabled(True)
+        le.setPlaceholderText("بحث في هذا العمود...")
+        le.setText(str(text_filter or ""))
+        le.setMinimumWidth(200)
+        le.setFixedHeight(27)
+        le.setStyleSheet("""
+            QLineEdit {
+                background-color: #0f141e;
+                color: #f1f5f9;
+                border: 1px solid #334155;
+                border-radius: 5px;
+                padding: 2px 8px;
+                font-size: 12px;
+            }
+            QLineEdit:focus { border-color: #38bdf8; }
+        """)
+        le.textChanged.connect(on_text_change)
+        le.returnPressed.connect(menu.close)
+        sb_lay.addWidget(le)
+        wa_s = QWidgetAction(menu)
+        wa_s.setDefaultWidget(search_box)
+        menu.addAction(wa_s)
+        menu.addSeparator()
+
+    for opt in options:
+        val, label, count = opt
+        if val is None:
+            menu.addSeparator()
+            continue
+        disp = f"{label}  ({count})" if count is not None else str(label)
+        act = QAction(disp, menu)
+        act.setCheckable(True)
+        act.setChecked(val == current_value)
+        if on_select is not None:
+            act.triggered.connect(lambda _checked=False, v=val: on_select(v))
+        menu.addAction(act)
+
+    if show_reset_all and on_reset_all is not None:
+        menu.addSeparator()
+        act_rst = QAction("إعادة ضبط جميع الفلاتر", menu)
+        act_rst.triggered.connect(lambda _checked=False: on_reset_all())
+        menu.addAction(act_rst)
+
+    menu.adjustSize()
+    sz = menu.sizeHint()
+    x = anchor_right_global.x() - sz.width()
+    y = anchor_right_global.y() + 2
+    screen = QApplication.screenAt(anchor_right_global) or QApplication.primaryScreen()
+    if screen is not None:
+        geo = screen.availableGeometry()
+        x = max(geo.left() + 4, min(x, geo.right() - sz.width() - 4))
+        if y + sz.height() > geo.bottom() - 4:
+            y = max(geo.top() + 4, anchor_right_global.y() - sz.height() - 28)
+    menu.exec_(QPoint(int(x), int(y)))
+
+
+_LAST_DIALOG_DIRS_PATH = os.path.expanduser("~/.config/Mutarris/last_dirs.json")
+_LAST_DIALOG_DIRS_CACHE = None
+
+
+def _load_last_dialog_dirs():
+    global _LAST_DIALOG_DIRS_CACHE
+    if isinstance(_LAST_DIALOG_DIRS_CACHE, dict):
+        return _LAST_DIALOG_DIRS_CACHE
+    data = {}
+    if os.path.exists(_LAST_DIALOG_DIRS_PATH):
+        try:
+            with open(_LAST_DIALOG_DIRS_PATH, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                data = {str(k): str(v) for k, v in loaded.items() if isinstance(v, str) and v}
+        except Exception:
+            data = {}
+    _LAST_DIALOG_DIRS_CACHE = data
+    return data
+
+
+def _save_last_dialog_dirs(data):
+    global _LAST_DIALOG_DIRS_CACHE
+    _LAST_DIALOG_DIRS_CACHE = dict(data or {})
+    try:
+        os.makedirs(os.path.dirname(_LAST_DIALOG_DIRS_PATH), exist_ok=True)
+        tmp_path = _LAST_DIALOG_DIRS_PATH + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(_LAST_DIALOG_DIRS_CACHE, f, ensure_ascii=False, indent=2)
+        os.replace(tmp_path, _LAST_DIALOG_DIRS_PATH)
+    except Exception:
+        pass
+
+
+def _resolve_existing_dir(path):
+    raw = str(path or "").strip()
+    if not raw:
+        return ""
+    try:
+        abs_p = os.path.abspath(os.path.expanduser(raw))
+        if os.path.isfile(abs_p):
+            return os.path.dirname(abs_p)
+        if os.path.isdir(abs_p):
+            return abs_p
+        parent = os.path.dirname(abs_p)
+        if parent and os.path.isdir(parent) and abs_p != parent:
+            return parent
+    except Exception:
+        pass
+    return ""
+
+
+def get_last_dialog_dir(category="", current_path="", fallback=""):
+    """إرجاع آخر مجلد فُتح في مستكشف الملفات لهذه الفئة أو آخر مجلد عام."""
+    cache = _load_last_dialog_dirs()
+    cat = str(category or "").strip()
+    for candidate in (
+        current_path,
+        cache.get(cat, "") if cat else "",
+        fallback,
+        cache.get("_last", ""),
+    ):
+        resolved = _resolve_existing_dir(candidate)
+        if resolved:
+            return resolved
+    return os.path.expanduser("~")
+
+
+def remember_dialog_dir(category, chosen_path):
+    """حفظ آخر مجلد اختاره المستخدم في مستكشف الملفات بشكل دائم."""
+    resolved = _resolve_existing_dir(chosen_path)
+    if not resolved:
+        return
+    cache = dict(_load_last_dialog_dirs())
+    cat = str(category or "").strip()
+    if cat:
+        cache[cat] = resolved
+    cache["_last"] = resolved
+    _save_last_dialog_dirs(cache)
+
+
+# ---------------------------------------------------------------------------
+# Visual Arabic RTL Thumbnail Image Picker (ImageBrowserDialog)
+# ---------------------------------------------------------------------------
+import re as _ib_re
+from urllib.parse import unquote as _ib_unquote
+
+_DEFAULT_IMG_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff")
+
+
+def _ib_natural_key(s):
+    return [int(t) if t.isdigit() else t.lower() for t in _ib_re.split(r'(\d+)', str(s or ""))]
+
+
+def _ib_format_size(num_bytes):
+    try:
+        b = float(num_bytes)
+    except Exception:
+        return ""
+    if b < 1024:
+        return f"{int(b)} B"
+    if b < 1024 * 1024:
+        return f"{b / 1024.0:.1f} KB"
+    return f"{b / (1024.0 * 1024.0):.1f} MB"
+
+
+def _ib_draw_checkerboard(painter, rect, cell=8):
+    c1 = QColor("#1b1e29")
+    c2 = QColor("#252a38")
+    painter.save()
+    painter.setClipRect(rect)
+    x0 = int(rect.left())
+    y0 = int(rect.top())
+    x1 = int(rect.right()) + cell
+    y1 = int(rect.bottom()) + cell
+    for y in range(y0, y1, cell):
+        row = (y - y0) // cell
+        for x in range(x0, x1, cell):
+            col = (x - x0) // cell
+            painter.fillRect(x, y, cell, cell, c1 if ((row + col) % 2 == 0) else c2)
+    painter.restore()
+
+
+def _ib_make_card_qimage(src_img, box_px, has_alpha=False):
+    card = QImage(box_px, box_px, QImage.Format_ARGB32_Premultiplied)
+    card.fill(QColor("#151822"))
+    p = QPainter(card)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    inner = QRectF(4.0, 4.0, max(1.0, box_px - 8.0), max(1.0, box_px - 8.0))
+    if src_img is not None and not src_img.isNull():
+        sw, sh = float(src_img.width()), float(src_img.height())
+        if sw > 0 and sh > 0:
+            sc = min(inner.width() / sw, inner.height() / sh)
+            dw, dh = max(1.0, sw * sc), max(1.0, sh * sc)
+            dx = inner.left() + (inner.width() - dw) * 0.5
+            dy = inner.top() + (inner.height() - dh) * 0.5
+            dst = QRectF(dx, dy, dw, dh)
+            if has_alpha:
+                _ib_draw_checkerboard(p, dst, cell=6)
+            p.drawImage(dst, src_img)
+    p.setPen(QPen(QColor("#2f3548"), 1.0))
+    p.setBrush(Qt.NoBrush)
+    p.drawRoundedRect(QRectF(0.5, 0.5, box_px - 1.0, box_px - 1.0), 6.0, 6.0)
+    p.end()
+    return card
+
+
+def _ib_collect_places():
+    places = []
+    seen = set()
+
+    def _add(label, path, kind="folder"):
+        if not path or not os.path.isdir(path):
+            return
+        try:
+            rp = os.path.realpath(path)
+        except Exception:
+            rp = os.path.abspath(path)
+        if rp in seen:
+            return
+        seen.add(rp)
+        places.append((label, path, kind))
+
+    home = os.path.expanduser("~")
+    _add("الرئيسية", home, "folder")
+    for sub, lbl in (
+        ("Desktop", "سطح المكتب"),
+        ("Downloads", "التنزيلات"),
+        ("Pictures", "الصور"),
+        ("Documents", "المستندات"),
+    ):
+        _add(lbl, os.path.join(home, sub), "folder")
+
+    # إشارات النظام المرجعية (GTK bookmarks)
+    bm_file = os.path.join(home, ".config", "gtk-3.0", "bookmarks")
+    if os.path.isfile(bm_file):
+        try:
+            with open(bm_file, "r", encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line.startswith("file://"):
+                        continue
+                    parts = line.split(" ", 1)
+                    raw_path = _ib_unquote(parts[0][len("file://"):])
+                    lbl = parts[1].strip() if len(parts) > 1 and parts[1].strip() else os.path.basename(os.path.normpath(raw_path))
+                    _add(lbl or raw_path, raw_path, "bookmark")
+        except Exception:
+            pass
+
+    # أقراص ووحدات التخزين الحقيقية في النظام مع أسمائها العربية والوصفية
+    skip_fs = {
+        "tmpfs", "devtmpfs", "proc", "sysfs", "cgroup", "cgroup2", "squashfs",
+        "overlay", "autofs", "devpts", "pstore", "efivarfs", "tracefs", "debugfs",
+        "securityfs", "ramfs", "hugetlbfs", "mqueue", "fuse.portal", "fuse.gvfsd-fuse",
+        "fusectl", "configfs", "rpc_pipefs", "nsfs", "bpf",
+    }
+    skip_prefixes = ("/boot", "/run", "/sys", "/proc", "/dev", "/snap")
+    for vol in QStorageInfo.mountedVolumes():
+        try:
+            if not vol.isValid() or not vol.isReady():
+                continue
+            root_p = vol.rootPath()
+            if not root_p or not os.path.isdir(root_p):
+                continue
+            if os.name == "nt":
+                drv = root_p.rstrip("\\/")
+                vol_name = (vol.name() or "").strip()
+                lbl = f"{vol_name} ({drv})" if vol_name else f"قرص ({drv})"
+                _add(lbl, root_p, "drive")
+            else:
+                fs = bytes(vol.fileSystemType()).decode("utf-8", errors="ignore").strip().lower()
+                if fs in skip_fs:
+                    continue
+                if any(root_p == pfx or root_p.startswith(pfx + "/") for pfx in skip_prefixes):
+                    continue
+                if root_p == "/":
+                    lbl = "النظام (/)"
+                else:
+                    vol_name = (vol.name() or "").strip()
+                    if vol_name:
+                        lbl = vol_name
+                    else:
+                        total_b = vol.bytesTotal()
+                        gb = int(round(total_b / 1e9)) if total_b and total_b > 0 else 0
+                        lbl = f"قرص {gb} GB" if gb >= 1 else (os.path.basename(os.path.normpath(root_p)) or root_p)
+                _add(lbl, root_p, "drive")
+        except Exception:
+            continue
+    return places
+
+
+class _ThumbnailLoaderThread(QThread):
+    thumbReady = pyqtSignal(int, int, QImage)
+
+    def __init__(self, generation, items_list, thumb_px, parent=None):
+        super().__init__(parent)
+        self._generation = int(generation)
+        self._items = list(items_list)
+        self._thumb_px = int(thumb_px)
+
+    def run(self):
+        max_inner = max(24, self._thumb_px - 8)
+        for row_idx, path in self._items:
+            if self.isInterruptionRequested():
+                return
+            try:
+                reader = QImageReader(path)
+                reader.setAutoTransform(True)
+                orig_sz = reader.size()
+                if orig_sz.isValid() and orig_sz.width() > 0 and orig_sz.height() > 0:
+                    sc = min(max_inner / float(orig_sz.width()), max_inner / float(orig_sz.height()))
+                    tw = max(1, int(round(orig_sz.width() * sc)))
+                    th = max(1, int(round(orig_sz.height() * sc)))
+                    reader.setScaledSize(QSize(tw, th))
+                img = reader.read()
+                if self.isInterruptionRequested():
+                    return
+                if not img.isNull():
+                    card = _ib_make_card_qimage(img, self._thumb_px, has_alpha=img.hasAlphaChannel())
+                    self.thumbReady.emit(self._generation, int(row_idx), card)
+            except Exception:
+                continue
+
+
+class MutarrisFileDialog(QDialog):
+    """مستكشف ملفات ومجلدات عربي مرئي موحّد لكامل البرنامج (صور، ملفات، مجلدات، حفظ)."""
+
+    def __init__(self, parent=None, title="اختر ملفًا", start_dir="", mode="open_images", multi=False, extensions=None, default_name=""):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setLayoutDirection(Qt.RightToLeft)
+        self.resize(960, 630)
+        self.setMinimumSize(720, 480)
+        self._mode = mode if mode in ("open_images", "open_files", "select_dir", "save_file") else "open_images"
+        self._multi = bool(multi) and self._mode in ("open_images", "open_files")
+        self._default_name = str(default_name or "").strip()
+        if extensions is not None:
+            self._exts = tuple(e.lower() for e in extensions if e)
+        elif self._mode == "open_images":
+            self._exts = _DEFAULT_IMG_EXTS
+        else:
+            self._exts = None
+        self._cur_dir = _resolve_existing_dir(start_dir) or os.path.expanduser("~")
+        self._history = []
+        self._view_mode = "grid" if self._mode == "open_images" else "list"
+        self._thumb_px = 136
+        self._generation = 0
+        self._thumb_thread = None
+        self._selected_result = []
+        self._use_native_fallback = False
+        self._folder_icon = svg_icon("folder", "#fbbf24", 42)
+        self._file_icon = svg_icon("file-check", "#7dd3fc", 24)
+        self._placeholder_icon = QIcon()
+        self._build_ui()
+        self._rebuild_placeholder_icon()
+        self._navigate_to(self._cur_dir, push_history=False)
+
+    def _rebuild_placeholder_icon(self):
+        ph = QImage(self._thumb_px, self._thumb_px, QImage.Format_ARGB32_Premultiplied)
+        ph.fill(QColor("#151822"))
+        p = QPainter(ph)
+        p.setPen(QPen(QColor("#2c3245"), 1.0))
+        p.drawRoundedRect(QRectF(0.5, 0.5, self._thumb_px - 1.0, self._thumb_px - 1.0), 6.0, 6.0)
+        p.end()
+        self._placeholder_icon = QIcon(QPixmap.fromImage(ph))
+
+    def _build_ui(self):
+        self.setStyleSheet(f"""
+            QDialog {{ background-color: {C_BG_WINDOW}; color: {C_TEXT_PRIMARY}; }}
+            QListWidget {{
+                background-color: #12141c;
+                color: {C_TEXT_PRIMARY};
+                border: 1px solid {C_BORDER_CARD};
+                border-radius: 6px;
+                padding: 4px;
+                font-size: 11px;
+                font-weight: 600;
+            }}
+            QListWidget::item {{
+                border: 1px solid transparent;
+                border-radius: 6px;
+                padding: 4px;
+            }}
+            QListWidget::item:hover {{
+                background-color: #1f2638;
+                border-color: #3b4b6b;
+            }}
+            QListWidget::item:selected {{
+                background-color: #1e3a5f;
+                border: 1px solid #60a5fa;
+                color: #ffffff;
+            }}
+        """)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(10, 10, 10, 10)
+        root.setSpacing(8)
+
+        # شريط التنقل والبحث والعرض العلوي
+        top = QHBoxLayout()
+        top.setSpacing(5)
+
+        self.btn_back = QPushButton()
+        self.btn_back.setIcon(svg_icon("chevron-right", "#cbd5e1", 15))
+        self.btn_back.setFixedSize(28, 28)
+        self.btn_back.setToolTip("رجوع للمجلد السابق")
+        self.btn_back.clicked.connect(self._go_back)
+        set_widget_variant(self.btn_back, "secondary")
+
+        self.btn_up = QPushButton()
+        self.btn_up.setIcon(svg_icon("arrow-up", "#cbd5e1", 15))
+        self.btn_up.setFixedSize(28, 28)
+        self.btn_up.setToolTip("الصعود للمجلد الأعلى")
+        self.btn_up.clicked.connect(self._go_up)
+        set_widget_variant(self.btn_up, "secondary")
+
+        self.path_edit = QLineEdit()
+        self.path_edit.setLayoutDirection(Qt.LeftToRight)
+        self.path_edit.setFixedHeight(28)
+        self.path_edit.returnPressed.connect(self._on_path_entered)
+
+        self.filter_edit = QLineEdit()
+        self.filter_edit.setPlaceholderText("تصفية بالاسم...")
+        self.filter_edit.setFixedHeight(28)
+        self.filter_edit.setFixedWidth(155)
+        self.filter_edit.textChanged.connect(self._apply_filter)
+
+        self.btn_view_grid = QPushButton()
+        self.btn_view_grid.setCheckable(True)
+        self.btn_view_grid.setChecked(self._view_mode == "grid")
+        self.btn_view_grid.setIcon(svg_icon("grid", "#cbd5e1", 14))
+        self.btn_view_grid.setFixedSize(28, 28)
+        self.btn_view_grid.setToolTip("عرض مصغّرات")
+        self.btn_view_grid.clicked.connect(lambda: self._set_view_mode("grid"))
+        set_widget_variant(self.btn_view_grid, "toggle")
+
+        self.btn_view_list = QPushButton()
+        self.btn_view_list.setCheckable(True)
+        self.btn_view_list.setChecked(self._view_mode == "list")
+        self.btn_view_list.setIcon(svg_icon("list", "#cbd5e1", 14))
+        self.btn_view_list.setFixedSize(28, 28)
+        self.btn_view_list.setToolTip("عرض قائمة")
+        self.btn_view_list.clicked.connect(lambda: self._set_view_mode("list"))
+        set_widget_variant(self.btn_view_list, "toggle")
+
+        self._size_btns = {}
+        size_wrap = QHBoxLayout()
+        size_wrap.setSpacing(2)
+        for lbl_s, px_s in (("ص", 96), ("م", 136), ("ك", 184)):
+            bs = QPushButton(lbl_s)
+            bs.setCheckable(True)
+            bs.setChecked(px_s == self._thumb_px)
+            bs.setFixedSize(26, 28)
+            bs.setToolTip(f"حجم المصغّرات: {px_s}px")
+            set_widget_variant(bs, "toggle")
+            bs.clicked.connect(lambda _=False, v=px_s: self._set_thumb_size(v))
+            size_wrap.addWidget(bs)
+            self._size_btns[px_s] = bs
+
+        top.addWidget(self.btn_back)
+        top.addWidget(self.btn_up)
+        top.addWidget(self.path_edit, 1)
+        top.addWidget(self.filter_edit)
+        top.addWidget(self.btn_view_grid)
+        top.addWidget(self.btn_view_list)
+        top.addLayout(size_wrap)
+        root.addLayout(top)
+
+        # الجسم الرئيسي: الأماكن | المصغّرات | المعاينة الكبيرة
+        splitter = QSplitter(Qt.Horizontal)
+        splitter.setLayoutDirection(Qt.RightToLeft)
+
+        # قائمة الأماكن
+        places_box = QWidget()
+        places_l = QVBoxLayout(places_box)
+        places_l.setContentsMargins(0, 0, 0, 0)
+        places_l.setSpacing(4)
+        lbl_pl = QLabel("الأماكن")
+        lbl_pl.setStyleSheet("color: #9aa4b8; font-size: 11px; font-weight: 700; padding: 0 4px;")
+        places_l.addWidget(lbl_pl)
+        self.places_list = QListWidget()
+        self.places_list.setLayoutDirection(Qt.RightToLeft)
+        self.places_list.setIconSize(QSize(16, 16))
+        self.places_list.setMinimumWidth(160)
+        for lbl_p, path_p, kind_p in _ib_collect_places():
+            if kind_p == "drive":
+                ic_p = svg_icon("hard-drive", "#38bdf8", 15)
+            elif kind_p == "bookmark":
+                ic_p = svg_icon("folder", "#fbbf24", 15)
+            else:
+                ic_p = svg_icon("folder", "#60a5fa", 15)
+            it = QListWidgetItem(ic_p, lbl_p)
+            it.setData(Qt.UserRole, path_p)
+            it.setToolTip(f"{lbl_p}\n{path_p}")
+            self.places_list.addItem(it)
+        self.places_list.itemClicked.connect(self._on_place_clicked)
+        places_l.addWidget(self.places_list, 1)
+        splitter.addWidget(places_box)
+
+        # شبكة/قائمة الملفات والمصغّرات
+        self.file_list = QListWidget()
+        self.file_list.setLayoutDirection(Qt.RightToLeft)
+        self.file_list.setTextElideMode(Qt.ElideMiddle)
+        self.file_list.setSelectionMode(QAbstractItemView.ExtendedSelection if self._multi else QAbstractItemView.SingleSelection)
+        self.file_list.setDragDropMode(QAbstractItemView.NoDragDrop)
+        self.file_list.setMovement(QListWidget.Static)
+        self.file_list.setResizeMode(QListWidget.Adjust)
+        self.file_list.setWordWrap(True)
+        self.file_list.setUniformItemSizes(True)
+        self.file_list.itemSelectionChanged.connect(self._on_selection_changed)
+        self.file_list.itemDoubleClicked.connect(self._on_item_double_clicked)
+        self._apply_list_view_metrics()
+        splitter.addWidget(self.file_list)
+
+        # لوحة المعاينة الكبيرة
+        prev_box = QFrame()
+        prev_box.setMinimumWidth(220)
+        prev_box.setMaximumWidth(320)
+        prev_box.setStyleSheet(f"QFrame {{ background-color: {C_BG_CARD}; border: 1px solid {C_BORDER_CARD}; border-radius: 6px; }}")
+        prev_l = QVBoxLayout(prev_box)
+        prev_l.setContentsMargins(8, 8, 8, 8)
+        prev_l.setSpacing(6)
+        lbl_pr_t = QLabel("معاينة")
+        lbl_pr_t.setAlignment(Qt.AlignCenter)
+        lbl_pr_t.setStyleSheet("color: #9aa4b8; font-size: 11px; font-weight: 700; border: none;")
+        prev_l.addWidget(lbl_pr_t)
+
+        self.preview_lbl = QLabel("اختر صورة للمعاينة")
+        self.preview_lbl.setAlignment(Qt.AlignCenter)
+        self.preview_lbl.setMinimumHeight(240)
+        self.preview_lbl.setStyleSheet("background-color: #11131a; color: #6c758a; border: 1px solid #2b3145; border-radius: 5px; font-size: 11px;")
+        prev_l.addWidget(self.preview_lbl, 1)
+
+        self.preview_info = QLabel("")
+        self.preview_info.setAlignment(Qt.AlignCenter)
+        self.preview_info.setWordWrap(True)
+        self.preview_info.setStyleSheet("color: #dbe4f0; font-size: 11px; font-weight: 600; border: none;")
+        prev_l.addWidget(self.preview_info)
+        splitter.addWidget(prev_box)
+
+        splitter.setStretchFactor(0, 0)
+        splitter.setStretchFactor(1, 1)
+        splitter.setStretchFactor(2, 0)
+        splitter.setSizes([205, 515, 240])
+        root.addWidget(splitter, 1)
+
+        # حقل اسم الملف في وضع الحفظ
+        self.save_name_edit = None
+        if self._mode == "save_file":
+            save_row = QHBoxLayout()
+            save_row.setSpacing(6)
+            lbl_sn = QLabel("اسم الملف:")
+            lbl_sn.setStyleSheet("color: #dbe4f0; font-size: 12px; font-weight: 700;")
+            self.save_name_edit = QLineEdit(self._default_name)
+            self.save_name_edit.setFixedHeight(28)
+            self.save_name_edit.setLayoutDirection(Qt.LeftToRight)
+            self.save_name_edit.returnPressed.connect(self._accept_selected)
+            self.save_name_edit.textChanged.connect(lambda t: self.btn_open.setEnabled(bool(str(t or "").strip())))
+            save_row.addWidget(lbl_sn)
+            save_row.addWidget(self.save_name_edit, 1)
+            root.addLayout(save_row)
+
+        # الشريط السفلي
+        bottom = QHBoxLayout()
+        bottom.setSpacing(6)
+        init_status = "اختيار المجلد الحالي أو مجلد محدّد" if self._mode == "select_dir" else ("اكتب اسم الملف أو اختر ملفًا" if self._mode == "save_file" else "لم يُحدّد أي عنصر")
+        self.status_lbl = QLabel(init_status)
+        self.status_lbl.setStyleSheet("color: #9aa4b8; font-size: 11px; font-weight: 600;")
+        bottom.addWidget(self.status_lbl, 1)
+
+        if self._multi:
+            btn_sel_all = QPushButton("تحديد الكل")
+            btn_sel_all.setFixedHeight(28)
+            set_widget_variant(btn_sel_all, "secondary")
+            btn_sel_all.clicked.connect(self._select_all_images)
+            bottom.addWidget(btn_sel_all)
+
+        btn_native = QPushButton("نافذة النظام")
+        btn_native.setFixedHeight(28)
+        set_widget_variant(btn_native, "secondary")
+        btn_native.setToolTip("الانتقال مؤقتًا لنافذة النظام الافتراضية")
+        btn_native.clicked.connect(self._fallback_to_native)
+        bottom.addWidget(btn_native)
+
+        primary_txt = "اختيار المجلد" if self._mode == "select_dir" else ("حفظ" if self._mode == "save_file" else "فتح")
+        self.btn_open = QPushButton(primary_txt)
+        self.btn_open.setFixedHeight(28)
+        self.btn_open.setMinimumWidth(96 if self._mode == "select_dir" else 84)
+        self.btn_open.setEnabled(self._mode == "select_dir" or (self._mode == "save_file" and bool(self._default_name)))
+        self.btn_open.setDefault(True)
+        set_widget_variant(self.btn_open, "primary")
+        self.btn_open.clicked.connect(self._accept_selected)
+        bottom.addWidget(self.btn_open)
+
+        btn_cancel = QPushButton("إلغاء")
+        btn_cancel.setFixedHeight(28)
+        btn_cancel.setMinimumWidth(72)
+        set_widget_variant(btn_cancel, "secondary")
+        btn_cancel.clicked.connect(self.reject)
+        bottom.addWidget(btn_cancel)
+        root.addLayout(bottom)
+
+    def _apply_list_view_metrics(self):
+        if self._view_mode == "grid":
+            self.file_list.setViewMode(QListWidget.IconMode)
+            self.file_list.setIconSize(QSize(self._thumb_px, self._thumb_px))
+            self.file_list.setGridSize(QSize(self._thumb_px + 26, self._thumb_px + 48))
+            self.file_list.setSpacing(6)
+        else:
+            self.file_list.setViewMode(QListWidget.ListMode)
+            self.file_list.setIconSize(QSize(40, 40))
+            self.file_list.setGridSize(QSize())
+            self.file_list.setSpacing(2)
+
+    def _stop_thumb_thread(self):
+        t = self._thumb_thread
+        if t is not None:
+            self._thumb_thread = None
+            try:
+                t.thumbReady.disconnect()
+            except Exception:
+                pass
+            if t.isRunning():
+                t.requestInterruption()
+                t.wait(400)
+
+    def _set_view_mode(self, mode):
+        self._view_mode = "list" if mode == "list" else "grid"
+        self.btn_view_grid.setChecked(self._view_mode == "grid")
+        self.btn_view_list.setChecked(self._view_mode == "list")
+        self._apply_list_view_metrics()
+        self._populate_current_dir()
+
+    def _set_thumb_size(self, px):
+        self._thumb_px = int(px)
+        for v, b in self._size_btns.items():
+            b.setChecked(v == self._thumb_px)
+        self._rebuild_placeholder_icon()
+        if self._view_mode == "grid":
+            self._apply_list_view_metrics()
+            self._populate_current_dir()
+
+    def _on_place_clicked(self, item):
+        p = item.data(Qt.UserRole)
+        if p and os.path.isdir(p):
+            self._navigate_to(p)
+
+    def _on_path_entered(self):
+        raw = self.path_edit.text().strip()
+        if os.path.isdir(raw):
+            self._navigate_to(raw)
+        else:
+            self.path_edit.setText(self._cur_dir)
+
+    def _go_back(self):
+        if self._history:
+            prev = self._history.pop()
+            if os.path.isdir(prev):
+                self._navigate_to(prev, push_history=False)
+
+    def _go_up(self):
+        parent = os.path.dirname(os.path.abspath(self._cur_dir))
+        if parent and parent != os.path.abspath(self._cur_dir) and os.path.isdir(parent):
+            self._navigate_to(parent)
+
+    def _navigate_to(self, path, push_history=True):
+        target = _resolve_existing_dir(path)
+        if not target:
+            return
+        if push_history and self._cur_dir and os.path.abspath(self._cur_dir) != os.path.abspath(target):
+            self._history.append(self._cur_dir)
+        self._cur_dir = target
+        self.path_edit.setText(target)
+        self.btn_back.setEnabled(bool(self._history))
+        self.filter_edit.blockSignals(True)
+        self.filter_edit.clear()
+        self.filter_edit.blockSignals(False)
+        self._populate_current_dir()
+
+    def _populate_current_dir(self):
+        self._stop_thumb_thread()
+        self._generation += 1
+        gen = self._generation
+        self.file_list.clear()
+        self.preview_lbl.setPixmap(QPixmap())
+        self.preview_lbl.setText("اختر عنصرًا للمعاينة")
+        self.preview_info.setText("")
+        if self._mode == "select_dir":
+            self.status_lbl.setText(self._cur_dir)
+            self.btn_open.setEnabled(True)
+        elif self._mode == "save_file":
+            self.status_lbl.setText(self._cur_dir)
+            self.btn_open.setEnabled(bool(self.save_name_edit and self.save_name_edit.text().strip()))
+        else:
+            self.status_lbl.setText("لم يُحدّد أي عنصر")
+            self.btn_open.setEnabled(False)
+
+        dirs = []
+        files = []
+        try:
+            with os.scandir(self._cur_dir) as it:
+                for entry in it:
+                    name = entry.name
+                    if name.startswith("."):
+                        continue
+                    try:
+                        if entry.is_dir():
+                            dirs.append((name, entry.path))
+                        elif self._mode != "select_dir" and entry.is_file():
+                            ext = os.path.splitext(name)[1].lower()
+                            if self._exts is None or ext in self._exts:
+                                files.append((name, entry.path))
+                    except Exception:
+                        continue
+        except Exception:
+            self.status_lbl.setText("تعذّرت قراءة محتويات المجلد")
+            return
+
+        dirs.sort(key=lambda x: _ib_natural_key(x[0]))
+        files.sort(key=lambda x: _ib_natural_key(x[0]))
+
+        for name, full in dirs:
+            item = QListWidgetItem(self._folder_icon, name)
+            item.setData(Qt.UserRole, full)
+            item.setData(Qt.UserRole + 1, "dir")
+            item.setToolTip(full)
+            item.setTextAlignment(Qt.AlignHCenter | Qt.AlignTop if self._view_mode == "grid" else Qt.AlignVCenter | Qt.AlignRight)
+            self.file_list.addItem(item)
+
+        thumb_jobs = []
+        for name, full in files:
+            ext = os.path.splitext(name)[1].lower()
+            is_img = ext in _DEFAULT_IMG_EXTS
+            row_idx = self.file_list.count()
+            ic = self._placeholder_icon if is_img else self._file_icon
+            item = QListWidgetItem(ic, name)
+            item.setData(Qt.UserRole, full)
+            item.setData(Qt.UserRole + 1, "img" if is_img else "file")
+            item.setToolTip(full)
+            item.setTextAlignment(Qt.AlignHCenter | Qt.AlignTop if self._view_mode == "grid" else Qt.AlignVCenter | Qt.AlignRight)
+            self.file_list.addItem(item)
+            if is_img:
+                thumb_jobs.append((row_idx, full))
+
+        if thumb_jobs:
+            load_px = self._thumb_px if self._view_mode == "grid" else 48
+            t = _ThumbnailLoaderThread(gen, thumb_jobs, load_px, parent=self)
+            t.thumbReady.connect(self._on_thumb_ready)
+            self._thumb_thread = t
+            t.start()
+        if self._mode == "select_dir":
+            self._update_folder_preview(self._cur_dir)
+
+    def _on_thumb_ready(self, gen, row_idx, qimg):
+        if gen != self._generation or qimg is None or qimg.isNull():
+            return
+        it = self.file_list.item(row_idx)
+        if it is not None:
+            it.setIcon(QIcon(QPixmap.fromImage(qimg)))
+
+    def _apply_filter(self, text):
+        q = str(text or "").strip().lower()
+        for i in range(self.file_list.count()):
+            it = self.file_list.item(i)
+            it.setHidden(bool(q) and q not in it.text().lower())
+
+    def _selected_file_paths(self):
+        out = []
+        for it in self.file_list.selectedItems():
+            if it.data(Qt.UserRole + 1) in ("img", "file"):
+                out.append(it.data(Qt.UserRole))
+        return out
+
+    def _selected_image_paths(self):
+        return self._selected_file_paths()
+
+    def _selected_dir_path(self):
+        for it in self.file_list.selectedItems():
+            if it.data(Qt.UserRole + 1) == "dir":
+                return it.data(Qt.UserRole)
+        return self._cur_dir
+
+    def _on_selection_changed(self):
+        if self._mode == "select_dir":
+            d_path = self._selected_dir_path()
+            self.status_lbl.setText(d_path)
+            self.btn_open.setEnabled(True)
+            self._update_folder_preview(d_path)
+            return
+        paths = self._selected_file_paths()
+        if self._mode == "save_file":
+            if paths and self.save_name_edit is not None:
+                self.save_name_edit.setText(os.path.basename(paths[-1]))
+            self.btn_open.setEnabled(bool(self.save_name_edit and self.save_name_edit.text().strip()))
+            if paths:
+                self._update_any_preview(paths[-1])
+            return
+        self.btn_open.setEnabled(bool(paths))
+        if not paths:
+            self.status_lbl.setText("لم يُحدّد أي ملف")
+            return
+        if len(paths) == 1:
+            self.status_lbl.setText(os.path.basename(paths[0]))
+        else:
+            self.status_lbl.setText(f"محدّد: {len(paths)} ملفات")
+        self._update_any_preview(paths[-1])
+
+    def _update_any_preview(self, path):
+        if not path or not os.path.isfile(path):
+            return
+        ext = os.path.splitext(path)[1].lower()
+        if ext in _DEFAULT_IMG_EXTS:
+            self._update_large_preview(path)
+            return
+        try:
+            with open(path, "r", encoding="utf-8", errors="ignore") as f:
+                snippet = "".join(f.readline() for _ in range(24)).strip()
+            self.preview_lbl.setPixmap(QPixmap())
+            self.preview_lbl.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+            self.preview_lbl.setWordWrap(True)
+            self.preview_lbl.setText(snippet[:900] if snippet else "(ملف فارغ أو ثنائي)")
+            fsize = _ib_format_size(os.path.getsize(path))
+            self.preview_info.setText(f"{os.path.basename(path)}\n{fsize}".strip())
+        except Exception:
+            self.preview_lbl.setText("تعذّرت معاينة الملف")
+
+    def _update_folder_preview(self, folder_path):
+        if not folder_path or not os.path.isdir(folder_path):
+            return
+        sub_cnt = 0
+        img_paths = []
+        file_cnt = 0
+        try:
+            with os.scandir(folder_path) as it:
+                for entry in it:
+                    if entry.name.startswith("."):
+                        continue
+                    try:
+                        if entry.is_dir():
+                            sub_cnt += 1
+                        elif entry.is_file():
+                            file_cnt += 1
+                            if os.path.splitext(entry.name)[1].lower() in _DEFAULT_IMG_EXTS:
+                                img_paths.append(entry.path)
+                    except Exception:
+                        continue
+        except Exception:
+            self.preview_lbl.setPixmap(QPixmap())
+            self.preview_lbl.setText("تعذّرت قراءة المجلد")
+            return
+        img_paths.sort(key=_ib_natural_key)
+        sample = img_paths[:4]
+        self.preview_lbl.setAlignment(Qt.AlignCenter)
+        if sample:
+            cw, ch = 220, 220
+            collage = QImage(cw, ch, QImage.Format_ARGB32_Premultiplied)
+            collage.fill(QColor("#11131a"))
+            cp = QPainter(collage)
+            cp.setRenderHint(QPainter.SmoothPixmapTransform, True)
+            cells = [QRectF(4, 4, cw - 8, ch - 8)] if len(sample) == 1 else [
+                QRectF(4, 4, cw / 2 - 6, ch / 2 - 6),
+                QRectF(cw / 2 + 2, 4, cw / 2 - 6, ch / 2 - 6),
+                QRectF(4, ch / 2 + 2, cw / 2 - 6, ch / 2 - 6),
+                QRectF(cw / 2 + 2, ch / 2 + 2, cw / 2 - 6, ch / 2 - 6),
+            ]
+            for sp, crect in zip(sample, cells):
+                try:
+                    rd = QImageReader(sp)
+                    rd.setAutoTransform(True)
+                    osz = rd.size()
+                    if osz.isValid() and osz.width() > 0 and osz.height() > 0:
+                        sc = min(crect.width() / float(osz.width()), crect.height() / float(osz.height()))
+                        rd.setScaledSize(QSize(max(1, int(round(osz.width() * sc))), max(1, int(round(osz.height() * sc)))))
+                    im = rd.read()
+                    if not im.isNull():
+                        sw, sh = float(im.width()), float(im.height())
+                        sc = min(crect.width() / max(1.0, sw), crect.height() / max(1.0, sh))
+                        dw, dh = sw * sc, sh * sc
+                        dx = crect.left() + (crect.width() - dw) * 0.5
+                        dy = crect.top() + (crect.height() - dh) * 0.5
+                        cp.drawImage(QRectF(dx, dy, dw, dh), im)
+                except Exception:
+                    continue
+            cp.end()
+            self.preview_lbl.setText("")
+            self.preview_lbl.setPixmap(QPixmap.fromImage(collage))
+        else:
+            self.preview_lbl.setPixmap(QPixmap())
+            self.preview_lbl.setText("مجلد بدون صور مباشرة")
+        name_d = os.path.basename(os.path.normpath(folder_path)) or folder_path
+        self.preview_info.setText(f"{name_d}\nمجلدات فرعية: {sub_cnt}  |  صور: {len(img_paths)}  |  ملفات: {file_cnt}")
+
+    def _update_large_preview(self, path):
+        if not path or not os.path.isfile(path):
+            return
+        try:
+            reader = QImageReader(path)
+            reader.setAutoTransform(True)
+            orig_sz = reader.size()
+            w_o, h_o = (orig_sz.width(), orig_sz.height()) if orig_sz.isValid() else (0, 0)
+            max_w = max(160, self.preview_lbl.width() - 12)
+            max_h = max(160, self.preview_lbl.height() - 12)
+            if w_o > 0 and h_o > 0:
+                sc = min(max_w / float(w_o), max_h / float(h_o))
+                reader.setScaledSize(QSize(max(1, int(round(w_o * sc))), max(1, int(round(h_o * sc)))))
+            img = reader.read()
+            if not img.isNull():
+                pm = QPixmap.fromImage(img)
+                if img.hasAlphaChannel():
+                    bg = QPixmap(pm.size())
+                    bg.fill(Qt.transparent)
+                    bp = QPainter(bg)
+                    _ib_draw_checkerboard(bp, QRectF(0, 0, pm.width(), pm.height()), cell=8)
+                    bp.drawPixmap(0, 0, pm)
+                    bp.end()
+                    pm = bg
+                self.preview_lbl.setText("")
+                self.preview_lbl.setPixmap(pm)
+            fsize = _ib_format_size(os.path.getsize(path))
+            dim_txt = f"{w_o} × {h_o} px" if (w_o > 0 and h_o > 0) else ""
+            self.preview_info.setText(f"{os.path.basename(path)}\n{dim_txt}   {fsize}".strip())
+        except Exception:
+            self.preview_lbl.setText("تعذّرت المعاينة")
+
+    def _on_item_double_clicked(self, item):
+        kind = item.data(Qt.UserRole + 1)
+        path = item.data(Qt.UserRole)
+        if kind == "dir":
+            self._navigate_to(path)
+        elif kind in ("img", "file"):
+            if self._mode == "save_file" and self.save_name_edit is not None:
+                self.save_name_edit.setText(os.path.basename(path))
+                self._accept_selected()
+            elif self._mode != "select_dir":
+                self._selected_result = [path]
+                self.accept()
+
+    def _select_all_images(self):
+        self.file_list.clearSelection()
+        for i in range(self.file_list.count()):
+            it = self.file_list.item(i)
+            if not it.isHidden() and it.data(Qt.UserRole + 1) in ("img", "file"):
+                it.setSelected(True)
+
+    def _accept_selected(self):
+        if self._mode == "select_dir":
+            self._selected_result = [self._selected_dir_path()]
+            self.accept()
+            return
+        if self._mode == "save_file":
+            raw_name = (self.save_name_edit.text().strip() if self.save_name_edit else "")
+            if not raw_name:
+                return
+            out_path = raw_name if os.path.isabs(raw_name) else os.path.join(self._cur_dir, raw_name)
+            if self._exts and os.path.splitext(out_path)[1].lower() not in self._exts:
+                out_path += self._exts[0]
+            if os.path.exists(out_path):
+                ans = QMessageBox.question(
+                    self, "تأكيد الاستبدال",
+                    f"الملف «{os.path.basename(out_path)}» موجود مسبقًا. هل تريد استبداله؟",
+                    QMessageBox.Yes | QMessageBox.No,
+                )
+                if ans != QMessageBox.Yes:
+                    return
+            self._selected_result = [out_path]
+            self.accept()
+            return
+        paths = self._selected_file_paths()
+        if not paths:
+            return
+        self._selected_result = paths
+        self.accept()
+
+    def _fallback_to_native(self):
+        self._use_native_fallback = True
+        self.reject()
+
+    def selected_files(self):
+        return list(self._selected_result)
+
+    def done(self, r):
+        self._stop_thumb_thread()
+        super().done(r)
+
+    def closeEvent(self, event):
+        self._stop_thumb_thread()
+        super().closeEvent(event)
+
+
+ImageBrowserDialog = MutarrisFileDialog
+
+
+def _build_ext_filter(extensions, fallback_label="كل الملفات"):
+    if not extensions:
+        return f"{fallback_label} (*.*)"
+    pats = " ".join(f"*{e}" for e in extensions)
+    return f"الملفات المدعومة ({pats});;كل الملفات (*.*)"
+
+
+def pick_image_file(parent=None, title="اختر صورة", start_dir="", extensions=None):
+    dlg = MutarrisFileDialog(parent=parent, title=title, start_dir=start_dir, mode="open_images", multi=False, extensions=extensions)
+    res = dlg.exec_()
+    if dlg._use_native_fallback:
+        flt = _build_ext_filter(extensions or _DEFAULT_IMG_EXTS, "ملفات الصور")
+        path, _ = QFileDialog.getOpenFileName(parent, title, start_dir or os.path.expanduser("~"), flt)
+        return path or ""
+    if res == QDialog.Accepted:
+        files = dlg.selected_files()
+        return files[0] if files else ""
+    return ""
+
+
+def pick_image_files(parent=None, title="اختر صورًا", start_dir="", extensions=None):
+    dlg = MutarrisFileDialog(parent=parent, title=title, start_dir=start_dir, mode="open_images", multi=True, extensions=extensions)
+    res = dlg.exec_()
+    if dlg._use_native_fallback:
+        flt = _build_ext_filter(extensions or _DEFAULT_IMG_EXTS, "ملفات الصور")
+        files, _ = QFileDialog.getOpenFileNames(parent, title, start_dir or os.path.expanduser("~"), flt)
+        return list(files or [])
+    if res == QDialog.Accepted:
+        return dlg.selected_files()
+    return []
+
+
+def pick_open_file(parent=None, title="اختر ملفًا", start_dir="", extensions=None, filter_str=""):
+    dlg = MutarrisFileDialog(parent=parent, title=title, start_dir=start_dir, mode="open_files", multi=False, extensions=extensions)
+    res = dlg.exec_()
+    if dlg._use_native_fallback:
+        flt = filter_str or _build_ext_filter(extensions)
+        path, _ = QFileDialog.getOpenFileName(parent, title, start_dir or os.path.expanduser("~"), flt)
+        return path or ""
+    if res == QDialog.Accepted:
+        files = dlg.selected_files()
+        return files[0] if files else ""
+    return ""
+
+
+def pick_open_files(parent=None, title="اختر ملفات", start_dir="", extensions=None, filter_str=""):
+    dlg = MutarrisFileDialog(parent=parent, title=title, start_dir=start_dir, mode="open_files", multi=True, extensions=extensions)
+    res = dlg.exec_()
+    if dlg._use_native_fallback:
+        flt = filter_str or _build_ext_filter(extensions)
+        files, _ = QFileDialog.getOpenFileNames(parent, title, start_dir or os.path.expanduser("~"), flt)
+        return list(files or [])
+    if res == QDialog.Accepted:
+        return dlg.selected_files()
+    return []
+
+
+def pick_directory(parent=None, title="اختر مجلدًا", start_dir=""):
+    dlg = MutarrisFileDialog(parent=parent, title=title, start_dir=start_dir, mode="select_dir")
+    res = dlg.exec_()
+    if dlg._use_native_fallback:
+        d = QFileDialog.getExistingDirectory(parent, title, start_dir or os.path.expanduser("~"))
+        return d or ""
+    if res == QDialog.Accepted:
+        files = dlg.selected_files()
+        return files[0] if files else ""
+    return ""
+
+
+def pick_save_file(parent=None, title="حفظ ملف", start_dir="", default_name="", extensions=None, filter_str=""):
+    dlg = MutarrisFileDialog(parent=parent, title=title, start_dir=start_dir, mode="save_file", extensions=extensions, default_name=default_name)
+    res = dlg.exec_()
+    if dlg._use_native_fallback:
+        flt = filter_str or _build_ext_filter(extensions)
+        init_p = os.path.join(start_dir or os.path.expanduser("~"), default_name or "")
+        path, _ = QFileDialog.getSaveFileName(parent, title, init_p, flt)
+        return path or ""
+    if res == QDialog.Accepted:
+        files = dlg.selected_files()
+        return files[0] if files else ""
+    return ""
+
+
+
 

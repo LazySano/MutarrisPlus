@@ -11,7 +11,6 @@ import json
 import time
 import copy
 import shutil
-import subprocess
 import hashlib
 import cv2
 import numpy as np
@@ -75,7 +74,7 @@ from PyQt5.QtGui import (
     QImage, QPixmap, QColor, QPen, QBrush, QPolygonF,
     QPainter, QKeySequence, QTextDocument, QTextOption,
     QTextCursor, QTextBlockFormat, QTextCharFormat, QFont,
-    QFontMetrics, QFontMetricsF, QPainterPath, QFontDatabase, QCursor, QPainterPathStroker,
+    QFontMetrics, QFontMetricsF, QPainterPath, QFontDatabase, QCursor,
     QTransform, QIcon, QPalette, QDesktopServices,
     QLinearGradient, QRadialGradient,
 )
@@ -84,7 +83,7 @@ from PyQt5.QtWidgets import (
     QPushButton, QListWidget, QListWidgetItem, QGraphicsView,
     QGraphicsScene, QGraphicsPolygonItem, QGraphicsPathItem,
     QGraphicsTextItem, QGraphicsItem, QFileDialog, QMessageBox,
-    QLabel, QColorDialog, QSplitter, QStatusBar, QShortcut,
+    QLabel, QSplitter, QStatusBar, QShortcut,
     QFrame, QSpinBox, QSlider, QTabWidget, QComboBox, QCheckBox,
     QGridLayout, QLineEdit, QPlainTextEdit, QTextEdit, QButtonGroup, QStyle,
     QDialog, QGroupBox, QAbstractItemView, QMenu, QScrollArea,
@@ -98,7 +97,6 @@ from idml_importer import IDMLDocument
 from script_parser import UniversalScriptParser
 from ui_theme import (
     apply_app_theme,
-    build_master_qss,
     svg_icon,
     set_widget_variant,
     style_color_swatch,
@@ -112,21 +110,37 @@ from ui_theme import (
     load_recent_colors,
     record_recent_color,
     register_recent_colors_listener,
-    open_color_dialog_with_recents,
-    sync_recent_colors_to_qcolordialog,
     confirm_ai_first_use,
+    measure_furigana_height,
+    paint_furigana_runs,
+    FilterableHeaderView,
+    show_column_filter_menu,
+    get_last_dialog_dir,
+    remember_dialog_dir,
+    pick_image_file,
+    pick_image_files,
+    pick_open_file,
+    pick_open_files,
+    pick_directory,
+    pick_save_file,
 )
 import advanced_tools
 try:
     from subtitle_aligner import (
         parse_subtitle_file,
+        split_subtitle_paths,
+        join_subtitle_paths,
         align_chapter_to_episode,
         build_manga_only_results,
         extract_chapter_bubbles_with_cache,
         sort_page_bubbles_panel_aware,
         get_diff_masks,
         format_diff_rich_html,
+        extract_episode_furigana_map,
+        parse_diff_html_to_text_and_mask,
+        build_furigana_runs,
         suggest_manga_translation,
+        match_autofill_short_expression,
         jp_similarity,
         normalize_jp_for_match,
         MangaOCROnnx,
@@ -134,13 +148,28 @@ try:
 except Exception as _sub_align_err:
     print(f"Warning: subtitle_aligner import error: {_sub_align_err}")
     parse_subtitle_file = None
+    def split_subtitle_paths(path_spec):
+        if not path_spec:
+            return []
+        if isinstance(path_spec, (list, tuple)):
+            return [str(p).strip() for p in path_spec if str(p).strip()]
+        s = str(path_spec).strip()
+        if not s:
+            return []
+        return [s] if os.path.exists(s) else [seg.strip() for seg in s.split("|") if seg.strip()]
+    def join_subtitle_paths(paths):
+        return " | ".join(split_subtitle_paths(paths))
     align_chapter_to_episode = None
     build_manga_only_results = None
     extract_chapter_bubbles_with_cache = None
     sort_page_bubbles_panel_aware = None
     get_diff_masks = None
     format_diff_rich_html = None
+    extract_episode_furigana_map = None
+    parse_diff_html_to_text_and_mask = None
+    build_furigana_runs = None
     suggest_manga_translation = None
+    match_autofill_short_expression = None
     jp_similarity = None
     normalize_jp_for_match = None
     MangaOCROnnx = None
@@ -152,7 +181,7 @@ except Exception as _api_tr_err:
     api_translator = None
 
 creator_bridge = None
-if not getattr(sys, "frozen", False) and os.environ.get("MUTARRIS_ENABLE_CREATOR_BRIDGE", "1") != "0":
+if not getattr(sys, "frozen", False) and os.environ.get("MUTARRIS_ENABLE_CREATOR_BRIDGE") == "1":
     try:
         _priv_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_private_creator")
         if os.path.isfile(os.path.join(_priv_dir, "creator_bridge.py")):
@@ -433,13 +462,28 @@ def is_valid_manga_page_file(fpath):
     return ext in {'.png', '.jpg', '.jpeg', '.webp', '.bmp'}
 
 
+_ARABIC_CHAR_RE = re.compile(r'[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]')
+_FOREIGN_LETTER_RE = re.compile(r'[A-Za-z\u00C0-\u024F\u0370-\u052F\u3040-\u30FF\u31F0-\u31FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uFF66-\uFF9F]')
+
+
+def _detect_text_direction(text):
+    """تحديد اتجاه النص تلقائيًّا: LTR فقط إذا كان أعجميًّا خالصًا بلا أي حرف عربي؛ وإلا RTL (بما في ذلك علامات الترقيم والأرقام وحدها)."""
+    if not text:
+        return Qt.RightToLeft
+    s = re.sub(r'[\u200e\u200f\u202a-\u202e\u2066-\u2069]', '', str(text))
+    if _ARABIC_CHAR_RE.search(s):
+        return Qt.RightToLeft
+    if _FOREIGN_LETTER_RE.search(s):
+        return Qt.LeftToRight
+    return Qt.RightToLeft
+
+
 def clean_manga_arabic_text(text):
     """
     تطبيق قواعد التنسيق العربي للمانغا:
-    1. منع نزول علامات الترقيم (؟ ! ... .) في سطر مستقل إطلاقًا.
-    2. حذف المسافات الفاصلة بين الكلمة وعلامات الترقيم التابعة لها.
-    3. الحفاظ التام على أسطر المستخدم اليدوية وفواصل الأسطر بالـ Enter.
-    4. فرض اتجاه اليمين لليسار (RTL / RLM \u200F) للأسطر الخالية من الحروف العربية (مثل "......!")
+    1. حذف المسافات الفاصلة بين الكلمة وعلامات الترقيم التابعة لها.
+    2. الحفاظ التام على أسطر المستخدم اليدوية وفواصل الأسطر بالـ Enter (بما فيها الأسطر التي تحوي علامات ترقيم فقط).
+    3. فرض اتجاه اليمين لليسار (RTL / RLM \u200F) للأسطر الخالية من الحروف العربية والأجنبية والأرقام (مثل "......!")
        كي تظهر علامة التعجب على اليسار والنقاط على اليمين ("!......") كما في قراءة المانغا العربية.
     """
     if not text:
@@ -455,22 +499,15 @@ def clean_manga_arabic_text(text):
     fixed_lines = []
     for l in lines:
         l_strip = l.strip()
-        if not l_strip:
-            fixed_lines.append("")
-            continue
-        # إذا كان السطر يحتوي فقط على علامات ترقيم وكان هناك سطر نصي سابق غير فارغ، ندمجه معه
-        if re.fullmatch(r'[!؟?.,:؛…\-—\s]+', l_strip) and fixed_lines and fixed_lines[-1]:
-            fixed_lines[-1] += l_strip
-        else:
-            fixed_lines.append(l_strip)
+        fixed_lines.append(l_strip)
 
     cleaned_lines = []
     for l in fixed_lines:
         if l:
             l = re.sub(r'(\S)\s+([!؟?.,:؛…]+)', r'\1\2', l)
-            # إذا كان السطر علامات ترقيم أو رموز فقط (بدون حروف عربية أو لاتينية أو أرقام مثل "......!" أو "!!...")
+            # إذا كان السطر علامات ترقيم أو رموز فقط (بدون حروف عربية أو أجنبية أو أرقام مثل "......!" أو "!!...")
             # نضيف محرف التوجيه العربي (RLM \u200F) في بدايته ونهايته لضمان رسمه من اليمين لليسار ("!......")
-            if not re.search(r'[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFFA-Za-z0-9]', l):
+            if not _ARABIC_CHAR_RE.search(l) and not _FOREIGN_LETTER_RE.search(l) and not re.search(r'[0-9]', l):
                 l = '\u200F' + l + '\u200F'
         cleaned_lines.append(l)
 
@@ -922,6 +959,26 @@ def split_conjoined_bubble(solid_mask, seed_pt=None, text_mask=None):
     best_cut = None
     best_score = -1.0
 
+    def _cut_valid_for_text(pt_a, pt_b, test_m, nc, labels, stats):
+        """منع تقطيع الفقاعات السحابية أو المرور فوق نص أو ترك نصف بلا نص حقيقي."""
+        if text_mask is None:
+            return True
+        line_m = np.zeros((h, w), dtype=np.uint8)
+        cv2.line(line_m, (int(pt_a[0]), int(pt_a[1])), (int(pt_b[0]), int(pt_b[1])), 255, 5)
+        if np.count_nonzero(cv2.bitwise_and(line_m, text_mask)) > 6:
+            return False
+        if nc < 3:
+            return False
+        # اختيار أكبر مكوّنين بعد القصّ والتأكد أن كليهما يحوي نصًا حقيقيًا
+        order = sorted(range(1, nc), key=lambda idx_c: int(stats[idx_c, 4]), reverse=True)[:2]
+        t1 = int(np.count_nonzero((labels == order[0]) & (text_mask > 0)))
+        t2 = int(np.count_nonzero((labels == order[1]) & (text_mask > 0)))
+        if t1 < 120 or t2 < 120:
+            return False
+        if min(t1, t2) / max(1, t1 + t2) < 0.12:
+            return False
+        return True
+
     # 1. تقييم الشقوق بين ثنيتين متقابلتين مع فحص التخصر الصارم (Neck Constriction)
     for td, tp in top_candidates:
         for bd, bp in bot_candidates:
@@ -930,15 +987,10 @@ def split_conjoined_bubble(solid_mask, seed_pt=None, text_mask=None):
             dx = abs(tp[0] - bp[0])
             neck = np.hypot(dx, tp[1] - bp[1])
             if dx <= 0.35 * bw and neck <= 0.65 * bh:
-                if text_mask is not None:
-                    line_m = np.zeros((h, w), dtype=np.uint8)
-                    cv2.line(line_m, tp, bp, 255, 3)
-                    if np.count_nonzero(cv2.bitwise_and(line_m, text_mask)) > 12:
-                        continue
                 test_m = solid_mask.copy()
                 cv2.line(test_m, (int(tp[0]), int(tp[1])), (int(bp[0]), int(bp[1])), 0, 3)
                 nc, labels, stats, _ = cv2.connectedComponentsWithStats(test_m)
-                if nc >= 3:
+                if nc >= 3 and _cut_valid_for_text(tp, bp, test_m, nc, labels, stats):
                     a1, a2 = stats[1, 4], stats[2, 4]
                     ratio = min(a1, a2) / max(1, a1 + a2)
                     if ratio >= 0.15:
@@ -954,15 +1006,10 @@ def split_conjoined_bubble(solid_mask, seed_pt=None, text_mask=None):
             dy = abs(lp[1] - rp[1])
             neck = np.hypot(dy, lp[0] - rp[0])
             if dy <= 0.35 * bh and neck <= 0.65 * bw:
-                if text_mask is not None:
-                    line_m = np.zeros((h, w), dtype=np.uint8)
-                    cv2.line(line_m, lp, rp, 255, 3)
-                    if np.count_nonzero(cv2.bitwise_and(line_m, text_mask)) > 12:
-                        continue
                 test_m = solid_mask.copy()
                 cv2.line(test_m, (int(lp[0]), int(lp[1])), (int(rp[0]), int(rp[1])), 0, 3)
                 nc, labels, stats, _ = cv2.connectedComponentsWithStats(test_m)
-                if nc >= 3:
+                if nc >= 3 and _cut_valid_for_text(lp, rp, test_m, nc, labels, stats):
                     a1, a2 = stats[1, 4], stats[2, 4]
                     ratio = min(a1, a2) / max(1, a1 + a2)
                     if ratio >= 0.15:
@@ -981,15 +1028,10 @@ def split_conjoined_bubble(solid_mask, seed_pt=None, text_mask=None):
             col_y = np.where(solid_mask[:, px] > 0)[0]
             if len(col_y) > 0 and _is_flat_boundary(solid_mask, px, int(col_y[0]), 'horizontal'):
                 opp_pt = (px, int(col_y[0]))
-                if text_mask is not None:
-                    line_m = np.zeros((h, w), dtype=np.uint8)
-                    cv2.line(line_m, (px, py), opp_pt, 255, 3)
-                    if np.count_nonzero(cv2.bitwise_and(line_m, text_mask)) > 12:
-                        continue
                 test_m = solid_mask.copy()
                 cv2.line(test_m, (px, py), opp_pt, 0, 3)
                 nc, labels, stats, _ = cv2.connectedComponentsWithStats(test_m)
-                if nc >= 3:
+                if nc >= 3 and _cut_valid_for_text((px, py), opp_pt, test_m, nc, labels, stats):
                     a1, a2 = stats[1, 4], stats[2, 4]
                     ratio = min(a1, a2) / max(1, a1 + a2)
                     w1, w2 = stats[1, 2], stats[2, 2]
@@ -1002,15 +1044,10 @@ def split_conjoined_bubble(solid_mask, seed_pt=None, text_mask=None):
             col_y = np.where(solid_mask[:, px] > 0)[0]
             if len(col_y) > 0 and _is_flat_boundary(solid_mask, px, int(col_y[-1]), 'horizontal'):
                 opp_pt = (px, int(col_y[-1]))
-                if text_mask is not None:
-                    line_m = np.zeros((h, w), dtype=np.uint8)
-                    cv2.line(line_m, (px, py), opp_pt, 255, 3)
-                    if np.count_nonzero(cv2.bitwise_and(line_m, text_mask)) > 12:
-                        continue
                 test_m = solid_mask.copy()
                 cv2.line(test_m, (px, py), opp_pt, 0, 3)
                 nc, labels, stats, _ = cv2.connectedComponentsWithStats(test_m)
-                if nc >= 3:
+                if nc >= 3 and _cut_valid_for_text((px, py), opp_pt, test_m, nc, labels, stats):
                     a1, a2 = stats[1, 4], stats[2, 4]
                     ratio = min(a1, a2) / max(1, a1 + a2)
                     w1, w2 = stats[1, 2], stats[2, 2]
@@ -1023,15 +1060,10 @@ def split_conjoined_bubble(solid_mask, seed_pt=None, text_mask=None):
             row_x = np.where(solid_mask[py, :] > 0)[0]
             if len(row_x) > 0 and _is_flat_boundary(solid_mask, int(row_x[0]), py, 'vertical'):
                 opp_pt = (int(row_x[0]), py)
-                if text_mask is not None:
-                    line_m = np.zeros((h, w), dtype=np.uint8)
-                    cv2.line(line_m, (px, py), opp_pt, 255, 3)
-                    if np.count_nonzero(cv2.bitwise_and(line_m, text_mask)) > 12:
-                        continue
                 test_m = solid_mask.copy()
                 cv2.line(test_m, (px, py), opp_pt, 0, 3)
                 nc, labels, stats, _ = cv2.connectedComponentsWithStats(test_m)
-                if nc >= 3:
+                if nc >= 3 and _cut_valid_for_text((px, py), opp_pt, test_m, nc, labels, stats):
                     a1, a2 = stats[1, 4], stats[2, 4]
                     ratio = min(a1, a2) / max(1, a1 + a2)
                     h1, h2 = stats[1, 3], stats[2, 3]
@@ -1044,15 +1076,10 @@ def split_conjoined_bubble(solid_mask, seed_pt=None, text_mask=None):
             row_x = np.where(solid_mask[py, :] > 0)[0]
             if len(row_x) > 0 and _is_flat_boundary(solid_mask, int(row_x[-1]), py, 'vertical'):
                 opp_pt = (int(row_x[-1]), py)
-                if text_mask is not None:
-                    line_m = np.zeros((h, w), dtype=np.uint8)
-                    cv2.line(line_m, (px, py), opp_pt, 255, 3)
-                    if np.count_nonzero(cv2.bitwise_and(line_m, text_mask)) > 12:
-                        continue
                 test_m = solid_mask.copy()
                 cv2.line(test_m, (px, py), opp_pt, 0, 3)
                 nc, labels, stats, _ = cv2.connectedComponentsWithStats(test_m)
-                if nc >= 3:
+                if nc >= 3 and _cut_valid_for_text((px, py), opp_pt, test_m, nc, labels, stats):
                     a1, a2 = stats[1, 4], stats[2, 4]
                     ratio = min(a1, a2) / max(1, a1 + a2)
                     h1, h2 = stats[1, 3], stats[2, 3]
@@ -1120,7 +1147,7 @@ class MangaAIDetector:
             os.path.join(base, "models", "comictextdetector.pt.onnx")
             for base in _get_app_resource_dirs()
         ] + [
-            os.path.expanduser("~/.cache/CleanManga/models/comictextdetector.pt.onnx")
+            os.path.expanduser("~/.cache/Mutarris/models/comictextdetector.pt.onnx")
         ]
         for path in candidates:
             if os.path.exists(path):
@@ -1194,10 +1221,13 @@ class MangaAIDetector:
         num_b, b_labels, b_stats, b_centroids = cv2.connectedComponentsWithStats(blocks_mask)
         gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY) if len(img_bgr.shape) == 3 else img_bgr
 
-        # تنظيف الحروف والنصوص الصغيرة مؤقتًا حتى لا تحبس التعبئة
+        # تنظيف الحروف والنصوص الصغيرة مؤقتًا (بما فيها أحرف العناوين العريضة مثل 武) حتى لا تحبس التعبئة
+        text_dil = cv2.dilate(text_mask, np.ones((5, 5), np.uint8))
         thresh = 215
         _, binary = cv2.threshold(gray, thresh, 255, cv2.THRESH_BINARY)
         dark = (binary == 0).astype(np.uint8)
+        weak_text_bridge = (gray > 200) & (text_dil > 0)
+        dark[weak_text_bridge] = 0
         num_l, l_labels, l_stats, _ = cv2.connectedComponentsWithStats(dark)
         clean_binary = np.ones((h, w), dtype=np.uint8) * 255
         for li in range(1, num_l):
@@ -1205,6 +1235,14 @@ class MangaAIDetector:
             ch = l_stats[li, cv2.CC_STAT_HEIGHT]
             carea = l_stats[li, cv2.CC_STAT_AREA]
             if max(cw, ch) > 75 or carea > 700:
+                if carea <= 6500 and max(cw, ch) <= 180:
+                    lx = l_stats[li, cv2.CC_STAT_LEFT]
+                    ly = l_stats[li, cv2.CC_STAT_TOP]
+                    comp_roi = (l_labels[ly:ly + ch, lx:lx + cw] == li)
+                    ov_ratio = float(np.count_nonzero(comp_roi & (text_dil[ly:ly + ch, lx:lx + cw] > 0))) / max(1.0, float(carea))
+                    conf_ov = float(np.count_nonzero(comp_roi & (confirmed_text_mask[ly:ly + ch, lx:lx + cw] > 0))) / max(1.0, float(carea))
+                    if ov_ratio >= 0.40 and conf_ov >= 0.15:
+                        continue
                 clean_binary[l_labels == li] = 0
 
         # نسخة احتياطية مغلقة الفجوات (لتفادي تسرب التعبئة من حدود الفقاعات الرقيقة/الرمادية)
@@ -1217,6 +1255,14 @@ class MangaAIDetector:
             ch = l_stats_s[li, cv2.CC_STAT_HEIGHT]
             carea = l_stats_s[li, cv2.CC_STAT_AREA]
             if max(cw, ch) > 70 or carea > 650:
+                if carea <= 6500 and max(cw, ch) <= 180:
+                    lx = l_stats_s[li, cv2.CC_STAT_LEFT]
+                    ly = l_stats_s[li, cv2.CC_STAT_TOP]
+                    comp_roi = (l_labels_s[ly:ly + ch, lx:lx + cw] == li)
+                    ov_ratio = float(np.count_nonzero(comp_roi & (text_dil[ly:ly + ch, lx:lx + cw] > 0))) / max(1.0, float(carea))
+                    conf_ov = float(np.count_nonzero(comp_roi & (confirmed_text_mask[ly:ly + ch, lx:lx + cw] > 0))) / max(1.0, float(carea))
+                    if ov_ratio >= 0.40 and conf_ov >= 0.15:
+                        continue
                 clean_binary_sealed[l_labels_s == li] = 0
 
         # جمع المرشحين من مسارين: كتل التجزئة (blocks_mask) + كتل الصناديق المؤكدة عصبيًّا (confirmed_text_mask)
@@ -1289,10 +1335,10 @@ class MangaAIDetector:
 
             if cy < h and cx < w and solid_full[cy, cx] == 0:
                 conf_in_solid = np.count_nonzero(confirmed_text_mask[by:by+bh_i, bx:bx+bw_i] & solid_full[by:by+bh_i, bx:bx+bw_i])
-                if conf_in_solid < 120:
+                if conf_in_solid < 40:
                     return []
 
-            if np.count_nonzero(cv2.bitwise_and(confirmed_text_mask, solid_full)) == 0:
+            if np.count_nonzero(cv2.bitwise_and(confirmed_text_mask, solid_full)) < 40:
                 return []
 
             solid_area = np.count_nonzero(solid_full)
@@ -1307,15 +1353,50 @@ class MangaAIDetector:
                 if s_area < 350:
                     continue
 
-                has_text = np.count_nonzero(cv2.bitwise_and(confirmed_text_mask, s_mask)) > 0 or np.count_nonzero(cv2.bitwise_and(text_mask, s_mask)) > 30
-                if not has_text:
+                conf_in_lobe = np.count_nonzero(cv2.bitwise_and(confirmed_text_mask, s_mask))
+                text_in_lobe = np.count_nonzero(cv2.bitwise_and(text_mask, s_mask))
+                if conf_in_lobe < 40 or text_in_lobe < 30:
+                    continue
+                if conf_in_lobe < 250 and (conf_in_lobe / max(1.0, float(s_area))) < 0.015:
                     continue
 
                 w_ratio = np.count_nonzero(gray[s_mask > 0] > 190) / s_area if s_area > 0 else 0
                 if w_ratio < 0.50:
                     continue
 
+                orig_s_mask = s_mask
                 eff_margin = max(1, int(margin_px))
+                ys_s, xs_s = np.where(s_mask > 0)
+                art_hole_pad_roi = None
+                if len(ys_s) > 0:
+                    ry0, ry1 = int(ys_s.min()), int(ys_s.max()) + 1
+                    rx0, rx1 = int(xs_s.min()), int(xs_s.max()) + 1
+                    dark_in = ((gray[ry0:ry1, rx0:rx1] < 215) & (s_mask[ry0:ry1, rx0:rx1] > 0)).astype(np.uint8)
+                    n_di, lbl_di, st_di, _ = cv2.connectedComponentsWithStats(dark_in, 8)
+                    art_hole_roi = np.zeros_like(dark_in)
+                    has_art_hole = False
+                    for di in range(1, n_di):
+                        d_area = int(st_di[di, cv2.CC_STAT_AREA])
+                        d_w = int(st_di[di, cv2.CC_STAT_WIDTH])
+                        d_h = int(st_di[di, cv2.CC_STAT_HEIGHT])
+                        if d_area >= 350 and max(d_w, d_h) >= 26:
+                            lx_d = int(st_di[di, cv2.CC_STAT_LEFT])
+                            ly_d = int(st_di[di, cv2.CC_STAT_TOP])
+                            comp_d = (lbl_di[ly_d:ly_d + d_h, lx_d:lx_d + d_w] == di)
+                            conf_d = float(np.count_nonzero(comp_d & (confirmed_text_mask[ry0 + ly_d:ry0 + ly_d + d_h, rx0 + lx_d:rx0 + lx_d + d_w] > 0))) / max(1.0, float(d_area))
+                            if conf_d < 0.15:
+                                comp_u8 = comp_d.astype(np.uint8) * 255
+                                d_cnts, _ = cv2.findContours(comp_u8, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                                if d_cnts:
+                                    roi_dst = art_hole_roi[ly_d:ly_d + d_h, lx_d:lx_d + d_w]
+                                    cv2.drawContours(roi_dst, d_cnts, -1, 255, -1)
+                                    has_art_hole = True
+                    if has_art_hole:
+                        s_mask = s_mask.copy()
+                        s_mask[ry0:ry1, rx0:rx1][art_hole_roi > 0] = 0
+                        k_art = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * eff_margin + 1, 2 * eff_margin + 1))
+                        art_hole_pad_roi = cv2.dilate(art_hole_roi, k_art)
+
                 dist = cv2.distanceTransform(s_mask, cv2.DIST_L2, 5)
                 eroded = (dist >= eff_margin).astype(np.uint8) * 255
 
@@ -1323,6 +1404,8 @@ class MangaAIDetector:
                 bubble_text_padded = cv2.dilate(bubble_text, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7)))
                 safe_border = (dist >= 2).astype(np.uint8) * 255
                 bleach_mask = cv2.bitwise_or(eroded, cv2.bitwise_and(bubble_text_padded, safe_border))
+                if art_hole_pad_roi is not None:
+                    bleach_mask[ry0:ry1, rx0:rx1][art_hole_pad_roi > 0] = 0
 
                 f_cnts, _ = cv2.findContours(bleach_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
                 if not f_cnts:
@@ -1334,8 +1417,8 @@ class MangaAIDetector:
                 fc_area = float(cv2.contourArea(fc))
                 solidity_s = fc_area / hull_area if hull_area > 0 else 1.0
                 circ_s = (4.0 * math.pi * fc_area / (arc * arc)) if arc > 0 else 1.0
-                bg_mask_s = cv2.bitwise_and(s_mask, cv2.bitwise_not(cv2.dilate(text_mask, np.ones((5, 5), np.uint8))))
-                s_gray = gray[bg_mask_s > 0] if np.count_nonzero(bg_mask_s) >= max(120, int(s_area * 0.15)) else gray[s_mask > 0]
+                bg_mask_s = cv2.bitwise_and(orig_s_mask, cv2.bitwise_not(cv2.dilate(text_mask, np.ones((5, 5), np.uint8))))
+                s_gray = gray[bg_mask_s > 0] if np.count_nonzero(bg_mask_s) >= max(120, int(s_area * 0.15)) else gray[orig_s_mask > 0]
                 if len(s_gray) > 0:
                     pure_w_s = float(np.count_nonzero(s_gray > 230)) / len(s_gray)
                     mid_g_s = float(np.count_nonzero((s_gray >= 115) & (s_gray <= 230))) / len(s_gray)
@@ -1343,11 +1426,11 @@ class MangaAIDetector:
                     pure_w_s, mid_g_s = 1.0, 0.0
                 is_spiky_bubble = False
                 if pure_w_s >= 0.86 and mid_g_s <= 0.06:
-                    ring_s = cv2.subtract(cv2.dilate(s_mask, np.ones((7, 7), np.uint8)), s_mask)
+                    ring_s = cv2.subtract(cv2.dilate(orig_s_mask, np.ones((7, 7), np.uint8)), orig_s_mask)
                     ring_gray = gray[ring_s > 0]
                     border_dark = (float(np.count_nonzero(ring_gray < 110)) / len(ring_gray)) if len(ring_gray) > 0 else 0.0
                     if border_dark >= 0.30:
-                        s_cnts_chk, _ = cv2.findContours(s_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+                        s_cnts_chk, _ = cv2.findContours(orig_s_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
                         if s_cnts_chk:
                             sc_chk = max(s_cnts_chk, key=cv2.contourArea)
                             h_idx = cv2.convexHull(sc_chk, returnPoints=False)
@@ -1375,7 +1458,7 @@ class MangaAIDetector:
 
         for src, st in candidates:
             area = int(st[cv2.CC_STAT_AREA])
-            if area < (200 if src == "conf" else 300):
+            if area < (80 if src == "conf" else 300):
                 continue
             bx = int(st[cv2.CC_STAT_LEFT])
             by = int(st[cv2.CC_STAT_TOP])
@@ -1388,9 +1471,13 @@ class MangaAIDetector:
             max_c = sub_seg.max() if sub_seg.size > 0 else 0
             mean_c = sub_seg[sub_seg > 0.20].mean() if np.any(sub_seg > 0.20) else 0
 
-            if text_pixels < (100 if src == "conf" else 170) or max_c < 0.65 or mean_c < 0.35:
+            min_px = 28 if src == "conf" else 170
+            min_max_c = 0.50 if src == "conf" else 0.65
+            min_mean_c = 0.28 if src == "conf" else 0.35
+            min_dim = 12 if src == "conf" else 20
+            if text_pixels < min_px or max_c < min_max_c or mean_c < min_mean_c:
                 continue
-            if bh_i <= 20 or bw_i <= 20:
+            if bh_i <= min_dim or bw_i <= min_dim:
                 continue
 
             cx = bx + bw_i // 2
@@ -1416,12 +1503,12 @@ class MangaAIDetector:
 
         return detected
 
-    def get_text_mask_and_boxes(self, img_bgr):
+    def get_text_mask_and_boxes(self, img_bgr, return_prob=False):
         """
         يكتشف قناع النصوص التفصيلي على مستوى البكسل وصناديق الكلمات.
         """
         if not self.is_available() or img_bgr is None:
-            return None, []
+            return (None, [], None) if return_prob else (None, [])
 
         h, w = img_bgr.shape[:2]
         scale = min(1024 / w, 1024 / h)
@@ -1440,7 +1527,7 @@ class MangaAIDetector:
             outputs = self.session.run(None, {'images': blob})
         except Exception as e:
             print("AI Inference error:", e)
-            return None, []
+            return (None, [], None) if return_prob else (None, [])
 
         seg = outputs[1][0, 0]
         crop_seg = seg[top:top+nh, left:left+nw]
@@ -1461,6 +1548,8 @@ class MangaAIDetector:
             y2 = min(h, int(cy_b + bh_b / 2))
             boxes.append((x1, y1, x2, y2))
 
+        if return_prob:
+            return text_mask, boxes, orig_seg
         return text_mask, boxes
 
     def get_text_boxes_nms(self, img_bgr, conf_thresh=0.32, iou_thresh=0.45):
@@ -1534,7 +1623,7 @@ class MangaInpainter:
             os.path.join(base, "models", "lama_mat.onnx")
             for base in _get_app_resource_dirs()
         ] + [
-            os.path.expanduser("~/.cache/CleanManga/models/lama_mat.onnx")
+            os.path.expanduser("~/.cache/Mutarris/models/lama_mat.onnx")
         ]
         for path in candidates:
             if os.path.exists(path):
@@ -1901,8 +1990,7 @@ def detect_all_page_bubbles(img_bgr, margin_px=4, return_raw=False):
     ai_bubbles = []
     if detector.is_available():
         ai_bubbles = detector.detect_bubbles(img_bgr, margin_px=margin_px)
-
-    if not ai_bubbles:
+    else:
         ai_bubbles = detect_bleached_page_bubbles(img_bgr, margin_px=margin_px)
 
     if ai_bubbles:
@@ -1925,6 +2013,50 @@ def detect_all_page_bubbles(img_bgr, margin_px=4, return_raw=False):
     if return_raw:
         return [], []
     return []
+
+
+def build_bubble_painter_path(poly_f, solid_mask=None, margin_px=4):
+    """يبني مسار QPainterPath للفقاعة مع طرح أي فجوات داخلية غير نصية طرحًا هندسيًّا حقيقيًّا"""
+    path = QPainterPath()
+    path.addPolygon(poly_f)
+    if solid_mask is None or poly_f is None or poly_f.isEmpty():
+        return path
+    sh, sw = solid_mask.shape[:2]
+    brect = poly_f.boundingRect()
+    rx0 = max(0, int(math.floor(brect.left())) - 4)
+    ry0 = max(0, int(math.floor(brect.top())) - 4)
+    rx1 = min(sw, int(math.ceil(brect.right())) + 4)
+    ry1 = min(sh, int(math.ceil(brect.bottom())) + 4)
+    if rx1 <= rx0 or ry1 <= ry0:
+        return path
+    roi_solid = (solid_mask[ry0:ry1, rx0:rx1] > 0).astype(np.uint8) * 255
+    cnts, hier = cv2.findContours(roi_solid, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+    if not cnts or hier is None:
+        return path
+    holes_mask = np.zeros_like(roi_solid)
+    found_hole = False
+    for idx_c, c_h in enumerate(cnts):
+        if hier[0][idx_c][3] >= 0 and cv2.contourArea(c_h) >= 100:
+            cv2.drawContours(holes_mask, [c_h], -1, 255, -1)
+            found_hole = True
+    if not found_hole:
+        return path
+    k_pad = max(1, int(margin_px))
+    k_el = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * k_pad + 1, 2 * k_pad + 1))
+    holes_dil = cv2.dilate(holes_mask, k_el)
+    h_cnts, _ = cv2.findContours(holes_dil, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    holes_path = QPainterPath()
+    has_hole_poly = False
+    for hc in h_cnts:
+        if len(hc) >= 3:
+            hole_poly = QPolygonF()
+            for pt in hc:
+                hole_poly.append(QPointF(float(rx0 + pt[0][0]), float(ry0 + pt[0][1])))
+            holes_path.addPolygon(hole_poly)
+            has_hole_poly = True
+    if has_hole_poly:
+        return path.subtracted(holes_path)
+    return path
 
 
 def simplify_polygon_to_anchors(qpoly, max_pts=24):
@@ -1974,9 +2106,14 @@ def detect_all_page_free_texts(img_bgr, margin_px=4, cached_ai_bubbles=None):
         # توسيع قناع الفقاعات قليلًا لمنع تسرب أطراف حروف الفقاعات كـ "نقاط صغيرة" خارج الفقاعة
         bubble_solid = cv2.dilate(bubble_solid, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)))
 
-    text_mask, _ = detector.get_text_mask_and_boxes(img_bgr)
+    text_mask, boxes, orig_seg = detector.get_text_mask_and_boxes(img_bgr, return_prob=True)
     if text_mask is None or np.count_nonzero(text_mask) == 0:
         return None, 0
+
+    conf_mask = np.zeros((h, w), dtype=np.uint8)
+    for x1, y1, x2, y2 in (boxes or []):
+        conf_mask[max(0, y1):min(h, y2), max(0, x1):min(w, x2)] = 255
+    conf_dil = cv2.dilate(conf_mask, np.ones((7, 7), np.uint8))
 
     free_text_mask = cv2.bitwise_and(text_mask, cv2.bitwise_not(bubble_solid))
     if np.count_nonzero(free_text_mask) == 0:
@@ -1993,21 +2130,104 @@ def detect_all_page_free_texts(img_bgr, margin_px=4, cached_ai_bubbles=None):
     if np.count_nonzero(clean_raw) == 0:
         return None, 0
 
-    # 2. توسيع سخي بمقدار 8-10 بكسل لالتقاط سواد الحواف (Outer Strokes) والفوريغانا تمامًا
+    # 2. توسيع سخي بمقدار 8-10 بكسل لالتقاط سواد الحواف (Outer Strokes) والفوريغانا،
+    # مع استبعاد الظلال والشعر والمثلثات غير النصية التي لا تملك ثقة كافية أو صندوقًا مؤكدًا
     free_text_dilated = cv2.dilate(clean_raw, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15)))
     num_c, labels, stats, _ = cv2.connectedComponentsWithStats((free_text_dilated > 0).astype(np.uint8))
     final_mask = np.zeros((h, w), dtype=np.uint8)
     valid_count = 0
     for i in range(1, num_c):
-        cw, ch, carea = int(stats[i, 2]), int(stats[i, 3]), int(stats[i, 4])
-        if carea >= MIN_INPAINT_COMP_AREA and max(cw, ch) >= MIN_INPAINT_DIM:
-            final_mask[labels == i] = 255
-            valid_count += 1
+        lx, ly, cw, ch, carea = int(stats[i, 0]), int(stats[i, 1]), int(stats[i, 2]), int(stats[i, 3]), int(stats[i, 4])
+        if carea < MIN_INPAINT_COMP_AREA or max(cw, ch) < MIN_INPAINT_DIM:
+            continue
+        raw_m = (labels[ly:ly + ch, lx:lx + cw] == i) & (free_text_mask[ly:ly + ch, lx:lx + cw] > 0)
+        raw_px = int(np.count_nonzero(raw_m))
+        if raw_px < MIN_INPAINT_RAW_AREA:
+            continue
+        seg_vals = orig_seg[ly:ly + ch, lx:lx + cw][raw_m]
+        max_s = float(seg_vals.max())
+        mean_s = float(seg_vals.mean())
+        conf_ov = float(np.count_nonzero(raw_m & (conf_dil[ly:ly + ch, lx:lx + cw] > 0))) / max(1, raw_px)
+        is_confirmed_text = (conf_ov >= 0.25 and max_s >= 0.55)
+        is_strong_sfx = (max_s >= 0.85 and mean_s >= 0.45 and raw_px >= 120)
+        if not (is_confirmed_text or is_strong_sfx):
+            continue
+        final_mask[labels == i] = 255
+        valid_count += 1
 
     if valid_count == 0:
         return None, 0
 
     return final_mask, valid_count
+
+
+_PRINTED_PUNCT_STRIP_RE = re.compile(r"[\s\u3000・….,。、!！?？ー─―~～「」『』()（）\[\]【】\"'”’“‘]+")
+
+
+def _is_meaningful_printed_text(txt):
+    """يتحقق أن النص المقروء يحتوي على حرفين حقيقيين على الأقل (يستبعد النقاط وعلامات الترقيم وحدها)."""
+    cleaned = _PRINTED_PUNCT_STRIP_RE.sub("", str(txt or ""))
+    return len(cleaned) >= 2
+
+
+def detect_printed_free_texts(img_bgr, margin_px=4, cached_ai_bubbles=None):
+    """
+    يكتشف النصوص المطبوعة خارج الفقاعات فقط (عناوين الفصول، السرد، اللافتات، الحوار فوق الخلفية)،
+    مع استبعاد المؤثرات الصوتية المرسومة (SFX) والرسوم والشعر تمامًا.
+    """
+    detector = MangaAIDetector.get_instance()
+    if not detector.is_available() or img_bgr is None:
+        return []
+
+    h, w = img_bgr.shape[:2]
+    ai_bubbles = cached_ai_bubbles
+    if ai_bubbles is None:
+        ai_bubbles = detector.detect_bubbles(img_bgr, margin_px=margin_px)
+
+    bubble_solid = np.zeros((h, w), dtype=np.uint8)
+    if ai_bubbles:
+        for _, solid, _ in ai_bubbles:
+            if solid is not None and solid.shape[:2] == (h, w):
+                bubble_solid = cv2.bitwise_or(bubble_solid, solid)
+        bubble_solid = cv2.dilate(bubble_solid, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11)))
+
+    _, _, orig_seg = detector.get_text_mask_and_boxes(img_bgr, return_prob=True)
+    if orig_seg is None:
+        return []
+    _, nms_boxes = detector.get_text_boxes_nms(img_bgr, conf_thresh=0.40, iou_thresh=0.45)
+    if not nms_boxes:
+        return []
+
+    regions = []
+    for x, y, bw, bh, sc in nms_boxes:
+        if float(sc) < 0.40 or bw < 24 or bh < 20:
+            continue
+        x0, y0 = max(0, int(x)), max(0, int(y))
+        x1, y1 = min(w, int(x + bw)), min(h, int(y + bh))
+        if x1 <= x0 or y1 <= y0:
+            continue
+        b_roi = bubble_solid[y0:y1, x0:x1]
+        box_area = max(1.0, float((x1 - x0) * (y1 - y0)))
+        non_bubble_ratio = float(np.count_nonzero(b_roi == 0)) / box_area
+        if non_bubble_ratio < 0.55:
+            continue
+        seg_roi = orig_seg[y0:y1, x0:x1]
+        raw_m = (seg_roi > 0.20) & (b_roi == 0)
+        raw_px = int(np.count_nonzero(raw_m))
+        if raw_px < 200:
+            continue
+        vals = seg_roi[raw_m]
+        if float(vals.max()) < 0.80 or float(vals.mean()) < 0.45:
+            continue
+        regions.append({
+            'bbox': [x0, y0, int(x1 - x0), int(y1 - y0)],
+            'cx': (x0 + x1) / 2.0,
+            'cy': (y0 + y1) / 2.0,
+            'score': float(sc),
+        })
+
+    regions.sort(key=lambda r: (round(r['cy'] / max(40.0, h * 0.08)), -r['cx']))
+    return regions
 
 
 _PUNCT_OCR_CACHE = {}
@@ -3106,6 +3326,106 @@ class FlowLayout(QLayout):
         return y - rect.y() + bottom
 
 
+class FlowContainerWidget(QWidget):
+    """حاوية متجاوبة لـ FlowLayout تضبط ارتفاعها تلقائيًّا حسب العرض المتاح لمنع تداخل الأزرار."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._syncing_height = False
+        sp = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        sp.setHeightForWidth(True)
+        self.setSizePolicy(sp)
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        lay = self.layout()
+        if lay is not None and lay.hasHeightForWidth():
+            return lay.heightForWidth(max(1, width))
+        return super().heightForWidth(width)
+
+    def sizeHint(self):
+        lay = self.layout()
+        if lay is not None:
+            w = max(self.width(), lay.minimumSize().width(), 120)
+            h = lay.heightForWidth(w) if lay.hasHeightForWidth() else lay.sizeHint().height()
+            return QSize(w, max(1, h))
+        return super().sizeHint()
+
+    def _sync_flow_height(self):
+        if self._syncing_height:
+            return
+        lay = self.layout()
+        if lay is None:
+            return
+        w = self.width()
+        if w <= 1:
+            return
+        self._syncing_height = True
+        try:
+            lay.invalidate()
+            h = lay.heightForWidth(w) if lay.hasHeightForWidth() else lay.sizeHint().height()
+            h = max(0, int(h))
+            if self.minimumHeight() != h or self.maximumHeight() != h:
+                self.setMinimumHeight(h)
+                self.setMaximumHeight(h)
+            lay.activate()
+            self.updateGeometry()
+        finally:
+            self._syncing_height = False
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._sync_flow_height()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._sync_flow_height()
+
+
+class ResponsiveLeftPanel(QWidget):
+    """لوحة يسرى متجاوبة تحوّل الأزرار إلى أيقونات واضحة بدل قصّ الكلام عند التصغير."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._paired_buttons = []
+        self._full_buttons = []
+        self._tier = None
+
+    def register_paired_button(self, btn, full_text):
+        self._paired_buttons.append((btn, full_text))
+
+    def register_full_button(self, btn, full_text):
+        self._full_buttons.append((btn, full_text))
+
+    def _apply_tier(self):
+        w = self.width()
+        if w >= 216:
+            tier = "full"
+        elif w >= 148:
+            tier = "compact"
+        else:
+            tier = "icons"
+        if tier == self._tier:
+            return
+        self._tier = tier
+        show_paired_text = (tier == "full")
+        show_full_text = (tier != "icons")
+        for btn, txt in self._paired_buttons:
+            btn.setText(txt if show_paired_text else "")
+            btn.setIconSize(QSize(13, 13) if show_paired_text else QSize(15, 15))
+        for btn, txt in self._full_buttons:
+            btn.setText(txt if show_full_text else "")
+            btn.setIconSize(QSize(13, 13) if show_full_text else QSize(15, 15))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._apply_tier()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._apply_tier()
+
+
 class ClickJumpSlider(QSlider):
     """
     شريط تمرير ذكي واحترافي:
@@ -4119,7 +4439,6 @@ class MangaTypesetPreviewBubbleItem(QGraphicsPolygonItem):
             painter.drawRect(h_rect)
 
         # 3. شارة العرض الأنيقة بحجم متناسق ومريح
-        font_pill_h = 24.0
         font_sz = 11
         f_font = QFont('Arial', font_sz, QFont.Bold)
         full_font_str = f"{self.font_family}  ▼"
@@ -4177,7 +4496,7 @@ class MangaTypesetPreviewBubbleItem(QGraphicsPolygonItem):
             painter.setPen(QPen(Qt.white))
             elided = fm_s.elidedText(raw_snip, Qt.ElideMiddle, int(self.snippet_rect.width() - 12))
             opt_snip = QTextOption(Qt.AlignCenter)
-            opt_snip.setTextDirection(Qt.RightToLeft)
+            opt_snip.setTextDirection(_detect_text_direction(raw_snip))
             painter.drawText(self.snippet_rect, elided, opt_snip)
 
         painter.restore()
@@ -4716,7 +5035,7 @@ class FreeTextTypesetPreviewItem(QGraphicsPolygonItem):
             fm = QFontMetrics(snip_font)
             elided = fm.elidedText(raw_snip, Qt.ElideRight, int(self.snippet_rect.width() - 12))
             opt_snip = QTextOption(Qt.AlignCenter)
-            opt_snip.setTextDirection(Qt.RightToLeft)
+            opt_snip.setTextDirection(_detect_text_direction(raw_snip))
             painter.drawText(self.snippet_rect, elided, opt_snip)
 
         painter.restore()
@@ -5037,6 +5356,37 @@ def _get_effective_selection_props(d, sel_start, sel_end, raw_txt):
     return eff
 
 
+_AR_JOIN_LEFT = set("بتثجحخسشصضطظعغفقكلمنهيئـ")
+_AR_JOIN_RIGHT = set("ابتثجحخدذرزسشصضطظعغفقكلمنهويةىأإآئؤـ")
+_AR_MARKS = set("\u064B\u064C\u064D\u064E\u064F\u0650\u0651\u0652\u0653\u0654\u0655\u0670")
+
+
+def _build_zwj_doc_text_and_map(clean_txt, char_map):
+    """إدراج رابط الوصل (ZWJ) داخل مستند العرض فقط عند حدود الألوان بين حرفين متصلين لمنع انقطاع الوصل العربي."""
+    n = len(clean_txt)
+    if n <= 1 or len(char_map) != n:
+        return clean_txt, char_map
+    out_chars = []
+    out_map = []
+    for i in range(n):
+        if i > 0 and char_map[i - 1] != char_map[i]:
+            p_idx = i - 1
+            while p_idx >= 0 and clean_txt[p_idx] in _AR_MARKS:
+                p_idx -= 1
+            n_idx = i
+            while n_idx < n and clean_txt[n_idx] in _AR_MARKS:
+                n_idx += 1
+            if p_idx >= 0 and n_idx < n:
+                if clean_txt[p_idx] in _AR_JOIN_LEFT and clean_txt[n_idx] in _AR_JOIN_RIGHT:
+                    out_chars.append("\u200d")
+                    out_map.append(char_map[i - 1])
+                    out_chars.append("\u200d")
+                    out_map.append(char_map[i])
+        out_chars.append(clean_txt[i])
+        out_map.append(char_map[i])
+    return "".join(out_chars), out_map
+
+
 def _apply_text_dict_to_document(doc, d, clean_txt=None):
     """
     تطبيق كافة خصائص الفقاعة والـ rich_spans وتباعد ومحاذاة الأسطر المخصصة
@@ -5082,10 +5432,11 @@ def _apply_text_dict_to_document(doc, d, clean_txt=None):
 
     doc.setTextWidth(width)
 
+    text_dir = _detect_text_direction(clean_txt)
     opt = QTextOption()
     opt.setAlignment(alignment)
     opt.setWrapMode(QTextOption.WordWrap)
-    opt.setTextDirection(Qt.RightToLeft)
+    opt.setTextDirection(text_dir)
     doc.setDefaultTextOption(opt)
 
     stroke_w = float(d.get("stroke_width", 0) or 0)
@@ -5102,14 +5453,21 @@ def _apply_text_dict_to_document(doc, d, clean_txt=None):
     if not isinstance(base_col, QColor) or not base_col.isValid():
         base_col = QColor(0, 0, 0)
 
-    doc.setPlainText(clean_txt)
+    rich_spans = d.get("rich_spans") or []
+    doc_txt = clean_txt
+    doc_char_map = None
+    if rich_spans and clean_txt:
+        raw_char_map = _resolve_spans_to_char_map(rich_spans, clean_txt)
+        doc_txt, doc_char_map = _build_zwj_doc_text_and_map(clean_txt, raw_char_map)
+
+    doc.setPlainText(doc_txt)
 
     cursor = QTextCursor(doc)
     cursor.select(QTextCursor.Document)
 
     bfmt = QTextBlockFormat()
     bfmt.setAlignment(alignment)
-    bfmt.setLayoutDirection(Qt.RightToLeft)
+    bfmt.setLayoutDirection(text_dir)
     bfmt.setLineHeight(line_height, QTextBlockFormat.ProportionalHeight)
     cursor.setBlockFormat(bfmt)
 
@@ -5136,7 +5494,7 @@ def _apply_text_dict_to_document(doc, d, clean_txt=None):
                     bf.setLineHeight(int(line_spacings[k_str]), QTextBlockFormat.ProportionalHeight)
                 if k_str in line_alignments:
                     bf.setAlignment(_normalize_rtl_alignment(line_alignments[k_str]))
-                bf.setLayoutDirection(Qt.RightToLeft)
+                bf.setLayoutDirection(text_dir)
                 c_b = QTextCursor(b)
                 c_b.setBlockFormat(bf)
             b = b.next()
@@ -5144,14 +5502,12 @@ def _apply_text_dict_to_document(doc, d, clean_txt=None):
 
     # تطبيق التنسيقات الجزئية (rich_spans) على الكلمات أو الرموز أو الحروف المحددة
     resolved_spans = []
-    rich_spans = d.get("rich_spans") or []
-    if rich_spans and clean_txt:
-        char_map = _resolve_spans_to_char_map(rich_spans, clean_txt)
-        comp_spans = _compress_char_map_to_spans(char_map, clean_txt)
+    if doc_char_map is not None and doc_txt:
+        comp_spans = _compress_char_map_to_spans(doc_char_map, doc_txt)
         for sp in comp_spans:
             s0, e0 = sp["start"], sp["end"]
             props = sp["props"]
-            sub_txt = clean_txt[s0:e0]
+            sub_txt = doc_txt[s0:e0]
             req_fam = props.get("font_family", font_fam)
             eff_fam = _resolve_effective_font_family(req_fam, sub_txt)
             sp_px = max(1, int(props.get("font_pixel_size", font_px)))
@@ -5203,6 +5559,27 @@ def _apply_text_dict_to_document(doc, d, clean_txt=None):
     else:
         doc.setProperty("justify_all_lines", False)
     _fix_qt5_arabic_diacritic_wrap(doc, width)
+    _ = doc.size()
+    max_ln_w = 0.0
+    _blk = doc.firstBlock()
+    while _blk.isValid():
+        _bl = _blk.layout()
+        if _bl is not None:
+            for _li in range(_bl.lineCount()):
+                _ln = _bl.lineAt(_li)
+                _lw = max(float(_ln.naturalTextWidth()), float(_ln.naturalTextRect().width()))
+                if _lw > max_ln_w:
+                    max_ln_w = _lw
+        _blk = _blk.next()
+    min_needed_w = math.ceil(max_ln_w + 2.0 * float(doc.documentMargin()) + 4.0)
+    if min_needed_w > float(doc.textWidth()) + 0.5:
+        width = float(min_needed_w)
+        if "center_x" not in d and "x" in d:
+            d["center_x"] = float(d["x"]) + float(d.get("width", width)) / 2.0
+        d["width"] = width
+        if "target_w" in d and float(d.get("target_w", 0) or 0) < width:
+            d["target_w"] = width
+        doc.setTextWidth(width)
     _apply_arabic_justify_layout(doc, width)
     return resolved_spans
 
@@ -5334,6 +5711,8 @@ def _apply_arabic_justify_layout(doc, width):
     right_rtl = Qt.Alignment(int(Qt.AlignRight) | int(Qt.AlignAbsolute))
 
     opt = doc.defaultTextOption()
+    if opt.textDirection() == Qt.LeftToRight:
+        return
     doc_is_justify = bool(int(opt.alignment()) & int(Qt.AlignJustify))
     if doc_is_justify:
         opt.setAlignment(right_rtl)
@@ -5731,18 +6110,18 @@ def _draw_gradient_filled_doc(painter, fill_doc, grad_cfg, vvb=None):
         th = max(2.0, float(max_bottom) - float(min_top))
         cx = tw * 0.5
         cy = (float(min_top) + float(max_bottom)) * 0.5
-        c1 = QColor(g["color1"])
-        c2 = QColor(g["color2"])
         if g["type"] == "radial":
-            rad = max(tw, th) * 0.55
+            rad_f = max(0.15, min(1.5, float(g.get("radius", 55.0)) / 100.0))
+            rad = max(tw, th) * rad_f
             brush = QRadialGradient(QPointF(cx, cy), rad)
         else:
             ang = math.radians(float(g.get("angle", 90.0)))
             dx = math.cos(ang) * (tw * 0.5)
             dy = math.sin(ang) * (th * 0.5)
             brush = QLinearGradient(QPointF(cx - dx, cy - dy), QPointF(cx + dx, cy + dy))
-        brush.setColorAt(0.0, c1)
-        brush.setColorAt(1.0, c2)
+        stops = g.get("stops") or [{"pos": 0.0, "color": g["color1"]}, {"pos": 1.0, "color": g["color2"]}]
+        for st in stops:
+            brush.setColorAt(max(0.0, min(1.0, float(st["pos"]))), QColor(st["color"]))
         p.fillRect(QRectF(x0, y0, w_buf, h_buf), brush)
     finally:
         if p.isActive():
@@ -5894,7 +6273,6 @@ def _draw_warped_text_document(painter, fill_doc, stroke_w, stroke_col, stroke_p
             scale_y = 1.0 + b * 0.55 * (1.0 - su * su)
             # انحناء الحافة العلوية فقط مع بقاء السفلية شبه مستقيمة
             top_shift = -b * 0.55 * (1.0 - su * su)
-            mid_shift = 0.5 * top_shift
             half_band = np.maximum(0.12, 1.0 - 0.5 * top_shift)
             invalid |= (half_band <= 0.12) | (scale_y <= 0.12)
             sv = (sv - 1.0) / half_band + 1.0
@@ -6110,6 +6488,29 @@ def _build_text_clip_path(d, scene_rect=None):
     return clip_path
 
 
+def _translate_clip_mask_of_item(item, dx, dy):
+    """تحريك قناع القصّ تلقائيًّا مع تحرّك النص المرتبط به."""
+    if item is None or not hasattr(item, 'data_dict') or (abs(dx) < 1e-6 and abs(dy) < 1e-6):
+        return
+    pts = item.data_dict.get("clip_mask")
+    if isinstance(pts, list) and len(pts) >= 3:
+        item.data_dict["clip_mask"] = [[round(float(p[0]) + dx, 2), round(float(p[1]) + dy, 2)] for p in pts]
+    sc = item.scene()
+    if sc is not None and hasattr(sc, 'views') and sc.views():
+        win = sc.views()[0].window()
+        ov = getattr(win, '_active_clip_mask_overlay', None)
+        if ov is not None and getattr(ov, 'text_item', None) is item:
+            try:
+                ov.prepareGeometryChange()
+                poly = QPolygonF(ov.polygon())
+                for i in range(poly.count()):
+                    poly[i] = QPointF(poly[i].x() + dx, poly[i].y() + dy)
+                ov.setPolygon(poly)
+                ov.update()
+            except RuntimeError:
+                pass
+
+
 class TextClipMaskOverlayItem(VectorAnchorPolygonItem):
     """مضلع قناع القصّ التفاعلي للنص المحدد (نقاط مسار قابلة للسحب والإضافة والحذف مع تحديث حي فوري)."""
     def __init__(self, polygon, text_item, app_ref=None, parent=None):
@@ -6147,40 +6548,85 @@ class TextClipMaskOverlayItem(VectorAnchorPolygonItem):
         if self.scene():
             self.scene().update()
 
+    def _is_image_target(self):
+        return self.text_item is not None and not isinstance(self.text_item, MangaTextItem) and hasattr(self.text_item, '_snapshot_state')
+
+    def _record_target_change(self):
+        if not (self.app_ref and self.text_item and self._before_snap):
+            return
+        if self._is_image_target():
+            if hasattr(self.app_ref, 'record_overlay_image_transform'):
+                self.app_ref.record_overlay_image_transform(self.text_item.data_dict, self._before_snap, self.text_item._snapshot_state())
+        elif hasattr(self.app_ref, 'record_text_props_change'):
+            self.app_ref.record_text_props_change(self.text_item, self._before_snap)
+        self.app_ref.queue_session_save()
+        self._before_snap = None
+
     def mousePressEvent(self, event):
-        if self.app_ref and self.text_item and hasattr(self.app_ref, '_snapshot_text_dict'):
-            self._before_snap = self.app_ref._snapshot_text_dict(self.text_item.data_dict)
+        if self.app_ref and self.text_item:
+            if self._is_image_target():
+                self._before_snap = self.text_item._snapshot_state()
+            elif hasattr(self.app_ref, '_snapshot_text_dict'):
+                self._before_snap = self.app_ref._snapshot_text_dict(self.text_item.data_dict)
         if event.button() == Qt.RightButton:
             v_idx = self.get_vertex_at(event.pos())
             if v_idx is not None and self.polygon().count() > 3:
                 self.remove_vertex(v_idx)
                 self._sync_to_text_item()
-                if self.app_ref and self._before_snap:
-                    self.app_ref.record_text_props_change(self.text_item, self._before_snap)
-                    self.app_ref.queue_session_save()
+                self._record_target_change()
                 if self.app_ref and hasattr(self.app_ref, 'status_bar'):
-                    self.app_ref.status_bar.showMessage("تم حذف نقطة من قناع القصّ.", 2000)
+                    self.app_ref.status_bar.showMessage("حُذفت نقطة من قناع القصّ.", 2000)
                 event.accept()
                 return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
+        if self._dragging_vertex is not None and (event.modifiers() & Qt.ShiftModifier):
+            self.prepareGeometryChange()
+            poly = QPolygonF(self.polygon())
+            n_pts = poly.count()
+            idx = self._dragging_vertex
+            if 0 <= idx < n_pts:
+                cur_pt = event.pos()
+                if n_pts == 4 and self._drag_start_poly is not None and self._drag_start_poly.count() == 4:
+                    # مع Shift على قناع رباعي: إبقاء الحواف مستقيمة تمامًا كالمستطيل عند سحب أي زاوية
+                    opp_idx = (idx + 2) % 4
+                    opp_pt = self._drag_start_poly.at(opp_idx)
+                    prev_idx = (idx - 1) % 4
+                    next_idx = (idx + 1) % 4
+                    sp_curr = self._drag_start_poly.at(idx)
+                    sp_prev = self._drag_start_poly.at(prev_idx)
+                    if abs(sp_prev.y() - sp_curr.y()) <= abs(sp_prev.x() - sp_curr.x()):
+                        h_idx, v_idx = prev_idx, next_idx
+                    else:
+                        h_idx, v_idx = next_idx, prev_idx
+                    poly[idx] = cur_pt
+                    poly[h_idx] = QPointF(opp_pt.x(), cur_pt.y())
+                    poly[v_idx] = QPointF(cur_pt.x(), opp_pt.y())
+                    poly[opp_idx] = opp_pt
+                    self.setPolygon(poly)
+                elif self._drag_start_poly is not None and idx < self._drag_start_poly.count():
+                    # مع Shift على مضلع متعدد النقاط: تثبيت السحب أفقيًّا أو عموديًّا لإبقاء الخط مستقيمًا
+                    sp = self._drag_start_poly.at(idx)
+                    if abs(cur_pt.x() - sp.x()) >= abs(cur_pt.y() - sp.y()):
+                        poly[idx] = QPointF(cur_pt.x(), sp.y())
+                    else:
+                        poly[idx] = QPointF(sp.x(), cur_pt.y())
+                    self.setPolygon(poly)
+                self.update()
+            self._sync_to_text_item()
+            event.accept()
+            return
         super().mouseMoveEvent(event)
         self._sync_to_text_item()
 
     def on_polygon_modified(self, old_poly, new_poly):
         self._sync_to_text_item(new_poly)
-        if self.app_ref and self._before_snap:
-            self.app_ref.record_text_props_change(self.text_item, self._before_snap)
-            self.app_ref.queue_session_save()
-            self._before_snap = None
+        self._record_target_change()
 
     def on_polygon_moved(self):
         self._sync_to_text_item()
-        if self.app_ref and self._before_snap:
-            self.app_ref.record_text_props_change(self.text_item, self._before_snap)
-            self.app_ref.queue_session_save()
-            self._before_snap = None
+        self._record_target_change()
 
 
 _CACHED_ROTATE_CURSOR = None
@@ -6222,6 +6668,60 @@ def get_rotation_cursor():
     painter.end()
     _CACHED_ROTATE_CURSOR = QCursor(pixmap, 16, 16)
     return _CACHED_ROTATE_CURSOR
+
+
+_CACHED_OPEN_HAND_CURSOR = None
+_CACHED_CLOSED_HAND_CURSOR = None
+
+
+def get_hand_cursor(closed=False):
+    """مؤشر يد مفتوحة/مغلقة مرسوم متجهيًّا مستقل عن ثيم النظام ليظهر بوضوح على لينكس وويندوز."""
+    global _CACHED_OPEN_HAND_CURSOR, _CACHED_CLOSED_HAND_CURSOR
+    if closed and _CACHED_CLOSED_HAND_CURSOR is not None:
+        return _CACHED_CLOSED_HAND_CURSOR
+    if (not closed) and _CACHED_OPEN_HAND_CURSOR is not None:
+        return _CACHED_OPEN_HAND_CURSOR
+
+    from PyQt5.QtSvg import QSvgRenderer
+    from PyQt5.QtCore import QByteArray
+
+    if closed:
+        svg_str = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="2.5 5 19.5 18">'
+            '<path d="M8.5 11.5V9.5a1.5 1.5 0 0 1 3 0v1.2a1.5 1.5 0 0 1 3 0v.3'
+            'a1.5 1.5 0 0 1 3 0v.5a1.4 1.4 0 0 1 2.5.9v3.2'
+            'C20 18.8 17.4 21 13.8 21h-1.8c-2.5 0-4.3-1.2-5.6-3.2L4.9 15.4'
+            'a1.4 1.4 0 0 1 2.3-1.6l1.3 1.5V11.5z" '
+            'fill="#ffffff" stroke="#0f172a" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>'
+            '<line x1="11.5" y1="10.8" x2="11.5" y2="13.2" stroke="#0f172a" stroke-width="1.1" stroke-linecap="round"/>'
+            '<line x1="14.5" y1="10.8" x2="14.5" y2="13.2" stroke="#0f172a" stroke-width="1.1" stroke-linecap="round"/>'
+            '<line x1="17.5" y1="11.2" x2="17.5" y2="13.2" stroke="#0f172a" stroke-width="1.1" stroke-linecap="round"/>'
+            '</svg>'
+        )
+    else:
+        svg_str = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="2.5 2 19.5 21">'
+            '<path d="M18 11V6a1.5 1.5 0 0 0-3 0v4'
+            'M15 10V4.5a1.5 1.5 0 0 0-3 0V10'
+            'M12 10V5.5a1.5 1.5 0 0 0-3 0V12'
+            'M9 12.5V11a1.5 1.5 0 0 0-2.6-1l-1.2 1.5a1.5 1.5 0 0 0 0 1.9l3.3 4.6'
+            'C9.7 19.7 11.4 21 13.8 21h1.1c3.1 0 5.6-2.5 5.6-5.6V9.2a1.4 1.4 0 0 0-2.5-.9V11" '
+            'fill="#ffffff" stroke="#0f172a" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>'
+            '</svg>'
+        )
+
+    pm = QPixmap(40, 40)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    QSvgRenderer(QByteArray(svg_str.encode("utf-8"))).render(p, QRectF(0, 0, 40, 40))
+    p.end()
+    cur = QCursor(pm, 20, 20)
+    if closed:
+        _CACHED_CLOSED_HAND_CURSOR = cur
+    else:
+        _CACHED_OPEN_HAND_CURSOR = cur
+    return cur
 
 
 class MangaTextItem(QGraphicsTextItem):
@@ -6683,6 +7183,12 @@ class MangaTextItem(QGraphicsTextItem):
             painter.restore()
 
     def hoverMoveEvent(self, event):
+        if self.scene() is not None:
+            for _v in self.scene().views():
+                if getattr(_v, '_pan_mode', False) or _v.dragMode() == QGraphicsView.ScrollHandDrag:
+                    self.unsetCursor()
+                    super().hoverMoveEvent(event)
+                    return
         if not self.isSelected():
             if getattr(self, '_hovered_handle', None) is not None:
                 self._hovered_handle = None
@@ -6781,7 +7287,6 @@ class MangaTextItem(QGraphicsTextItem):
         # الحفاظ على تمركز النص حول نقطة الارتكاز عند إضافة أو تعديل الأسطر أو السحب
         min_top, max_bottom = self.visual_vertical_bounds()
         y_center = (min_top + max_bottom) / 2.0
-        x_center = width / 2.0
 
         if "center_y" in d:
             pos_y = d["center_y"] - y_center
@@ -7047,7 +7552,24 @@ class MangaTextItem(QGraphicsTextItem):
             return
 
         try:
+            prev_pos = self.pos()
+            other_prev = {}
+            sc_m = self.scene()
+            if sc_m is not None:
+                for _ot in sc_m.selectedItems():
+                    if isinstance(_ot, MangaTextItem) and _ot is not self:
+                        other_prev[_ot] = _ot.pos()
             super().mouseMoveEvent(event)
+            if not (event.modifiers() & Qt.AltModifier):
+                dx = self.pos().x() - prev_pos.x()
+                dy = self.pos().y() - prev_pos.y()
+                if abs(dx) > 1e-6 or abs(dy) > 1e-6:
+                    _translate_clip_mask_of_item(self, dx, dy)
+                for _ot, _op in other_prev.items():
+                    _odx = _ot.pos().x() - _op.x()
+                    _ody = _ot.pos().y() - _op.y()
+                    if abs(_odx) > 1e-6 or abs(_ody) > 1e-6:
+                        _translate_clip_mask_of_item(_ot, _odx, _ody)
         except Exception:
             pass
 
@@ -7783,6 +8305,9 @@ class MangaCanvasView(QGraphicsView):
         self._compare_mode = bool(enabled)
         self._is_dragging_compare = False
         if enabled:
+            win_cmp = self.window()
+            if getattr(win_cmp, '_show_original_only', False) and hasattr(win_cmp, 'set_show_original_only'):
+                win_cmp.set_show_original_only(False)
             self._eraser_mode = False
             self._brush_mode = False
             self._inpaint_mode = False
@@ -7882,6 +8407,7 @@ class MangaCanvasView(QGraphicsView):
         self._is_clone_stroke = False
         self._clone_last_pt = None
         if self._clone_mode:
+            self._clone_preview_pixmap = None
             self._eraser_mode = False
             self._brush_mode = False
             self._inpaint_mode = False
@@ -7991,12 +8517,20 @@ class MangaCanvasView(QGraphicsView):
         self.set_tool_size(sz)
 
     def update_tool_cursor(self):
+        self.unsetCursor()
+        if getattr(self, '_pan_mode', False) or self.dragMode() == QGraphicsView.ScrollHandDrag:
+            is_closed = bool(getattr(self, '_is_pan_dragging', False) or getattr(self, '_is_middle_panning', False))
+            c = get_hand_cursor(closed=is_closed)
+            self.setCursor(c)
+            self.viewport().setCursor(c)
+            self.viewport().update()
+            return
         m_mode = getattr(self, '_modesty_mode', False)
-        if getattr(self, '_compare_mode', False) and self.dragMode() != QGraphicsView.ScrollHandDrag:
+        if getattr(self, '_compare_mode', False):
             self.viewport().setCursor(Qt.SplitHCursor)
-        elif getattr(self, '_free_text_mode', False) and self.dragMode() != QGraphicsView.ScrollHandDrag:
+        elif getattr(self, '_free_text_mode', False):
             self.viewport().setCursor(Qt.IBeamCursor)
-        elif getattr(self, '_ai_region_mode', False) and self.dragMode() != QGraphicsView.ScrollHandDrag:
+        elif getattr(self, '_ai_region_mode', False):
             self.viewport().setCursor(Qt.CrossCursor)
         elif m_mode == 'eyedropper':
             self.viewport().setCursor(Qt.CrossCursor)
@@ -8127,7 +8661,7 @@ class MangaCanvasView(QGraphicsView):
                     and getattr(win, 'pixmap_item', None) is not None
                 ):
                     try:
-                        base_pm = win.pixmap_item.pixmap()
+                        base_pm = self._get_clone_preview_pixmap(win)
                         if base_pm is not None and not base_pm.isNull():
                             from PyQt5.QtGui import QPainterPath
                             clip_path = QPainterPath()
@@ -8358,17 +8892,43 @@ class MangaCanvasView(QGraphicsView):
                     painter.restore()
                     painter.restore()
 
+    def invalidate_clone_preview(self):
+        """إبطال لقطة المعاينة المركّبة لفرشاة الاستنساخ لإعادة توليدها عند الحاجة."""
+        self._clone_preview_pixmap = None
+
+    def _get_clone_preview_pixmap(self, win):
+        """إرجاع لقطة QPixmap مركّبة (الأصل + التبييض + الترميم + الستر) لدائرة معاينة الاستنساخ."""
+        cached = getattr(self, '_clone_preview_pixmap', None)
+        if cached is not None and not cached.isNull():
+            return cached
+        src_bgr = self._build_clone_source_bgr(win)
+        if src_bgr is None or src_bgr.size == 0:
+            return None
+        try:
+            rgb = cv2.cvtColor(src_bgr, cv2.COLOR_BGR2RGB)
+            h_i, w_i, ch_i = rgb.shape
+            qimg = QImage(rgb.data, w_i, h_i, ch_i * w_i, QImage.Format_RGB888).copy()
+            pm = QPixmap.fromImage(qimg)
+            self._clone_preview_pixmap = pm
+            return pm
+        except Exception:
+            return None
+
     def _build_clone_source_bgr(self, win):
-        """بناء لقطة المصدر المرئية لفرشاة الاستنساخ (الصورة الحالية مع دمج طبقة التبييض)."""
+        """بناء لقطة المصدر المرئية لفرشاة الاستنساخ (الصورة الحالية مع دمج طبقات التبييض والستر)."""
         cur_cv = getattr(win, 'current_cv_img', None)
         if cur_cv is None:
             return None
         src_bgr = cur_cv.copy()
+        h_i, w_i = src_bgr.shape[:2]
         bl_qimg = getattr(win, 'bleach_mask_qimg', None)
         if bl_qimg is not None and not bl_qimg.isNull():
-            h_i, w_i = src_bgr.shape[:2]
             if bl_qimg.width() == w_i and bl_qimg.height() == h_i:
                 _composite_premul_qimage_onto_bgr(src_bgr, bl_qimg)
+        mod_qimg = getattr(win, 'modesty_qimg', None)
+        if mod_qimg is not None and not mod_qimg.isNull():
+            if mod_qimg.width() == w_i and mod_qimg.height() == h_i:
+                _composite_premul_qimage_onto_bgr(src_bgr, mod_qimg)
         return src_bgr
 
     def apply_clone_stroke(self, p1, p2):
@@ -8673,7 +9233,6 @@ class MangaCanvasView(QGraphicsView):
         if mod_qimg is None or mod_qimg.isNull():
             return
         m_mode = getattr(self, '_modesty_mode', False)
-        r = self._tool_size / 2.0
 
         if m_mode == 'eraser':
             self._paint_qimage_stroke(mod_qimg, p1, p2, Qt.transparent, eraser=True)
@@ -8757,18 +9316,17 @@ class MangaCanvasView(QGraphicsView):
     def enterEvent(self, event):
         if not _is_text_input_widget(QApplication.focusWidget()):
             self.setFocus()
-        m_mode = getattr(self, '_modesty_mode', False)
-        if getattr(self, '_compare_mode', False) and self.dragMode() != QGraphicsView.ScrollHandDrag:
-            self.viewport().setCursor(Qt.SplitHCursor)
-            self.viewport().update()
-        elif getattr(self, '_ai_region_mode', False) and self.dragMode() != QGraphicsView.ScrollHandDrag:
-            self.viewport().setCursor(Qt.CrossCursor)
-        elif m_mode == 'eyedropper':
-            self.viewport().setCursor(Qt.CrossCursor)
-        elif m_mode in ('brush', 'eraser') or self._eraser_mode or self._brush_mode or self._inpaint_mode or getattr(self, '_clone_mode', False):
-            self.viewport().setCursor(Qt.BlankCursor)
-            self.viewport().update()
+        self.update_tool_cursor()
         super().enterEvent(event)
+
+    def viewportEvent(self, event):
+        res = super().viewportEvent(event)
+        et = event.type()
+        if et in (QEvent.Enter, QEvent.HoverMove, QEvent.MouseMove, QEvent.MouseButtonPress, QEvent.MouseButtonRelease):
+            if getattr(self, '_pan_mode', False) or self.dragMode() == QGraphicsView.ScrollHandDrag:
+                is_closed = bool(getattr(self, '_is_pan_dragging', False) or getattr(self, '_is_middle_panning', False))
+                self.viewport().setCursor(get_hand_cursor(closed=is_closed))
+        return res
 
     def leaveEvent(self, event):
         self._cursor_scene_pos = None
@@ -8778,7 +9336,7 @@ class MangaCanvasView(QGraphicsView):
     def focusOutEvent(self, event):
         if self.dragMode() == QGraphicsView.ScrollHandDrag and not self._is_middle_panning and not getattr(self, '_pan_mode', False):
             self.setDragMode(QGraphicsView.NoDrag)
-            self.setCursor(Qt.ArrowCursor)
+        self.update_tool_cursor()
         super().focusOutEvent(event)
 
     def contextMenuEvent(self, event):
@@ -8793,77 +9351,77 @@ class MangaCanvasView(QGraphicsView):
         # تفعيل أداة اليد الأصلية بسلاسة فائقة بمجرد الضغط على المسافة
         if event.key() == Qt.Key_Space and not event.isAutoRepeat():
             self.setDragMode(QGraphicsView.ScrollHandDrag)
+            self.update_tool_cursor()
             event.accept()
             return
 
         is_ctrl_or_alt = bool(event.modifiers() & (Qt.ControlModifier | Qt.AltModifier))
         if not is_ctrl_or_alt and not event.isAutoRepeat():
-            k = event.key()
-            t = event.text().lower()
+            lk = _resolve_latin_key(event)
             is_shift = bool(event.modifiers() & Qt.ShiftModifier)
 
             # تبديل أداة اليد بالزر H أو أ
-            if k in (Qt.Key_H, ord('أ'), ord('H'), ord('h')) or t in ('h', 'أ'):
+            if lk == 'H':
                 self.set_pan_mode(not getattr(self, '_pan_mode', False))
                 event.accept()
                 return
 
             # تبديل أداة الخط الفاصل للمقارنة (قبل / بعد) بالزر C أو ؤ
-            if not is_shift and (k in (Qt.Key_C, ord('C'), ord('c'), ord('ؤ'), ord('\u0624')) or t in ('c', 'ؤ')):
+            if not is_shift and lk == 'C':
                 self.set_compare_mode(not getattr(self, '_compare_mode', False))
                 event.accept()
                 return
 
             # تبديل أداة الترميم الذكي المباشر بالزر R أو ق
-            if k in (Qt.Key_R, ord('ق'), ord('R'), ord('r')) or t in ('r', 'ق'):
+            if lk == 'R':
                 self.set_inpaint_mode(not self._inpaint_mode)
                 event.accept()
                 return
 
             # تبديل مساحة الترميم بـ Shift+E
-            if is_shift and (k in (Qt.Key_E, ord('E'), ord('e'), ord('ث'), ord('\u064f')) or t in ('e', 'ث', '\u064f')):
+            if is_shift and lk == 'E':
                 self.set_inpaint_eraser_mode(not (self._eraser_mode and getattr(self, '_eraser_target', 'bleach') == 'inpaint'))
                 event.accept()
                 return
 
             # تبديل موسعة الترميم بـ Shift+B
-            if is_shift and (k in (Qt.Key_B, ord('B'), ord('b'), ord('ل'), ord('آ')) or t in ('b', 'ل', 'لا', 'لآ', 'آ')):
+            if is_shift and lk == 'B':
                 self.set_inpaint_brush_mode(not (self._brush_mode and getattr(self, '_brush_target', 'bleach') == 'inpaint'))
                 event.accept()
                 return
 
             # تبديل ممحاة التبييض بالزر E أو ث
-            if k in (Qt.Key_E, ord('ث'), ord('E'), ord('e')) or t in ('e', 'ث'):
+            if lk == 'E':
                 self.set_bleach_eraser_mode(not (self._eraser_mode and getattr(self, '_eraser_target', 'bleach') == 'bleach'))
                 event.accept()
                 return
 
             # تبديل فرشاة التبييض بالزر B أو ل / لا
-            if k in (Qt.Key_B, ord('ل'), ord('B'), ord('b')) or t in ('b', 'ل', 'لا'):
+            if lk == 'B':
                 self.set_bleach_brush_mode(not (self._brush_mode and getattr(self, '_brush_target', 'bleach') == 'bleach'))
                 event.accept()
                 return
 
             # تبديل ممحاة الستر الذكي بـ Shift+M
-            if is_shift and (k in (Qt.Key_M, ord('M'), ord('m'), ord('ة')) or t in ('m', 'ة')):
+            if is_shift and lk == 'M':
                 self.set_modesty_eraser_mode(getattr(self, '_modesty_mode', False) != 'eraser')
                 event.accept()
                 return
 
             # تبديل فرشاة الستر الذكي بالزر M أو ة
-            if k in (Qt.Key_M, ord('M'), ord('m'), ord('ة')) or t in ('m', 'ة'):
+            if lk == 'M':
                 self.set_modesty_brush_mode(getattr(self, '_modesty_mode', False) != 'brush')
                 event.accept()
                 return
 
             # تبديل أداة المنطقة الذكية بالزر A أو ش
-            if not is_shift and (k in (Qt.Key_A, ord('A'), ord('a'), ord('ش')) or t in ('a', 'ش')):
+            if not is_shift and lk == 'A':
                 self.set_ai_region_mode(not getattr(self, '_ai_region_mode', False))
                 event.accept()
                 return
 
             # تبديل عرض الصفحة الأصلية (إخفاء النصوص والتنسيقات مؤقتًا) بالزر O أو خ
-            if not is_shift and (k in (Qt.Key_O, ord('O'), ord('o'), ord('خ')) or t in ('o', 'خ')):
+            if not is_shift and lk == 'O':
                 win = self.window()
                 if hasattr(win, 'set_show_original_only'):
                     win.set_show_original_only(not getattr(win, '_show_original_only', False))
@@ -8871,21 +9429,20 @@ class MangaCanvasView(QGraphicsView):
                 return
 
             # العودة لمؤشر التحديد الافتراضي بالزر V أو ر
-            if k in (Qt.Key_V, ord('ر'), ord('V'), ord('v')) or t in ('v', 'ر'):
+            if lk == 'V':
                 self.set_select_mode()
                 event.accept()
                 return
 
         if not is_ctrl_or_alt:
-            k = event.key()
-            t = event.text().lower()
+            lk = _resolve_latin_key(event)
             # تكبير وتصغير قطر الأداة بالأقواس [ و ] أو ج و د
-            if k in (Qt.Key_BracketLeft, ord('['), ord('ج')) or t in ('[', 'ج'):
+            if lk == '[':
                 self.step_tool_size(-1, 4)
                 event.accept()
                 return
 
-            if k in (Qt.Key_BracketRight, ord(']'), ord('د')) or t in (']', 'د'):
+            if lk == ']':
                 self.step_tool_size(1, 4)
                 event.accept()
                 return
@@ -9004,8 +9561,12 @@ class MangaCanvasView(QGraphicsView):
             event.accept()
             return
 
-        if event.button() == Qt.LeftButton and self.dragMode() == QGraphicsView.ScrollHandDrag:
+        if event.button() == Qt.LeftButton and (self.dragMode() == QGraphicsView.ScrollHandDrag or getattr(self, '_pan_mode', False)):
+            self._is_pan_dragging = True
             super().mousePressEvent(event)
+            c_closed = get_hand_cursor(closed=True)
+            self.setCursor(c_closed)
+            self.viewport().setCursor(c_closed)
             return
 
         # أوضاع أداة الستر الذكي (قطّارة الخامة / الفرشاة بقفل الحدود / التعبئة بنقرة / الممحاة)
@@ -9244,24 +9805,31 @@ class MangaCanvasView(QGraphicsView):
 
         # النقر بزر الفأرة الأيسر
         if event.button() == Qt.LeftButton:
-            # إذا كانت أداة اليد مفعلة بالمسافة، اترك Qt يحرك الصفحة
-            if self.dragMode() == QGraphicsView.ScrollHandDrag:
+            # إذا كانت أداة اليد مفعلة بالمسافة أو الزر، فعّل شكل اليد المغلقة أثناء السحب
+            if self.dragMode() == QGraphicsView.ScrollHandDrag or getattr(self, '_pan_mode', False):
+                self._is_pan_dragging = True
                 super().mousePressEvent(event)
+                c_closed = get_hand_cursor(closed=True)
+                self.setCursor(c_closed)
+                self.viewport().setCursor(c_closed)
                 return
 
             if event.modifiers() & Qt.ControlModifier:
-                self._is_drawing_manual = True
-                self._manual_points = [scene_pos]
-                from PyQt5.QtGui import QPainterPath
-                path = QPainterPath()
-                path.moveTo(scene_pos)
-                self._preview_item = self.scene().addPath(
-                    path,
-                    QPen(QColor(255, 100, 100, 200), 2, Qt.DashLine),
-                    QBrush(QColor(255, 255, 255, 180))
-                )
-                event.accept()
-                return
+                _ctrl_prev_it = self._find_typeset_preview_item_at(scene_pos)
+                _ctrl_hit_it = self.scene().itemAt(scene_pos, self.transform())
+                if _ctrl_prev_it is None and not isinstance(_ctrl_hit_it, (MangaTextItem, FreeTextTypesetPreviewItem, TextClipMaskOverlayItem, MangaWatermarkPixmapItem)):
+                    self._is_drawing_manual = True
+                    self._manual_points = [scene_pos]
+                    from PyQt5.QtGui import QPainterPath
+                    path = QPainterPath()
+                    path.moveTo(scene_pos)
+                    self._preview_item = self.scene().addPath(
+                        path,
+                        QPen(QColor(255, 100, 100, 200), 2, Qt.DashLine),
+                        QBrush(QColor(255, 255, 255, 180))
+                    )
+                    event.accept()
+                    return
 
             self._left_press_pos = event.pos()
             self._left_press_scene_pos = scene_pos
@@ -9371,6 +9939,11 @@ class MangaCanvasView(QGraphicsView):
                     _st = _sel_texts[0]
                     if _st.get_handle_at(_st.mapFromScene(scene_pos)) is not None:
                         item = _st
+                if not isinstance(item, MangaTextItem):
+                    for _sw in self.scene().selectedItems():
+                        if isinstance(_sw, MangaWatermarkPixmapItem) and _sw._handle_at(_sw.mapFromScene(scene_pos)) is not None:
+                            item = _sw
+                            break
             if isinstance(item, MangaTextItem):
                 if event.modifiers() & (Qt.ShiftModifier | Qt.ControlModifier):
                     item.setSelected(not item.isSelected())
@@ -9404,6 +9977,17 @@ class MangaCanvasView(QGraphicsView):
                     item.update()
                     event.accept()
                     return
+                super().mousePressEvent(event)
+                return
+
+            if isinstance(item, MangaWatermarkPixmapItem):
+                for _it in self.scene().selectedItems():
+                    if _it is not item:
+                        _it.setSelected(False)
+                item.setSelected(True)
+                item.update()
+                if hasattr(win, 'handle_image_selected'):
+                    win.handle_image_selected(item)
                 super().mousePressEvent(event)
                 return
 
@@ -9547,6 +10131,9 @@ class MangaCanvasView(QGraphicsView):
             return
 
         super().mouseMoveEvent(event)
+        if getattr(self, '_pan_mode', False) or self.dragMode() == QGraphicsView.ScrollHandDrag:
+            is_closed = bool(getattr(self, '_is_pan_dragging', False) or getattr(self, '_is_middle_panning', False))
+            self.viewport().setCursor(get_hand_cursor(closed=is_closed))
 
     def mouseReleaseEvent(self, event):
         win = self.window()
@@ -9622,6 +10209,7 @@ class MangaCanvasView(QGraphicsView):
             self._clone_base_cv = None
             self._clone_base_bleach = None
             self._clone_stroke_alpha = None
+            self.invalidate_clone_preview()
             if hasattr(win, 'finish_raster_stroke'):
                 win.finish_raster_stroke()
             self.viewport().update()
@@ -9676,7 +10264,11 @@ class MangaCanvasView(QGraphicsView):
             if self.dragMode() == QGraphicsView.ScrollHandDrag or getattr(self, '_pan_mode', False) or getattr(self, '_compare_mode', False):
                 self._left_press_pos = None
                 self._left_press_scene_pos = None
+                was_pan = bool(getattr(self, '_is_pan_dragging', False))
+                self._is_pan_dragging = False
                 super().mouseReleaseEvent(event)
+                if was_pan or getattr(self, '_pan_mode', False) or self.dragMode() == QGraphicsView.ScrollHandDrag:
+                    self.update_tool_cursor()
                 return
             # إذا كانت معاينة التنسيق نشطة (فقاعات أو نصوص حرة)، نمنع التبييض العادي المفرد نهائيًا لمنع أي تداخل
             win = self.window()
@@ -9698,7 +10290,15 @@ class MangaCanvasView(QGraphicsView):
                 self._left_press_scene_pos = None
                 item = self.scene().itemAt(scene_pos, self.transform())
 
-                if isinstance(item, (MangaTypesetPreviewBubbleItem, FreeTextTypesetPreviewItem, TextClipMaskOverlayItem)):
+                if isinstance(item, (MangaTypesetPreviewBubbleItem, FreeTextTypesetPreviewItem, TextClipMaskOverlayItem, MangaWatermarkPixmapItem)):
+                    if isinstance(item, MangaWatermarkPixmapItem):
+                        for _it in self.scene().selectedItems():
+                            if _it is not item:
+                                _it.setSelected(False)
+                        item.setSelected(True)
+                        item.update()
+                        if hasattr(win, 'handle_image_selected'):
+                            win.handle_image_selected(item)
                     super().mouseReleaseEvent(event)
                     return
 
@@ -9777,7 +10377,7 @@ DEFAULT_FONT_PROFILES = {
     "Cooper Arabic": {"line_spacing": 153, "stretch": 110, "v_stretch": 100, "bold": False},
 }
 
-FONTS_CONFIG_PATH = os.path.expanduser("~/.config/CleanManga/fonts_config.json")
+FONTS_CONFIG_PATH = os.path.expanduser("~/.config/Mutarris/fonts_config.json")
 
 # ── مرجع صفحة المعايرة (فقاعة 320×390 بيضاوية، صندوق النص 78%×82%) ──
 CALIB_REF_TEXT = "هذا هو النص التجريبي كي نقيس الجودة."
@@ -9848,6 +10448,8 @@ def get_font_profile(font_name):
             res = {"line_spacing": lsp, "stretch": st}
             if kw in ("alnaqaaa", "naqaa"):
                 res["v_stretch"] = 110
+            if kw in ("nassim", "bahij"):
+                res["bold"] = True
             if kw == "nafis":
                 res["bold"] = False
             return res
@@ -10101,7 +10703,7 @@ class ManageFontsDialog(QDialog):
 # ── قوالب التنسيق الجاهزة المخصصة (Custom Typesetting Presets) ───────────────
 # ==============================================================================
 
-PRESETS_CONFIG_PATH = os.path.expanduser("~/.config/CleanManga/presets_config.json")
+PRESETS_CONFIG_PATH = os.path.expanduser("~/.config/Mutarris/presets_config.json")
 
 DEFAULT_MANGA_PRESETS = [
     {
@@ -10268,9 +10870,11 @@ class EditPresetDialog(QDialog):
         self.setLayoutDirection(Qt.RightToLeft)
         is_edit = bool(preset_data)
         self.setWindowTitle("تعديل قالب التنسيق" if is_edit else "إضافة قالب تنسيق جديد")
-        self.setMinimumWidth(380)
+        self.setMinimumWidth(430)
+        self.setSizeGripEnabled(False)
 
         layout = QVBoxLayout(self)
+        layout.setSizeConstraint(QLayout.SetFixedSize)
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(8)
 
@@ -10282,6 +10886,8 @@ class EditPresetDialog(QDialog):
             layout.addWidget(btn_import)
 
         form = QFormLayout()
+        form.setLabelAlignment(Qt.AlignRight | Qt.AlignAbsolute | Qt.AlignVCenter)
+        form.setFormAlignment(Qt.AlignRight | Qt.AlignTop)
         form.setSpacing(6)
 
         self.name_edit = QLineEdit(self.preset_data.get("name", ""))
@@ -10544,6 +11150,7 @@ class ManagePresetsDialog(QDialog):
         self.current_settings = current_settings or {}
         self.setLayoutDirection(Qt.RightToLeft)
         self.setWindowTitle("إدارة وتعديل قوالب التنسيق الجاهزة")
+        self.setMinimumSize(460, 380)
         self.resize(460, 380)
 
         layout = QVBoxLayout(self)
@@ -10672,7 +11279,7 @@ class ManagePresetsDialog(QDialog):
 # ── شعار الفريق والمترجم وكاشف المساحات البيضاء الذكي (Team Watermark) ─────────
 # ==============================================================================
 
-WATERMARK_CONFIG_PATH = os.path.expanduser("~/.config/CleanManga/watermark_config.json")
+WATERMARK_CONFIG_PATH = os.path.expanduser("~/.config/Mutarris/watermark_config.json")
 
 DEFAULT_WATERMARK_CONFIG = {
     "type": "text",            # "text" or "image"
@@ -10720,7 +11327,7 @@ def save_watermark_config(cfg):
         return False
 
 
-EXPORT_CONFIG_PATH = os.path.expanduser("~/.config/CleanManga/export_config.json")
+EXPORT_CONFIG_PATH = os.path.expanduser("~/.config/Mutarris/export_config.json")
 
 DEFAULT_EXPORT_CONFIG = {
     "scope": "all",              # "all" | "modified" | "current"
@@ -10764,7 +11371,7 @@ def _sanitize_folder_name(name):
 class ImageExportDialog(QDialog):
     """نافذة تصدير الصور المنسقة بجودة فائقة وتنظيم مجلدات يمنع استبدال التصديرات السابقة"""
     def __init__(self, main_window, modified_files, parent=None):
-        super().__init__(parent or main_window, Qt.Window)
+        super().__init__(parent or main_window, Qt.Dialog | Qt.WindowCloseButtonHint)
         self.main_window = main_window
         self.modified_files = list(modified_files or [])
         self.cfg = load_export_config()
@@ -10777,16 +11384,13 @@ class ImageExportDialog(QDialog):
         self.approved_pages_result = []
 
         self.setLayoutDirection(Qt.RightToLeft)
-        self.setWindowTitle("تصدير الصور — المُطَرِّس")
-        self.setMinimumSize(500, 440)
-        self.setSizeGripEnabled(True)
+        self.setWindowTitle("تصدير الصور")
+        self.setMinimumWidth(540)
+        self.setSizeGripEnabled(False)
         self._setup_ui()
         install_rtl_button_icon_fix(self)
         self._update_preview_path()
         self._update_quality_visibility()
-        self.adjustSize()
-        sh = self.sizeHint()
-        self.resize(max(540, sh.width()), max(470, sh.height()))
 
     def _get_chapter_base_info(self):
         imgs = self.main_window.images_list or self.modified_files
@@ -10810,50 +11414,13 @@ class ImageExportDialog(QDialog):
 
     def _setup_ui(self):
         self.setStyleSheet("""
-            QDialog {
-                background-color: #161922;
-                color: #eceff1;
-                font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif;
-            }
-            QGroupBox {
-                border: 1px solid #37474f;
-                border-radius: 8px;
-                margin-top: 8px;
-                padding-top: 10px;
-                padding-bottom: 6px;
-                font-weight: bold;
-                color: #80d8ff;
-            }
-            QGroupBox::title {
-                subcontrol-origin: margin;
-                subcontrol-position: top left;
-                left: 12px;
-                padding: 0 8px;
-            }
-            QRadioButton, QCheckBox {
-                color: #eceff1;
-                font-size: 13px;
-                spacing: 8px;
-            }
-            QRadioButton::indicator, QCheckBox::indicator {
-                width: 17px;
-                height: 17px;
-            }
-            QComboBox, QLineEdit, QSpinBox {
-                background-color: #202431;
-                color: #ffffff;
-                border: 1px solid #455a64;
-                border-radius: 6px;
-                padding: 5px 9px;
-                font-size: 12px;
-            }
             QProgressBar {
                 border: 1px solid #37474f;
                 border-radius: 6px;
                 background-color: #202431;
                 text-align: center;
                 color: #ffffff;
-                height: 22px;
+                height: 20px;
             }
             QProgressBar::chunk {
                 background-color: #2e7d32;
@@ -10862,11 +11429,13 @@ class ImageExportDialog(QDialog):
         """)
 
         layout = QVBoxLayout(self)
+        layout.setSizeConstraint(QLayout.SetFixedSize)
         layout.setSpacing(8)
         layout.setContentsMargins(14, 12, 14, 12)
 
         # 1. نطاق التصدير
         scope_group = QGroupBox("نطاق التصدير:")
+        scope_group.setMinimumWidth(510)
         scope_layout = QVBoxLayout(scope_group)
         scope_layout.setSpacing(6)
 
@@ -11011,33 +11580,13 @@ class ImageExportDialog(QDialog):
         btn_row = QHBoxLayout()
         btn_row.setSpacing(10)
         self.btn_export = QPushButton("تصدير")
-        self.btn_export.setFixedHeight(38)
-        self.btn_export.setStyleSheet("""
-            QPushButton {
-                background-color: #2e7d32;
-                color: #ffffff;
-                font-size: 13px;
-                font-weight: bold;
-                border-radius: 6px;
-                padding: 0 20px;
-            }
-            QPushButton:hover { background-color: #388e3c; }
-            QPushButton:disabled { background-color: #455a64; color: #b0bec5; }
-        """)
+        self.btn_export.setFixedHeight(30)
+        set_widget_variant(self.btn_export, "success")
         self.btn_export.clicked.connect(self._run_export)
 
         self.btn_cancel = QPushButton("إلغاء")
-        self.btn_cancel.setFixedHeight(38)
-        self.btn_cancel.setStyleSheet("""
-            QPushButton {
-                background-color: #37474f;
-                color: #eceff1;
-                font-size: 13px;
-                border-radius: 6px;
-                padding: 0 18px;
-            }
-            QPushButton:hover { background-color: #546e7a; }
-        """)
+        self.btn_cancel.setFixedHeight(30)
+        set_widget_variant(self.btn_cancel, "secondary")
         self.btn_cancel.clicked.connect(self._on_cancel)
 
         btn_row.addWidget(self.btn_export, 2)
@@ -11061,9 +11610,10 @@ class ImageExportDialog(QDialog):
 
     def _browse_dir(self):
         first_dir, _ = self._get_chapter_base_info()
-        start_dir = self.custom_dir_edit.text().strip() or first_dir
-        chosen = QFileDialog.getExistingDirectory(self, "اختر مجلد حفظ الصور المصدرة", start_dir)
+        start_dir = get_last_dialog_dir("export", self.custom_dir_edit.text().strip(), first_dir)
+        chosen = pick_directory(self, "اختر مجلد حفظ الصور المصدرة", start_dir)
         if chosen:
+            remember_dialog_dir("export", chosen)
             self.radio_dir_custom.setChecked(True)
             self.custom_dir_edit.setText(chosen)
             self._update_preview_path()
@@ -11250,7 +11800,7 @@ class MangaFolderExportDialog(QDialog):
 
         base_name = os.path.basename(os.path.normpath(self.base_dir)) or "manga"
         title_lbl = QLabel(f"تصدير فصول مجلد «{base_name}» ({len(self.chapters_info)} فصل)")
-        title_lbl.setStyleSheet("font-size: 14px; font-weight: 700; color: #7dd3fc;")
+        title_lbl.setStyleSheet("font-size: 12px; font-weight: 700; color: #7dd3fc;")
         root.addWidget(title_lbl)
 
         # قائمة الفصول مع مربعات اختيار
@@ -11389,11 +11939,11 @@ class MangaFolderExportDialog(QDialog):
         btn_row = QHBoxLayout()
         btn_row.setSpacing(8)
         self.btn_export = QPushButton("تصدير الفصول المحدّدة")
-        self.btn_export.setFixedHeight(34)
+        self.btn_export.setFixedHeight(30)
         set_widget_variant(self.btn_export, "teal")
         self.btn_export.clicked.connect(self._run_export)
         self.btn_cancel = QPushButton("إلغاء")
-        self.btn_cancel.setFixedHeight(34)
+        self.btn_cancel.setFixedHeight(30)
         set_widget_variant(self.btn_cancel, "secondary")
         self.btn_cancel.clicked.connect(self._on_cancel_clicked)
         btn_row.addWidget(self.btn_export, 1)
@@ -11412,8 +11962,10 @@ class MangaFolderExportDialog(QDialog):
                 it.setCheckState(Qt.Unchecked)
 
     def _browse_custom_dir(self):
-        d = QFileDialog.getExistingDirectory(self, "اختر مجلد تصدير الفصول", self.custom_dir_edit.text().strip() or self.base_dir)
+        start_dir = get_last_dialog_dir("export", self.custom_dir_edit.text().strip(), self.base_dir)
+        d = pick_directory(self, "اختر مجلد تصدير الفصول", start_dir)
         if d:
+            remember_dialog_dir("export", d)
             self.custom_dir_edit.setText(d)
             self.radio_custom.setChecked(True)
 
@@ -11884,41 +12436,558 @@ def find_optimal_watermark_spot(img_bgr_or_path, config, existing_boxes=None):
     return None
 
 
+def _build_image_affine_transform(d, w, h):
+    """بناء مصفوفة التحويل الأفينية للصورة (تدوير، قلب أفقي/عمودي، إمالة X/Y) حول مركزها."""
+    cx = float(w) / 2.0
+    cy = float(h) / 2.0
+    rot = float(d.get("rotation", 0.0) or 0.0)
+    sx = -1.0 if bool(d.get("flip_h", False)) else 1.0
+    sy = -1.0 if bool(d.get("flip_v", False)) else 1.0
+    skew_x = float(d.get("skew_x", 0.0) or 0.0)
+    skew_y = float(d.get("skew_y", 0.0) or 0.0)
+    t = QTransform()
+    t.translate(cx, cy)
+    if abs(rot) > 1e-4:
+        t.rotate(rot)
+    if sx != 1.0 or sy != 1.0:
+        t.scale(sx, sy)
+    if abs(skew_x) > 1e-4 or abs(skew_y) > 1e-4:
+        t.shear(
+            math.tan(math.radians(skew_x)) if abs(skew_x) > 1e-4 else 0.0,
+            math.tan(math.radians(skew_y)) if abs(skew_y) > 1e-4 else 0.0,
+        )
+    t.translate(-cx, -cy)
+    return t
+
+
+def _build_image_item_transform(d, w, h):
+    """بناء مصفوفة التحويل الكاملة للصورة (منظور رباعي حر + إمالة + قلب + تدوير)."""
+    wf, hf = max(1.0, float(w)), max(1.0, float(h))
+    affine_t = _build_image_affine_transform(d, wf, hf)
+    persp = d.get("perspective_offsets")
+    if isinstance(persp, (list, tuple)) and len(persp) == 4:
+        offsets = []
+        has_off = False
+        for pt in persp:
+            try:
+                dx, dy = float(pt[0]), float(pt[1])
+            except Exception:
+                dx, dy = 0.0, 0.0
+            if abs(dx) > 0.05 or abs(dy) > 0.05:
+                has_off = True
+            offsets.append((dx, dy))
+        if has_off:
+            src_pts = [QPointF(0.0, 0.0), QPointF(wf, 0.0), QPointF(wf, hf), QPointF(0.0, hf)]
+            dst_pts = [QPointF(src_pts[i].x() + offsets[i][0], src_pts[i].y() + offsets[i][1]) for i in range(4)]
+            p_tr = QTransform()
+            if QTransform.quadToQuad(QPolygonF(src_pts), QPolygonF(dst_pts), p_tr):
+                return p_tr * affine_t
+    return affine_t
+
+
+def draw_transformed_watermark_on_painter(painter, wm, wm_pix, canvas_rect=None):
+    """رسم الشعار المصوّر أو الصورة المضافة بكامل تحويلاتها (التدوير والقلب والإمالة والمنظور وقناع القصّ والشفافية)."""
+    if wm_pix is None or wm_pix.isNull() or not isinstance(wm, dict):
+        return
+    painter.save()
+    try:
+        clip_path = _build_text_clip_path(wm, canvas_rect)
+        if clip_path is not None:
+            painter.setClipPath(clip_path, Qt.IntersectClip)
+        painter.setOpacity(max(0.05, min(1.0, float(wm.get("opacity", 1.0)))))
+        w_t = max(1.0, float(wm.get("w", wm_pix.width())))
+        h_t = max(1.0, float(wm.get("h", wm_pix.height())))
+        tr = _build_image_item_transform(wm, w_t, h_t)
+        painter.translate(float(wm.get("x", 0.0)), float(wm.get("y", 0.0)))
+        painter.setTransform(tr, True)
+        painter.drawPixmap(QRectF(0.0, 0.0, w_t, h_t), wm_pix, QRectF(wm_pix.rect()))
+    finally:
+        painter.restore()
+
+
 class MangaWatermarkPixmapItem(QGraphicsPixmapItem):
-    """عنصر شعار الفريق المصور التفاعلي على المعرض"""
-    def __init__(self, pixmap, path, x, y, w, h, opacity=1.0, parent=None):
-        scaled = pixmap.scaled(int(w), int(h), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    """عنصر صورة تفاعلي (شعار مصوّر أو صورة مضافة) بتحكّم كامل: 8 مقابض تحجيم، تدوير، قلب، إمالة، منظور حر، قناع قصّ، وشفافية."""
+    def __init__(self, pixmap, path, x, y, w, h, opacity=1.0, data_dict=None, is_watermark=True, parent=None):
+        self._orig_pixmap = QPixmap(pixmap)
+        w = max(20.0, float(w))
+        h = max(12.0, float(h))
+        init_mode = Qt.IgnoreAspectRatio if isinstance(data_dict, dict) else Qt.KeepAspectRatio
+        scaled = self._orig_pixmap.scaled(int(round(w)), int(round(h)), init_mode, Qt.SmoothTransformation)
         super().__init__(scaled, parent)
         self.setPos(x, y)
-        self.setOpacity(opacity)
+        self.setOpacity(max(0.05, min(1.0, float(opacity))))
+        self.setZValue(25)
+        self.setShapeMode(QGraphicsPixmapItem.BoundingRectShape)
         self.setFlags(QGraphicsItem.ItemIsMovable | QGraphicsItem.ItemIsSelectable)
         self.setAcceptHoverEvents(True)
         self.setCursor(Qt.SizeAllCursor)
-        self.data_dict = {
-            "is_watermark": True,
-            "type": "image",
-            "path": path,
-            "x": float(x),
-            "y": float(y),
-            "w": float(w),
-            "h": float(h),
-            "opacity": float(opacity)
+        self._active_handle = None
+        self._hovered_handle = None
+        self._perspective_mode = False
+        self._resize_start_scene = None
+        self._resize_orig_rect = None
+        self._resize_orig_tr = QTransform()
+        self._resize_orig_pos = QPointF(x, y)
+        self._rot_start_angle = 0.0
+        self._rot_orig_angle = 0.0
+        self._center_scene_pos = None
+        self._drag_last_pos = None
+        self._undo_before_state = None
+        wm_flag = bool(data_dict.get("is_watermark", is_watermark)) if isinstance(data_dict, dict) else bool(is_watermark)
+        base_defaults = {
+            "rotation": 0.0,
+            "flip_h": False,
+            "flip_v": False,
+            "skew_x": 0.0,
+            "skew_y": 0.0,
+            "perspective_offsets": None,
+            "clip_mask": None,
+            "clip_mask_enabled": False,
+            "clip_mask_invert": False,
+        }
+        if isinstance(data_dict, dict):
+            self.data_dict = data_dict
+            for k, dv in base_defaults.items():
+                if k not in self.data_dict:
+                    self.data_dict[k] = copy.deepcopy(dv)
+            self.data_dict.update({
+                "is_watermark": wm_flag,
+                "type": "image",
+                "path": path,
+                "x": float(x),
+                "y": float(y),
+                "w": float(scaled.width()),
+                "h": float(scaled.height()),
+                "opacity": max(0.05, min(1.0, float(opacity))),
+            })
+        else:
+            self.data_dict = dict(base_defaults)
+            self.data_dict.update({
+                "is_watermark": wm_flag,
+                "type": "image",
+                "path": path,
+                "x": float(x),
+                "y": float(y),
+                "w": float(scaled.width()),
+                "h": float(scaled.height()),
+                "opacity": max(0.05, min(1.0, float(opacity))),
+            })
+        self.apply_transform()
+
+    def apply_transform(self):
+        pm = self.pixmap()
+        tr = _build_image_item_transform(self.data_dict, pm.width(), pm.height())
+        self.prepareGeometryChange()
+        self.setTransform(tr)
+        self.update()
+
+    def _view_scale(self):
+        sc = self.scene()
+        if sc and hasattr(sc, 'views') and sc.views():
+            return max(0.2, float(sc.views()[0].transform().m11()))
+        return 1.0
+
+    def _handle_size(self):
+        return max(7.0, min(20.0, 10.0 / self._view_scale()))
+
+    def _rot_handle_metrics(self):
+        vs = self._view_scale()
+        return max(18.0, min(42.0, 26.0 / vs)), max(5.5, min(14.0, 8.0 / vs))
+
+    def _handle_rects(self):
+        pm = self.pixmap()
+        w, h = float(pm.width()), float(pm.height())
+        hs = self._handle_size()
+        half = hs / 2.0
+        rot_off, rot_r = self._rot_handle_metrics()
+        return {
+            "tl": QRectF(-half, -half, hs, hs),
+            "tc": QRectF(w / 2.0 - half, -half, hs, hs),
+            "tr": QRectF(w - half, -half, hs, hs),
+            "mr": QRectF(w - half, h / 2.0 - half, hs, hs),
+            "br": QRectF(w - half, h - half, hs, hs),
+            "bc": QRectF(w / 2.0 - half, h - half, hs, hs),
+            "bl": QRectF(-half, h - half, hs, hs),
+            "ml": QRectF(-half, h / 2.0 - half, hs, hs),
+            "rot_top": QRectF(w / 2.0 - rot_r, -rot_off - rot_r, rot_r * 2.0, rot_r * 2.0),
         }
 
+    def _handle_at(self, pos):
+        if not self.isSelected():
+            return None
+        hs = self._handle_size()
+        pad = max(6.0, hs * 0.75)
+        rects = self._handle_rects()
+        for key in ("rot_top", "tl", "tr", "br", "bl", "tc", "mr", "bc", "ml"):
+            rect = rects[key]
+            if rect.adjusted(-pad, -pad, pad, pad).contains(pos):
+                return key
+        return None
+
+    def boundingRect(self):
+        pm = self.pixmap()
+        pad = max(14.0, self._handle_size() * 1.4)
+        rot_off, rot_r = self._rot_handle_metrics()
+        top_pad = max(pad, rot_off + rot_r + 12.0)
+        return QRectF(0.0, 0.0, float(pm.width()), float(pm.height())).adjusted(-pad, -top_pad, pad, pad)
+
+    def shape(self):
+        path = QPainterPath()
+        path.setFillRule(Qt.WindingFill)
+        pm = self.pixmap()
+        path.addRect(QRectF(0.0, 0.0, float(pm.width()), float(pm.height())))
+        if self.isSelected():
+            pad = max(8.0, self._handle_size() * 0.9)
+            for rect in self._handle_rects().values():
+                path.addRect(rect.adjusted(-pad, -pad, pad, pad))
+        return path
+
+    def contains(self, point):
+        return self.shape().contains(point)
+
+    def _snapshot_state(self):
+        pm = self.pixmap()
+        d = self.data_dict
+        return {
+            "x": float(self.pos().x()),
+            "y": float(self.pos().y()),
+            "w": float(pm.width()),
+            "h": float(pm.height()),
+            "opacity": float(self.opacity()),
+            "rotation": float(d.get("rotation", 0.0) or 0.0),
+            "flip_h": bool(d.get("flip_h", False)),
+            "flip_v": bool(d.get("flip_v", False)),
+            "skew_x": float(d.get("skew_x", 0.0) or 0.0),
+            "skew_y": float(d.get("skew_y", 0.0) or 0.0),
+            "perspective_offsets": copy.deepcopy(d.get("perspective_offsets")),
+            "clip_mask": copy.deepcopy(d.get("clip_mask")),
+            "clip_mask_enabled": bool(d.get("clip_mask_enabled", False)),
+            "clip_mask_invert": bool(d.get("clip_mask_invert", False)),
+        }
+
+    def apply_state_snapshot(self, st):
+        if not isinstance(st, dict):
+            return
+        w = max(20.0, float(st.get("w", self.pixmap().width())))
+        h = max(12.0, float(st.get("h", self.pixmap().height())))
+        x = float(st.get("x", self.pos().x()))
+        y = float(st.get("y", self.pos().y()))
+        op = max(0.05, min(1.0, float(st.get("opacity", self.opacity()))))
+        scaled = self._orig_pixmap.scaled(int(round(w)), int(round(h)), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        self.prepareGeometryChange()
+        self.setPixmap(scaled)
+        self.setPos(x, y)
+        self.setOpacity(op)
+        d = self.data_dict
+        d["x"] = x
+        d["y"] = y
+        d["w"] = float(scaled.width())
+        d["h"] = float(scaled.height())
+        d["opacity"] = op
+        for k in ("rotation", "flip_h", "flip_v", "skew_x", "skew_y", "perspective_offsets", "clip_mask", "clip_mask_enabled", "clip_mask_invert"):
+            if k in st:
+                d[k] = copy.deepcopy(st[k])
+        self.apply_transform()
+        sc = self.scene()
+        if sc and hasattr(sc, 'views') and sc.views():
+            win = sc.views()[0].window()
+            ov = getattr(win, '_active_clip_mask_overlay', None)
+            if ov is not None and getattr(ov, 'text_item', None) is self:
+                pts = d.get("clip_mask")
+                if isinstance(pts, (list, tuple)) and len(pts) >= 3:
+                    ov.setPolygon(QPolygonF([QPointF(float(p[0]), float(p[1])) for p in pts]))
+                    ov._refresh_style()
+                    ov.update()
+            if getattr(win, 'current_selected_image', None) is self and hasattr(win, '_sync_image_options_bar'):
+                win._sync_image_options_bar(self)
+
+    def _window_ref(self):
+        sc = self.scene()
+        if sc and hasattr(sc, 'views') and sc.views():
+            return sc.views()[0].window()
+        return None
+
+    def paint(self, painter, option, widget=None):
+        painter.save()
+        sc_ref = self.scene()
+        clip_path = _build_text_clip_path(self.data_dict, sc_ref.sceneRect() if sc_ref is not None else None)
+        if clip_path is not None:
+            st = self.sceneTransform()
+            inv_st, ok_inv = st.inverted()
+            if ok_inv:
+                cur_wt = painter.worldTransform()
+                painter.setWorldTransform(inv_st * cur_wt, False)
+                painter.setClipPath(clip_path, Qt.IntersectClip)
+                painter.setWorldTransform(cur_wt, False)
+        painter.drawPixmap(0, 0, self.pixmap())
+        painter.restore()
+
+        if (option.state & QStyle.State_Selected) or self.isSelected():
+            painter.save()
+            painter.setRenderHint(QPainter.Antialiasing, True)
+            pm = self.pixmap()
+            w, h = float(pm.width()), float(pm.height())
+            box = QRectF(0.0, 0.0, w, h)
+            persp_on = bool(self._perspective_mode)
+            pen = QPen(QColor(217, 70, 239, 240) if persp_on else QColor(33, 150, 243, 240), 1.6 if persp_on else 1.5, Qt.DashLine)
+            pen.setCosmetic(True)
+            painter.setPen(pen)
+            painter.setBrush(Qt.NoBrush)
+            painter.drawRect(box)
+
+            rot_off, rot_r = self._rot_handle_metrics()
+            cx = w / 2.0
+            rot_y = -rot_off
+            stem_pen = QPen(QColor(217, 70, 239, 220) if persp_on else QColor(33, 150, 243, 220), 1.4, Qt.SolidLine)
+            stem_pen.setCosmetic(True)
+            painter.setPen(stem_pen)
+            painter.drawLine(QPointF(cx, 0.0), QPointF(cx, rot_y + rot_r))
+
+            h_pen = QPen(QColor(21, 101, 192, 255), 1.6)
+            h_pen.setCosmetic(True)
+            h_persp_pen = QPen(QColor(255, 255, 255, 255), 1.6)
+            h_persp_pen.setCosmetic(True)
+            hot = self._active_handle or self._hovered_handle
+            for key, r in self._handle_rects().items():
+                if key == "rot_top":
+                    rot_hot = (hot == "rot_top")
+                    rr = rot_r * (1.15 if rot_hot else 1.0)
+                    painter.setBrush(QBrush(QColor("#f59e0b") if rot_hot else QColor("#ffffff")))
+                    r_pen = QPen(QColor("#ffffff") if rot_hot else QColor("#1565c0"), 1.6)
+                    r_pen.setCosmetic(True)
+                    painter.setPen(r_pen)
+                    painter.drawEllipse(QPointF(cx, rot_y), rr, rr)
+                    arc_pen = QPen(QColor("#ffffff") if rot_hot else QColor("#1565c0"), 1.5, Qt.SolidLine, Qt.RoundCap)
+                    arc_pen.setCosmetic(True)
+                    painter.setPen(arc_pen)
+                    painter.setBrush(Qt.NoBrush)
+                    ar = rr * 0.54
+                    painter.drawArc(QRectF(cx - ar, rot_y - ar, ar * 2.0, ar * 2.0), int(30 * 16), int(270 * 16))
+                elif key == hot:
+                    painter.setPen(QPen(QColor("#ffffff"), 1.6))
+                    painter.setBrush(QBrush(QColor("#f59e0b")))
+                    painter.drawRect(r.adjusted(-1.5, -1.5, 1.5, 1.5))
+                elif persp_on and key in ("tl", "tr", "br", "bl"):
+                    painter.setPen(h_persp_pen)
+                    painter.setBrush(QBrush(QColor("#d946ef")))
+                    painter.drawRect(r.adjusted(-1.0, -1.0, 1.0, 1.0))
+                else:
+                    painter.setPen(h_pen)
+                    painter.setBrush(QBrush(QColor("#ffffff")))
+                    painter.drawRect(r)
+            painter.restore()
+
+    def hoverMoveEvent(self, event):
+        h = self._handle_at(event.pos())
+        if h != self._hovered_handle:
+            self._hovered_handle = h
+            self.update()
+        if h == "rot_top":
+            self.setCursor(Qt.OpenHandCursor)
+        elif self._perspective_mode and h in ("tl", "tr", "br", "bl"):
+            self.setCursor(Qt.CrossCursor)
+        elif h in ("tl", "br"):
+            self.setCursor(Qt.SizeFDiagCursor)
+        elif h in ("tr", "bl"):
+            self.setCursor(Qt.SizeBDiagCursor)
+        elif h in ("tc", "bc"):
+            self.setCursor(Qt.SizeVerCursor)
+        elif h in ("ml", "mr"):
+            self.setCursor(Qt.SizeHorCursor)
+        else:
+            self.setCursor(Qt.SizeAllCursor)
+        super().hoverMoveEvent(event)
+
+    def hoverLeaveEvent(self, event):
+        if self._hovered_handle is not None:
+            self._hovered_handle = None
+            self.update()
+        self.unsetCursor()
+        super().hoverLeaveEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.LeftButton and self.isSelected():
+            h = self._handle_at(event.pos())
+            win = self._window_ref()
+            if h == "rot_top":
+                before_st = self._snapshot_state()
+                self.data_dict["rotation"] = 0.0
+                self.apply_transform()
+                if win and hasattr(win, 'record_overlay_image_transform'):
+                    win.record_overlay_image_transform(self.data_dict, before_st, self._snapshot_state())
+                if win and hasattr(win, '_sync_image_options_bar'):
+                    win._sync_image_options_bar(self)
+                if win and hasattr(win, 'queue_session_save'):
+                    win.queue_session_save()
+                event.accept()
+                return
+            if self._perspective_mode and h in ("tl", "tr", "br", "bl"):
+                before_st = self._snapshot_state()
+                self.data_dict["perspective_offsets"] = None
+                self.apply_transform()
+                if win and hasattr(win, 'record_overlay_image_transform'):
+                    win.record_overlay_image_transform(self.data_dict, before_st, self._snapshot_state())
+                if win and hasattr(win, 'queue_session_save'):
+                    win.queue_session_save()
+                event.accept()
+                return
+        super().mouseDoubleClickEvent(event)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._undo_before_state = self._snapshot_state()
+            self._drag_last_pos = QPointF(self.pos())
+            h = self._handle_at(event.pos())
+            if h is not None:
+                self.setSelected(True)
+                self._active_handle = h
+                self._resize_start_scene = event.scenePos()
+                pm = self.pixmap()
+                self._resize_orig_rect = QRectF(self.pos().x(), self.pos().y(), float(pm.width()), float(pm.height()))
+                self._resize_orig_tr = QTransform(self.transform())
+                self._resize_orig_pos = QPointF(self.pos())
+                self._center_scene_pos = self.mapToScene(QPointF(pm.width() / 2.0, pm.height() / 2.0))
+                if h == "rot_top":
+                    ds = event.scenePos() - self._center_scene_pos
+                    self._rot_start_angle = math.degrees(math.atan2(ds.y(), ds.x()))
+                    self._rot_orig_angle = float(self.data_dict.get("rotation", 0.0) or 0.0)
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
     def mouseMoveEvent(self, event):
+        if self._active_handle is not None and self._resize_orig_rect is not None and self._resize_start_scene is not None:
+            h = self._active_handle
+            cur_scene = event.scenePos()
+            if h == "rot_top":
+                c_pos = self._center_scene_pos or self.mapToScene(QPointF(self.pixmap().width() / 2.0, self.pixmap().height() / 2.0))
+                ds = cur_scene - c_pos
+                ang_now = math.degrees(math.atan2(ds.y(), ds.x()))
+                raw_rot = self._rot_orig_angle + (ang_now - self._rot_start_angle)
+                if event.modifiers() & Qt.ShiftModifier:
+                    raw_rot = round(raw_rot / 15.0) * 15.0
+                new_rot = (round(raw_rot) + 180) % 360 - 180
+                self.data_dict["rotation"] = float(new_rot)
+                self.apply_transform()
+                win = self._window_ref()
+                if win and hasattr(win, '_sync_image_options_bar'):
+                    win._sync_image_options_bar(self)
+                event.accept()
+                return
+
+            if self._perspective_mode and h in ("tl", "tr", "br", "bl"):
+                pm = self.pixmap()
+                w_p, h_p = float(pm.width()), float(pm.height())
+                corner_map = {"tl": 0, "tr": 1, "br": 2, "bl": 3}
+                c_idx = corner_map[h]
+                src_corners = [QPointF(0.0, 0.0), QPointF(w_p, 0.0), QPointF(w_p, h_p), QPointF(0.0, h_p)]
+                aff = _build_image_affine_transform(self.data_dict, w_p, h_p)
+                inv_aff, ok_aff = aff.inverted()
+                if ok_aff:
+                    dst_pt = inv_aff.map(cur_scene - self.pos())
+                    persp = self.data_dict.get("perspective_offsets")
+                    if not isinstance(persp, list) or len(persp) != 4:
+                        persp = [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0]]
+                    else:
+                        persp = [[float(p[0]), float(p[1])] for p in persp]
+                    persp[c_idx] = [
+                        round(float(dst_pt.x() - src_corners[c_idx].x()), 2),
+                        round(float(dst_pt.y() - src_corners[c_idx].y()), 2),
+                    ]
+                    self.data_dict["perspective_offsets"] = persp
+                    self.apply_transform()
+                event.accept()
+                return
+
+            delta_scene = cur_scene - self._resize_start_scene
+            rot_rad = math.radians(-float(self.data_dict.get("rotation", 0.0) or 0.0))
+            cos_a, sin_a = math.cos(rot_rad), math.sin(rot_rad)
+            ldx = delta_scene.x() * cos_a - delta_scene.y() * sin_a
+            ldy = delta_scene.x() * sin_a + delta_scene.y() * cos_a
+            if bool(self.data_dict.get("flip_h", False)):
+                ldx = -ldx
+            if bool(self.data_dict.get("flip_v", False)):
+                ldy = -ldy
+
+            orig = self._resize_orig_rect
+            w, ht = orig.width(), orig.height()
+            if h in ("ml", "mr"):
+                new_w = max(20.0, w + ldx) if h == "mr" else max(20.0, w - ldx)
+                new_h = ht
+            elif h in ("tc", "bc"):
+                new_w = w
+                new_h = max(12.0, ht + ldy) if h == "bc" else max(12.0, ht - ldy)
+            else:
+                new_w = max(20.0, w + ldx) if "r" in h else max(20.0, w - ldx)
+                new_h = max(12.0, ht + ldy) if "b" in h else max(12.0, ht - ldy)
+                keep_ratio = not bool(event.modifiers() & Qt.ShiftModifier)
+                if keep_ratio and ht > 0:
+                    aspect = float(w) / float(ht)
+                    if aspect > 0:
+                        if abs(ldx) / max(1.0, w) >= abs(ldy) / max(1.0, ht):
+                            new_h = max(12.0, new_w / aspect)
+                        else:
+                            new_w = max(20.0, new_h * aspect)
+
+            scaled = self._orig_pixmap.scaled(int(round(new_w)), int(round(new_h)), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+            sw, sh = float(scaled.width()), float(scaled.height())
+            ax_old = w if "l" in h else (0.0 if "r" in h else w / 2.0)
+            ay_old = ht if "t" in h else (0.0 if "b" in h else ht / 2.0)
+            ax_new = sw if "l" in h else (0.0 if "r" in h else sw / 2.0)
+            ay_new = sh if "t" in h else (0.0 if "b" in h else sh / 2.0)
+
+            old_anchor_scene = self._resize_orig_tr.map(QPointF(ax_old, ay_old)) + self._resize_orig_pos
+            new_tr = _build_image_item_transform(self.data_dict, sw, sh)
+            new_pos = old_anchor_scene - new_tr.map(QPointF(ax_new, ay_new))
+
+            self.prepareGeometryChange()
+            self.setPixmap(scaled)
+            self.setTransform(new_tr)
+            self.setPos(new_pos)
+            self.data_dict["x"] = float(new_pos.x())
+            self.data_dict["y"] = float(new_pos.y())
+            self.data_dict["w"] = sw
+            self.data_dict["h"] = sh
+            self.update()
+            event.accept()
+            return
+
         super().mouseMoveEvent(event)
-        self.data_dict["x"] = self.pos().x()
-        self.data_dict["y"] = self.pos().y()
+        cur_p = self.pos()
+        if self._drag_last_pos is not None:
+            dx = float(cur_p.x() - self._drag_last_pos.x())
+            dy = float(cur_p.y() - self._drag_last_pos.y())
+            if abs(dx) > 1e-4 or abs(dy) > 1e-4:
+                _translate_clip_mask_of_item(self, dx, dy)
+        self._drag_last_pos = QPointF(cur_p)
+        self.data_dict["x"] = float(cur_p.x())
+        self.data_dict["y"] = float(cur_p.y())
 
     def mouseReleaseEvent(self, event):
-        super().mouseReleaseEvent(event)
-        self.data_dict["x"] = self.pos().x()
-        self.data_dict["y"] = self.pos().y()
-        scene = self.scene()
-        if scene and hasattr(scene, 'views') and scene.views():
-            win = scene.views()[0].window()
+        before_st = self._undo_before_state
+        self._undo_before_state = None
+        self._drag_last_pos = None
+        had_handle = self._active_handle is not None
+        if had_handle:
+            self._active_handle = None
+            self._resize_start_scene = None
+            self._resize_orig_rect = None
+            self.update()
+        else:
+            super().mouseReleaseEvent(event)
+        self.data_dict["x"] = float(self.pos().x())
+        self.data_dict["y"] = float(self.pos().y())
+        after_st = self._snapshot_state()
+        win = self._window_ref()
+        if win:
+            if before_st and before_st != after_st and hasattr(win, 'record_overlay_image_transform'):
+                win.record_overlay_image_transform(self.data_dict, before_st, after_st)
+            if hasattr(win, '_sync_image_options_bar'):
+                win._sync_image_options_bar(self)
             if hasattr(win, 'queue_session_save'):
                 win.queue_session_save()
+        if had_handle:
+            event.accept()
 
 
 class WatermarkSettingsDialog(QDialog):
@@ -11929,9 +12998,11 @@ class WatermarkSettingsDialog(QDialog):
         self.manga_fonts = list(manga_fonts) if manga_fonts else ["Bahij Nassim"]
         self.setLayoutDirection(Qt.RightToLeft)
         self.setWindowTitle("إعدادات شعار الفريق والمترجم")
-        self.setMinimumWidth(480)
+        self.setMinimumWidth(510)
+        self.setSizeGripEnabled(False)
 
         main_layout = QVBoxLayout(self)
+        main_layout.setSizeConstraint(QLayout.SetFixedSize)
         main_layout.setContentsMargins(14, 14, 14, 14)
         main_layout.setSpacing(10)
 
@@ -11939,7 +13010,7 @@ class WatermarkSettingsDialog(QDialog):
         type_group = QGroupBox("نوع الشعار")
         type_layout = QHBoxLayout(type_group)
         self.rb_text = QRadioButton("نص مخصص")
-        self.rb_image = QRadioButton("شعار مصور (صورة PNG شفافة)")
+        self.rb_image = QRadioButton("شعار مصور")
         if self.config.get("type") == "image":
             self.rb_image.setChecked(True)
         else:
@@ -11954,6 +13025,8 @@ class WatermarkSettingsDialog(QDialog):
         tg_vbox.setSpacing(8)
 
         form = QFormLayout()
+        form.setLabelAlignment(Qt.AlignRight | Qt.AlignAbsolute | Qt.AlignVCenter)
+        form.setFormAlignment(Qt.AlignRight | Qt.AlignTop)
         form.setSpacing(8)
 
         self.text_edit = QLineEdit(self.config.get("text", ""))
@@ -12034,7 +13107,7 @@ class WatermarkSettingsDialog(QDialog):
         self.stretch_spin.setValue(int(self.config.get("stretch", 100)))
         self.stretch_spin.setSuffix(" %")
 
-        stretch_row.addWidget(QLabel("مط رأسي (مطول):"))
+        stretch_row.addWidget(QLabel("مط عمودي (مطوّل):"))
         stretch_row.addWidget(self.v_stretch_spin)
         stretch_row.addSpacing(12)
         stretch_row.addWidget(QLabel("تمدد أفقي:"))
@@ -12051,7 +13124,7 @@ class WatermarkSettingsDialog(QDialog):
         ls_row.addStretch()
         form.addRow("تباعد الحروف:", ls_row)
 
-        self.allow_vert_cb = QCheckBox("السماح بالوضع الرأسي على حواف الفريمات إن لم تتوفر مساحة أفقية")
+        self.allow_vert_cb = QCheckBox("السماح بالوضع العمودي على حواف الفريمات إن لم تتوفر مساحة أفقية")
         self.allow_vert_cb.setChecked(bool(self.config.get("allow_vertical", True)))
         form.addRow("", self.allow_vert_cb)
 
@@ -12072,6 +13145,8 @@ class WatermarkSettingsDialog(QDialog):
         # 3. قسم الصورة
         self.image_group = QGroupBox("خصائص الشعار المصور")
         ig_layout = QFormLayout(self.image_group)
+        ig_layout.setLabelAlignment(Qt.AlignRight | Qt.AlignAbsolute | Qt.AlignVCenter)
+        ig_layout.setFormAlignment(Qt.AlignRight | Qt.AlignTop)
         ig_layout.setSpacing(8)
 
         img_path_row = QHBoxLayout()
@@ -12110,7 +13185,7 @@ class WatermarkSettingsDialog(QDialog):
         self.opacity_spin.setRange(10, 100)
         self.opacity_spin.setValue(int(float(self.config.get("opacity", 1.0)) * 100))
         self.opacity_spin.setSuffix(" %")
-        op_row.addWidget(QLabel("العتامة (الشفافية):"))
+        op_row.addWidget(QLabel("الشفافية:"))
         op_row.addWidget(self.opacity_spin)
         op_row.addStretch()
         main_layout.addLayout(op_row)
@@ -12215,11 +13290,17 @@ class WatermarkSettingsDialog(QDialog):
         is_text = self.rb_text.isChecked()
         self.text_group.setVisible(is_text)
         self.image_group.setVisible(not is_text)
-        QTimer.singleShot(0, self.adjustSize)
+        if self.layout() is not None:
+            self.layout().activate()
+        self.setMinimumHeight(0)
+        self.adjustSize()
+        QTimer.singleShot(0, lambda: (self.adjustSize(), self.resize(max(500, self.width()), self.sizeHint().height())))
 
     def _browse_image(self):
-        path, _ = QFileDialog.getOpenFileName(self, "اختر صورة الشعار", "", "Images (*.png *.jpg *.jpeg *.webp)")
+        start_dir = get_last_dialog_dir("watermark", self.img_path_edit.text().strip())
+        path = pick_image_file(self, "اختر صورة الشعار", start_dir)
         if path:
+            remember_dialog_dir("watermark", path)
             self.img_path_edit.setText(path)
 
     def _save_and_accept(self):
@@ -12620,7 +13701,8 @@ class BackgroundAllPagesTypesetter(QThread):
                 h_img, w_img = img.shape[:2]
                 gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
 
-                # 1. استخراج الفقاعات: أولوية لقناع التبييض/المعاينة الحمراء (لاحترام تعديلات المستخدم)، ثم المبيضة على القرص، ثم الذكاء الاصطناعي
+                # 1. استخراج الفقاعات: أولوية لقناع التبييض/المعاينة الحمراء (لاحترام تعديلات المستخدم)،
+                # ثم كاشف الفقاعات الذكي (بنفس آلية التبييض)، وأخيرًا المبيّضة مسبقًا على القرص كاحتياط
                 bleach_qimg = self.bleach_snapshots.get(file_path)
                 preview_qimg = self.preview_snapshots.get(file_path)
                 bubbles_from_mask = []
@@ -12634,18 +13716,22 @@ class BackgroundAllPagesTypesetter(QThread):
                     bubbles_from_mask = extract_bubbles_from_masks(bleach_qimg, preview_qimg)
 
                 if not bubbles_from_mask and file_path not in self.skip_auto_detect_pages:
-                    bubbles_from_mask = detect_bleached_page_bubbles(img, margin_px=self.margin_px)
-
-                if not bubbles_from_mask and file_path not in self.skip_auto_detect_pages:
-                    needs_bleach = True
                     cached_b = self.cached_ai_bubbles.get(file_path)
                     if cached_b:
                         bubbles_from_mask = cached_b
+                        needs_bleach = True
                     else:
                         if detector is None:
                             detector = MangaAIDetector.get_instance()
                         if detector.is_available():
-                            bubbles_from_mask = detector.detect_bubbles(img, margin_px=self.margin_px)
+                            detected_ai = detector.detect_bubbles(img, margin_px=self.margin_px)
+                            if detected_ai:
+                                bubbles_from_mask = detected_ai
+                                needs_bleach = True
+
+                if not bubbles_from_mask and file_path not in self.skip_auto_detect_pages:
+                    bubbles_from_mask = detect_bleached_page_bubbles(img, margin_px=self.margin_px)
+                    needs_bleach = False
 
                 # 2. تصفية الفقاعات وحساب خصائصها
                 bubble_records = []
@@ -12977,8 +14063,6 @@ class BackgroundBatchChapterTypesetter(QThread):
                     if not exact_text:
                         continue
 
-                    words = exact_text.split()
-                    style_hint = d.get('style_hint', '')
                     card_part = d.get('card_subpart', '')
 
                     b_shape = b_rec.get('bubble_shape', 'oval') if b_rec else 'oval'
@@ -13207,16 +14291,14 @@ class BackgroundBatchFreeTextTypesetter(QThread):
                         dias = self.script_parser.pages[str(p_num)]
 
                 # مطابقة المناطق مع النصوص
-                scale_factor = h_img / 1250.0
                 page_texts = []
 
                 for r_idx, region in enumerate(regions):
-                    bx, by, bw, bh = region['bx'], region['by'], region['bw'], region['bh']
+                    bw, bh = region['bw'], region['bh']
                     cx, cy = region['cx'], region['cy']
 
                     assigned_d = dias[r_idx] if r_idx < len(dias) else {'text': '', 'style_hint': 'sfx'}
                     text = assigned_d.get('text', '')
-                    style_hint = assigned_d.get('style_hint', 'sfx')
 
                     if not text:
                         continue
@@ -13539,6 +14621,85 @@ class BackgroundAllPagesFreeTextPreviewDetector(QThread):
         self.all_done.emit(total, total_regions)
 
 
+_X11_SCANCODE_TO_LATIN = {
+    24: 'Q', 25: 'W', 26: 'E', 27: 'R', 28: 'T', 29: 'Y', 30: 'U', 31: 'I', 32: 'O', 33: 'P', 34: '[', 35: ']',
+    38: 'A', 39: 'S', 40: 'D', 41: 'F', 42: 'G', 43: 'H', 44: 'J', 45: 'K', 46: 'L',
+    52: 'Z', 53: 'X', 54: 'C', 55: 'V', 56: 'B', 57: 'N', 58: 'M',
+}
+
+_AR_SHIFTED_TO_LATIN = {
+    '\u064e': 'Q',  # َ
+    '\u064b': 'W',  # ً
+    '\u064f': 'E',  # ُ
+    '\u064c': 'R',  # ٌ
+    'لإ': 'T', 'إ': 'T',
+    '‘': 'U', '÷': 'I', '×': 'O', '؛': 'P',
+    '<': '[', '>': ']',
+    '\u0650': 'A',  # ِ
+    '\u064d': 'S',  # ٍ
+    ']': 'D', '[': 'F', 'لأ': 'G', 'أ': 'H',
+    '~': 'Z', 'ْ': 'X', '\u0652': 'X',
+    '}': 'C', '{': 'V', 'لآ': 'B', 'آ': 'B', '’': 'M', "'": 'M',
+}
+
+_AR_UNSHIFTED_TO_LATIN = {
+    'ض': 'Q', 'ص': 'W', 'ث': 'E', 'ق': 'R', 'ف': 'T', 'غ': 'Y', 'ع': 'U', 'ه': 'I', 'خ': 'O', 'ح': 'P',
+    'ج': '[', 'د': ']',
+    'ش': 'A', 'س': 'S', 'ي': 'D', 'ب': 'F', 'ل': 'G', 'ا': 'H', 'ت': 'J', 'ن': 'K', 'م': 'L',
+    'ئ': 'Z', 'ء': 'X', 'ؤ': 'C', 'ر': 'V', 'لا': 'B', 'ى': 'N', 'ة': 'M',
+}
+
+
+def _resolve_latin_key(event) -> str:
+    """تحديد المفتاح اللاتيني الحقيقي niezależ عن لغة لوحة المفاتيح (عربي/إنجليزي، مع Shift أو بدونه)."""
+    # 1. رمز المفتاح العتادي (مستقل تمامًا عن لغة الكتابة على لينكس وويندوز)
+    if sys.platform.startswith('linux'):
+        sc = event.nativeScanCode() if hasattr(event, 'nativeScanCode') else 0
+        if sc in _X11_SCANCODE_TO_LATIN:
+            return _X11_SCANCODE_TO_LATIN[sc]
+    elif sys.platform.startswith('win'):
+        nvk = event.nativeVirtualKey() if hasattr(event, 'nativeVirtualKey') else 0
+        if 0x41 <= nvk <= 0x5A:
+            return chr(nvk)
+        if nvk == 0xDB:
+            return '['
+        if nvk == 0xDD:
+            return ']'
+
+    # 2. رموز Qt اللاتينية المباشرة
+    k = event.key()
+    if Qt.Key_A <= k <= Qt.Key_Z:
+        return chr(k)
+
+    # 3. خريطة لوحة المفاتيح العربية القياسية (مع Shift ثم بدونه)
+    txt = event.text() or ''
+    is_shift = bool(event.modifiers() & Qt.ShiftModifier)
+    if is_shift:
+        if txt in _AR_SHIFTED_TO_LATIN:
+            return _AR_SHIFTED_TO_LATIN[txt]
+        ch_k = chr(k) if (0 < k < 0x110000) else ''
+        if ch_k in _AR_SHIFTED_TO_LATIN:
+            return _AR_SHIFTED_TO_LATIN[ch_k]
+    if txt in _AR_UNSHIFTED_TO_LATIN:
+        return _AR_UNSHIFTED_TO_LATIN[txt]
+    ch_k = chr(k) if (0 < k < 0x110000) else ''
+    if ch_k in _AR_UNSHIFTED_TO_LATIN:
+        return _AR_UNSHIFTED_TO_LATIN[ch_k]
+    if txt in _AR_SHIFTED_TO_LATIN:
+        return _AR_SHIFTED_TO_LATIN[txt]
+    if ch_k in _AR_SHIFTED_TO_LATIN:
+        return _AR_SHIFTED_TO_LATIN[ch_k]
+
+    # 4. الأقواس ومحارف التحكم ASCII عند الضغط مع Ctrl
+    if k == Qt.Key_BracketLeft or txt == '[':
+        return '['
+    if k == Qt.Key_BracketRight or txt == ']':
+        return ']'
+    if len(txt) == 1 and 1 <= ord(txt) <= 26:
+        return chr(ord(txt) + 64)
+    return ''
+
+
 class GlobalUndoRedoEventFilter(QObject):
     """مرشح أحداث عام على مستوى التطبيق لضمان عمل اختصارات التراجع والتقدم (Ctrl+Z / Ctrl+Y) من أي مكان
 
@@ -13654,11 +14815,37 @@ class GlobalUndoRedoEventFilter(QObject):
             is_alt = bool(modifiers & Qt.AltModifier)
 
             if is_ctrl and not is_alt:
+                lk = _resolve_latin_key(event)
                 # تراجع: Ctrl+Z أو Ctrl+ئ (بدون Shift)
-                is_undo = (not is_shift) and (key == Qt.Key_Z or text.lower() == 'z' or text == 'ئ' or key == ord('ئ'))
+                is_undo = (not is_shift) and (lk == 'Z')
                 # تقدم / إعادة: Ctrl+Y أو Ctrl+غ أو Ctrl+Shift+Z أو Ctrl+Shift+ئ
-                is_redo = ((not is_shift) and (key == Qt.Key_Y or text.lower() == 'y' or text == 'غ' or key == ord('غ'))) or \
-                          (is_shift and (key == Qt.Key_Z or text.lower() == 'z' or text == 'ئ' or key == ord('ئ')))
+                is_redo = ((not is_shift) and (lk == 'Y')) or (is_shift and (lk == 'Z'))
+
+                # اختصارات Ctrl / Ctrl+Shift الموحّدة بغض النظر عن لغة لوحة المفاتيح (عربي / إنجليزي)
+                if lk in ('S', 'D', 'F', 'H') and not (is_shift and lk in ('F', 'H')):
+                    active_win = QApplication.activeWindow()
+                    sub_dlg = getattr(self.main_window, 'subtitle_align_dialog', None)
+                    if lk == 'S' and not is_shift and sub_dlg is not None and active_win == sub_dlg:
+                        if ev_type == QEvent.ShortcutOverride:
+                            event.accept()
+                            return True
+                        sub_dlg.save_align_and_project()
+                        return True
+                    if active_win == self.main_window:
+                        if ev_type == QEvent.ShortcutOverride:
+                            event.accept()
+                            return True
+                        if lk == 'S' and not is_shift:
+                            self.main_window.save_current_project(show_msg=True)
+                        elif lk == 'S' and is_shift:
+                            self.main_window.save_all_images()
+                        elif lk == 'D' and not is_shift:
+                            self.main_window.auto_detect_all_bubbles()
+                        elif lk == 'D' and is_shift:
+                            self.main_window.toggle_batch_detect_all_pages()
+                        elif lk in ('F', 'H') and not is_shift:
+                            self.main_window.open_find_replace_dialog()
+                        return True
 
                 if is_undo or is_redo:
                     if ev_type == QEvent.ShortcutOverride:
@@ -13720,12 +14907,13 @@ class GlobalUndoRedoEventFilter(QObject):
                     host = getattr(self.main_window, 'align_dock_host', None)
                     return bool(host is not None and host.isVisible() and widget is not None and (widget == host or host.isAncestorOf(widget)))
 
-                # نسخ ولصق الفقاعات عبر الصفحات (Ctrl+C / Ctrl+V / Ctrl+Shift+V + العربي ؤ/ر)
+                # نسخ ولصق الفقاعات عبر الصفحات (Ctrl+C / Ctrl+V / Ctrl+Shift+V + العربي ؤ/ر/{/})
                 if QApplication.activeWindow() == self.main_window:
-                    tl = text.lower() if text else ''
-                    is_copy = (not is_shift) and (key in (Qt.Key_C, ord('C'), ord('c'), ord('ؤ'), 0x0624) or tl == 'c' or text == 'ؤ')
-                    is_paste = (not is_shift) and (key in (Qt.Key_V, ord('V'), ord('v'), ord('ر'), 0x0631) or tl == 'v' or text == 'ر')
-                    is_paste_fmt = is_shift and (key in (Qt.Key_V, ord('V'), ord('v'), ord('ر'), 0x0631) or tl == 'v' or text == 'ر')
+                    is_c_key = (lk == 'C')
+                    is_v_key = (lk == 'V')
+                    is_copy = (not is_shift) and is_c_key
+                    is_paste = (not is_shift) and is_v_key
+                    is_paste_fmt = is_shift and is_v_key
 
                     if is_copy or is_paste or is_paste_fmt:
                         fw = QApplication.focusWidget()
@@ -13846,7 +15034,8 @@ class FindReplaceDialog(QDialog):
         super().__init__(main_window)
         self.main_window = main_window
         self.setWindowTitle("البحث والاستبدال في نصوص المانغا")
-        self.setMinimumWidth(460)
+        self.setMinimumWidth(480)
+        self.setSizeGripEnabled(False)
         self.setLayoutDirection(Qt.RightToLeft)
         self._last_found_index = -1
         self._last_found_key = None
@@ -13854,6 +15043,7 @@ class FindReplaceDialog(QDialog):
 
     def _setup_ui(self):
         layout = QVBoxLayout(self)
+        layout.setSizeConstraint(QLayout.SetFixedSize)
         layout.setSpacing(10)
         layout.setContentsMargins(14, 14, 14, 14)
 
@@ -14149,7 +15339,7 @@ class FindReplaceDialog(QDialog):
             self.lbl_status.setText(f"لم يُعثر على أي تطابق لـ '{query}' في كافة الصفحات.")
 
 
-SUBTITLE_ALIGN_CONFIG_PATH = os.path.expanduser("~/.config/CleanManga/subtitle_align_config.json")
+SUBTITLE_ALIGN_CONFIG_PATH = os.path.expanduser("~/.config/Mutarris/subtitle_align_config.json")
 
 
 def _resolve_rtl_bidi_edge_pos(block, block_rect, local_pt, default_rtl=True):
@@ -14264,6 +15454,7 @@ class RTLTableCellEditor(QPlainTextEdit):
         self.document().setDefaultTextOption(opt)
         self.document().setDefaultCursorMoveStyle(Qt.VisualMoveStyle)
         self._bidi_drag_anchor = None
+        self.textChanged.connect(self._sync_direction)
         self.setStyleSheet("""
             QPlainTextEdit {
                 background-color: #141824;
@@ -14271,21 +15462,36 @@ class RTLTableCellEditor(QPlainTextEdit):
                 border: 2px solid #42a5f5;
                 border-radius: 5px;
                 padding: 5px 8px;
-                font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif;
+                font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif;
                 font-size: 16px;
                 font-weight: bold;
                 selection-background-color: #1976d2;
             }
         """)
 
+    def _sync_direction(self):
+        target_dir = _detect_text_direction(self.toPlainText())
+        target_align = (Qt.AlignLeft | Qt.AlignAbsolute) if target_dir == Qt.LeftToRight else (Qt.AlignRight | Qt.AlignAbsolute)
+        if self.layoutDirection() != target_dir:
+            self.setLayoutDirection(target_dir)
+        opt = self.document().defaultTextOption()
+        if opt.textDirection() != target_dir or opt.alignment() != target_align:
+            opt.setAlignment(target_align)
+            opt.setTextDirection(target_dir)
+            self.document().setDefaultTextOption(opt)
+        b = self.document().firstBlock()
+        while b.isValid():
+            bf = b.blockFormat()
+            if bf.layoutDirection() != target_dir or bf.alignment() != target_align:
+                bf.setAlignment(target_align)
+                bf.setLayoutDirection(target_dir)
+                cb = QTextCursor(b)
+                cb.setBlockFormat(bf)
+            b = b.next()
+
     def setPlainText(self, text):
         super().setPlainText(text)
-        cursor = self.textCursor()
-        cursor.select(QTextCursor.Document)
-        fmt = QTextBlockFormat()
-        fmt.setAlignment(Qt.AlignRight)
-        fmt.setLayoutDirection(Qt.RightToLeft)
-        cursor.setBlockFormat(fmt)
+        self._sync_direction()
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key_Return, Qt.Key_Enter) and not (event.modifiers() & Qt.ShiftModifier):
@@ -14301,7 +15507,8 @@ class RTLTableCellEditor(QPlainTextEdit):
             base_cur = self.cursorForPosition(event.pos())
             block = base_cur.block()
             br = self.blockBoundingGeometry(block).translated(self.contentOffset())
-            edge_pos = _resolve_rtl_bidi_edge_pos(block, br, local_pt, default_rtl=True)
+            default_rtl = (self.document().defaultTextOption().textDirection() == Qt.RightToLeft)
+            edge_pos = _resolve_rtl_bidi_edge_pos(block, br, local_pt, default_rtl=default_rtl)
             if edge_pos is not None:
                 self.setFocus()
                 cur = self.textCursor()
@@ -14320,7 +15527,8 @@ class RTLTableCellEditor(QPlainTextEdit):
             base_cur = self.cursorForPosition(event.pos())
             block = base_cur.block()
             br = self.blockBoundingGeometry(block).translated(self.contentOffset())
-            edge_pos = _resolve_rtl_bidi_edge_pos(block, br, local_pt, default_rtl=True)
+            default_rtl = (self.document().defaultTextOption().textDirection() == Qt.RightToLeft)
+            edge_pos = _resolve_rtl_bidi_edge_pos(block, br, local_pt, default_rtl=default_rtl)
             if edge_pos is not None or self._bidi_drag_anchor is not None:
                 anchor = self._bidi_drag_anchor if self._bidi_drag_anchor is not None else self.textCursor().anchor()
                 target_pos = edge_pos if edge_pos is not None else base_cur.position()
@@ -14354,24 +15562,47 @@ class PageListClearDelegate(QStyledItemDelegate):
     def paint(self, painter, option, index):
         meta = index.data(PAGE_CLEAR_META_ROLE)
         if isinstance(meta, dict) and meta.get("has_clearable"):
+            dots = []
+            if meta.get("bleach"):
+                dots.append(QColor("#f87171"))
+            if meta.get("inpaint"):
+                dots.append(QColor("#c084fc"))
+            if meta.get("typeset"):
+                dots.append(QColor("#60a5fa"))
+            if meta.get("free_text"):
+                dots.append(QColor("#2dd4bf"))
+            dots_w = (len(dots) * 8 + 4) if dots else 0
             opt = QStyleOptionViewItem(option)
-            opt.rect = opt.rect.adjusted(0, 0, -24, 0)
+            opt.rect = opt.rect.adjusted(0, 0, -(24 + dots_w), 0)
             super().paint(painter, opt, index)
+
             btn_r = self.close_btn_rect(option.rect)
             is_hov = (index.row() == self._hover_row)
             painter.save()
             painter.setRenderHint(QPainter.Antialiasing, True)
+
+            # نقاط حالة ملوّنة واضحة بجوار زر الإكس (بدل الرموز المفقودة)
+            if dots:
+                dx = float(btn_r.left()) - 7.0
+                cy_f = float(btn_r.top()) + float(btn_r.height()) * 0.5
+                painter.setPen(Qt.NoPen)
+                for dc in dots:
+                    painter.setBrush(QBrush(dc))
+                    painter.drawEllipse(QPointF(dx, cy_f), 3.0, 3.0)
+                    dx -= 8.0
+
+            rf = QRectF(btn_r).adjusted(0.5, 0.5, -0.5, -0.5)
             bg = QColor("#dc2626") if is_hov else QColor(127, 29, 29, 130)
             border = QColor("#fca5a5") if is_hov else QColor(248, 113, 113, 130)
             painter.setBrush(QBrush(bg))
             painter.setPen(QPen(border, 1.0))
-            painter.drawRoundedRect(QRectF(btn_r), 4.0, 4.0)
+            painter.drawRoundedRect(rf, 4.0, 4.0)
             x_col = QColor("#ffffff") if is_hov else QColor("#fca5a5")
-            painter.setPen(QPen(x_col, 1.6, Qt.SolidLine, Qt.RoundCap))
-            cx, cy = btn_r.center().x(), btn_r.center().y()
-            d_x = 3
-            painter.drawLine(cx - d_x, cy - d_x, cx + d_x, cy + d_x)
-            painter.drawLine(cx + d_x, cy - d_x, cx - d_x, cy + d_x)
+            painter.setPen(QPen(x_col, 1.7, Qt.SolidLine, Qt.RoundCap))
+            c = rf.center()
+            d_x = 3.2
+            painter.drawLine(QPointF(c.x() - d_x, c.y() - d_x), QPointF(c.x() + d_x, c.y() + d_x))
+            painter.drawLine(QPointF(c.x() + d_x, c.y() - d_x), QPointF(c.x() - d_x, c.y() + d_x))
             painter.restore()
             return
         super().paint(painter, option, index)
@@ -14438,7 +15669,7 @@ class ReadOnlyTableTextViewer(QPlainTextEdit):
             QMenu {
                 background-color: #1e222d;
                 color: #ffffff;
-                font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif;
+                font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif;
                 font-size: 13px;
                 border: 1px solid #37474f;
                 padding: 4px;
@@ -14494,7 +15725,7 @@ class SuggestionCellWidget(QWidget):
                 color: #ffd54f;
                 border: 1px solid #d4a017;
                 border-radius: 5px;
-                font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif;
+                font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif;
                 font-size: 12px;
                 font-weight: bold;
                 padding: 2px 14px;
@@ -14521,7 +15752,7 @@ class SuggestionCellWidget(QWidget):
         self.lbl_hint.setStyleSheet("""
             QLabel {
                 color: #607d8b;
-                font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif;
+                font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif;
                 font-size: 13px;
                 font-style: italic;
             }
@@ -14549,14 +15780,14 @@ class SuggestionCellWidget(QWidget):
 
 
 class ApiTranslationSettingsDialog(QDialog):
-    """نافذة إعدادات مفتاح API المخصّص لاقتراح الترجمة الاحترافية بالسياق في CleanManga."""
+    """نافذة إعدادات مفتاح API المخصّص لاقتراح الترجمة الاحترافية بالسياق في المُطَرِّس."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setLayoutDirection(Qt.RightToLeft)
-        self.setWindowTitle("إعدادات API اقتراح الترجمة")
-        self.resize(620, 610)
-        self.setMinimumSize(520, 500)
+        self.setWindowTitle("إعدادات اقتراح الترجمة (API)")
+        self.setMinimumWidth(580)
+        self.setSizeGripEnabled(False)
         self._fetch_worker = None
         self._test_worker = None
         self._cfg = api_translator.load_api_translation_config() if api_translator else {}
@@ -14565,63 +15796,13 @@ class ApiTranslationSettingsDialog(QDialog):
         self._load_into_ui()
 
     def _setup_ui(self):
-        self.setStyleSheet("""
-            QDialog {
-                background-color: #161922;
-                color: #eceff1;
-                font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif;
-            }
-            QLabel {
-                color: #cfd8dc;
-                font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif;
-                font-size: 12px;
-            }
-            QCheckBox {
-                color: #eceff1;
-                font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif;
-                font-size: 12px;
-                font-weight: bold;
-                spacing: 6px;
-            }
-            QLineEdit, QComboBox, QPlainTextEdit {
-                background-color: #1e222d;
-                color: #ffffff;
-                border: 1px solid #37474f;
-                border-radius: 5px;
-                padding: 5px 8px;
-                font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif;
-                font-size: 12px;
-            }
-            QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus {
-                border: 1px solid #42a5f5;
-            }
-            QPushButton {
-                background-color: #263238;
-                color: #eceff1;
-                border: 1px solid #37474f;
-                border-radius: 5px;
-                padding: 5px 12px;
-                font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif;
-                font-size: 12px;
-                font-weight: bold;
-            }
-            QPushButton:hover {
-                background-color: #37474f;
-                color: #ffffff;
-                border-color: #546e7a;
-            }
-            QPushButton:disabled {
-                color: #607d8b;
-                border-color: #263238;
-            }
-        """)
-
         lay = QVBoxLayout(self)
+        lay.setSizeConstraint(QLayout.SetFixedSize)
         lay.setContentsMargins(14, 12, 14, 12)
-        lay.setSpacing(10)
+        lay.setSpacing(8)
 
         self.chk_enabled = QCheckBox("تفعيل اقتراح الترجمة عبر مفتاح API خاص (مع مراعاة السياق)")
-        self.chk_enabled.setStyleSheet("color: #ffd54f; font-size: 13px; font-weight: bold;")
+        self.chk_enabled.setStyleSheet("color: #ffd54f; font-size: 12px; font-weight: 700;")
         self.chk_enabled.toggled.connect(self._update_enabled_state)
         lay.addWidget(self.chk_enabled)
 
@@ -14635,6 +15816,7 @@ class ApiTranslationSettingsDialog(QDialog):
         # المزوّد
         grid.addWidget(QLabel("المزوّد:"), 0, 0)
         self.cmb_provider = QComboBox()
+        self.cmb_provider.setFixedHeight(28)
         for pk, pinfo in api_translator.API_PROVIDERS.items():
             self.cmb_provider.addItem(pinfo["label"], pk)
         self.cmb_provider.currentIndexChanged.connect(self._on_provider_changed)
@@ -14645,13 +15827,15 @@ class ApiTranslationSettingsDialog(QDialog):
         key_row = QHBoxLayout()
         key_row.setSpacing(6)
         self.txt_key = QLineEdit()
+        self.txt_key.setFixedHeight(28)
         self.txt_key.setEchoMode(QLineEdit.Password)
         self.txt_key.setLayoutDirection(Qt.LeftToRight)
         self.txt_key.setPlaceholderText("أدخل مفتاح API هنا...")
         self.btn_toggle_key = QPushButton("")
         self.btn_toggle_key.setIcon(svg_icon("eye", "#cbd5e1", 14))
         self.btn_toggle_key.setIconSize(QSize(14, 14))
-        self.btn_toggle_key.setFixedSize(32, 30)
+        self.btn_toggle_key.setFixedSize(28, 28)
+        set_widget_variant(self.btn_toggle_key, "icon")
         self.btn_toggle_key.setCheckable(True)
         self.btn_toggle_key.setToolTip("إظهار أو إخفاء المفتاح")
         self.btn_toggle_key.toggled.connect(self._on_toggle_key_visibility)
@@ -14668,6 +15852,7 @@ class ApiTranslationSettingsDialog(QDialog):
         # رابط الخادم المخصّص (يظهر عند اختيار openai_compat أو DeepL مخصّص)
         self.lbl_url = QLabel("رابط الخادم:")
         self.txt_url = QLineEdit()
+        self.txt_url.setFixedHeight(28)
         self.txt_url.setLayoutDirection(Qt.LeftToRight)
         self.txt_url.setPlaceholderText("http://localhost:11434/v1/chat/completions")
         grid.addWidget(self.lbl_url, 3, 0)
@@ -14678,9 +15863,12 @@ class ApiTranslationSettingsDialog(QDialog):
         model_row = QHBoxLayout()
         model_row.setSpacing(6)
         self.cmb_model = QComboBox()
+        self.cmb_model.setFixedHeight(28)
         self.cmb_model.setEditable(True)
         self.cmb_model.setLayoutDirection(Qt.LeftToRight)
         self.btn_fetch_models = QPushButton("تحديث النماذج")
+        self.btn_fetch_models.setFixedHeight(28)
+        set_widget_variant(self.btn_fetch_models, "secondary")
         self.btn_fetch_models.setIcon(svg_icon("refresh", "#90caf9", 13))
         self.btn_fetch_models.setIconSize(QSize(13, 13))
         self.btn_fetch_models.clicked.connect(self._fetch_models)
@@ -14694,10 +15882,12 @@ class ApiTranslationSettingsDialog(QDialog):
         style_row = QHBoxLayout()
         style_row.setSpacing(6)
         self.cmb_style = QComboBox()
+        self.cmb_style.setFixedHeight(28)
         for sk, sinfo in api_translator.TRANSLATION_STYLE_PRESETS.items():
             self.cmb_style.addItem(sinfo["label"], sk)
         self.cmb_style.currentIndexChanged.connect(self._on_style_changed)
         self.txt_custom_lang = QLineEdit()
+        self.txt_custom_lang.setFixedHeight(28)
         self.txt_custom_lang.setPlaceholderText("اسم اللغة الهدف (مثل: English أو Turkish)")
         self.txt_custom_lang.setVisible(False)
         style_row.addWidget(self.cmb_style, 1)
@@ -14711,13 +15901,13 @@ class ApiTranslationSettingsDialog(QDialog):
         ctx_row.addWidget(QLabel("الأسطر السابقة:"))
         self.spin_before = QSpinBox()
         self.spin_before.setRange(0, 15)
-        configure_spinbox(self.spin_before, min_w=58, height=28)
+        configure_spinbox(self.spin_before, min_w=58, height=26)
         ctx_row.addWidget(self.spin_before)
         ctx_row.addSpacing(8)
         ctx_row.addWidget(QLabel("الأسطر اللاحقة:"))
         self.spin_after = QSpinBox()
         self.spin_after.setRange(0, 15)
-        configure_spinbox(self.spin_after, min_w=58, height=28)
+        configure_spinbox(self.spin_after, min_w=58, height=26)
         ctx_row.addWidget(self.spin_after)
         ctx_row.addStretch(1)
         grid.addLayout(ctx_row, 6, 1)
@@ -14730,6 +15920,7 @@ class ApiTranslationSettingsDialog(QDialog):
         lbl_prompt.setStyleSheet("color: #90caf9; font-weight: bold;")
         self.btn_reset_prompt = QPushButton("استعادة الافتراضي")
         self.btn_reset_prompt.setFixedHeight(26)
+        set_widget_variant(self.btn_reset_prompt, "secondary")
         self.btn_reset_prompt.clicked.connect(self._reset_prompt)
         prompt_hdr.addWidget(lbl_prompt)
         prompt_hdr.addStretch(1)
@@ -14753,25 +15944,22 @@ class ApiTranslationSettingsDialog(QDialog):
 
         btn_row = QHBoxLayout()
         self.btn_test = QPushButton("اختبار الاتصال")
+        self.btn_test.setFixedHeight(28)
+        set_widget_variant(self.btn_test, "secondary")
         self.btn_test.setIcon(svg_icon("sparkles", "#fde68a", 13))
         self.btn_test.setIconSize(QSize(13, 13))
         self.btn_test.clicked.connect(self._test_connection)
 
         self.btn_save = QPushButton("حفظ")
-        self.btn_save.setStyleSheet("""
-            QPushButton {
-                background-color: #1565c0;
-                color: #ffffff;
-                border: 1px solid #1e88e5;
-                padding: 6px 20px;
-            }
-            QPushButton:hover {
-                background-color: #1976d2;
-            }
-        """)
+        self.btn_save.setFixedHeight(28)
+        self.btn_save.setMinimumWidth(84)
+        set_widget_variant(self.btn_save, "primary")
         self.btn_save.clicked.connect(self._save_and_accept)
 
         btn_cancel = QPushButton("إلغاء")
+        btn_cancel.setFixedHeight(28)
+        btn_cancel.setMinimumWidth(72)
+        set_widget_variant(btn_cancel, "secondary")
         btn_cancel.clicked.connect(self.reject)
 
         btn_row.addWidget(self.btn_test)
@@ -15121,6 +16309,34 @@ class RichTextAlignmentDelegate(QStyledItemDelegate):
         if col in (1, 2):
             html_content = index.data(Qt.UserRole + 1)
             raw_txt = index.data(Qt.DisplayRole) or ""
+            dlg_ref = self._resolve_dialog()
+            show_furi = bool(dlg_ref is not None and getattr(dlg_ref, 'show_furigana', False))
+            if (
+                show_furi
+                and raw_txt
+                and raw_txt != "—"
+                and build_furigana_runs is not None
+                and parse_diff_html_to_text_and_mask is not None
+                and re.search(r'[\u4e00-\u9fff々〆ヶ]', raw_txt)
+            ):
+                plain_jp, d_mask = parse_diff_html_to_text_and_mask(html_content, raw_txt)
+                ep_furi = getattr(dlg_ref, '_episode_furigana_map', None)
+                pair_jp = None
+                if col == 1:
+                    peer_val = index.sibling(index.row(), 2).data(Qt.DisplayRole) or ""
+                    if peer_val and peer_val != "—":
+                        pair_jp = peer_val
+                runs = build_furigana_runs(plain_jp, d_mask, ep_furi, pair_text=pair_jp)
+                base_f = QFont("Noto Sans CJK JP")
+                base_f.setPixelSize(14)
+                ruby_f = QFont("Noto Sans CJK JP")
+                ruby_f.setPixelSize(9)
+                ruby_f.setWeight(QFont.DemiBold)
+                text_c = QColor("#ffffff" if is_sel else "#eceff1")
+                ruby_c = QColor("#fde047" if is_sel else "#38bdf8")
+                paint_furigana_runs(painter, opt.rect, runs, base_f, ruby_f, text_c, ruby_c, pad_x=8.0)
+                painter.restore()
+                return
             if not html_content:
                 import html as _html
                 html_content = _html.escape(raw_txt)
@@ -15257,10 +16473,25 @@ def _box_iou_xywh(a, b):
 
 
 def _page_num_from_path(fp, idx=0):
-    """استخراج رقم الصفحة من اسم الملف أو الترتيب الاحتياطي."""
+    """استخراج رقم الصفحة من اسم الملف أو الترتيب الاحتياطي دون التقاط أرقام عشوائية وسط الحروف."""
     fname = os.path.basename(str(fp or ""))
-    stem_nums = re.findall(r'\d+', os.path.splitext(fname)[0])
-    return int(stem_nums[-1]) if stem_nums else (idx + 1)
+    stem = os.path.splitext(fname)[0]
+    m_end = re.search(r'(?:^|[^A-Za-z0-9])(\d{1,4})$', stem)
+    if m_end:
+        val = int(m_end.group(1))
+        if val >= 1:
+            return val
+    m_trail = re.search(r'(?:page|pg|p|ch|c|صفحة|ص)[_\-\s]*(\d{1,4})$', stem, re.IGNORECASE)
+    if m_trail:
+        val = int(m_trail.group(1))
+        if val >= 1:
+            return val
+    isolated = re.findall(r'(?<![A-Za-z0-9])\d{1,4}(?![A-Za-z0-9])', stem)
+    if isolated:
+        val = int(isolated[-1])
+        if val >= 1:
+            return val
+    return int(idx) + 1
 
 
 def _extract_text_mask_rescue_boxes(text_mask, existing_bboxes, nms_cands):
@@ -15574,7 +16805,7 @@ def rescue_anime_only_on_pages(results, progress_cb=None, is_cancelled_fn=None, 
                 m_mask, a_mask = get_diff_masks(best_c['ocr'], a_jp)
                 r['manga_jp_html'] = format_diff_rich_html(best_c['ocr'], m_mask)
                 r['anime_jp_html'] = format_diff_rich_html(a_jp, a_mask)
-                r['has_diff'] = any(m_mask) or any(a_mask)
+                r['has_diff'] = any(v == 1 or v is True for v in m_mask) or any(v == 1 or v is True for v in a_mask)
 
     if rescue_cache_dirty and not (is_cancelled_fn and is_cancelled_fn()):
         try:
@@ -16034,6 +17265,14 @@ def _load_user_edits_vault(chapter_dir):
     return []
 
 
+def _has_valid_subtitle_spec(path_spec):
+    return any(os.path.exists(p) for p in split_subtitle_paths(path_spec))
+
+
+def _subtitle_spec_mtime(path_spec):
+    return sum(os.path.getmtime(p) for p in split_subtitle_paths(path_spec) if os.path.exists(p))
+
+
 class SubtitleAlignmentWorker(QThread):
     """خيط معالجة بالخلفية لقراءة فقاعات الفصل ومطابقتها مع ترجمة الحلقة دون تجميد الواجهة"""
     progress_changed = pyqtSignal(int, int, str)
@@ -16109,8 +17348,8 @@ class SubtitleAlignmentWorker(QThread):
 
             first_dir = os.path.dirname(os.path.abspath(self.images_list[0])) if self.images_list else ""
             align_cache_path = os.path.join(first_dir, ".cleanmanga_sub_align_cache.json") if first_dir else ""
-            jp_mtime = os.path.getmtime(self.jp_sub_path) if os.path.exists(self.jp_sub_path) else 0.0
-            ar_mtime = os.path.getmtime(self.ar_sub_path) if os.path.exists(self.ar_sub_path) else 0.0
+            jp_mtime = _subtitle_spec_mtime(self.jp_sub_path)
+            ar_mtime = _subtitle_spec_mtime(self.ar_sub_path)
 
             # 1. محاولة استرجاع نتائج المطابقة المحفوظة فورًا لتوفير وقت المستخدم
             if not self.force_reocr and not self.force_realign and align_cache_path and os.path.exists(align_cache_path):
@@ -16118,7 +17357,7 @@ class SubtitleAlignmentWorker(QThread):
                     with open(align_cache_path, "r", encoding="utf-8") as f:
                         cdata = json.load(f)
                     if (
-                        cdata.get("aligner_version") == 2
+                        cdata.get("aligner_version") == 9
                         and cdata.get("jp_sub_path") == self.jp_sub_path
                         and cdata.get("ar_sub_path") == self.ar_sub_path
                         and abs(cdata.get("jp_mtime", 0.0) - jp_mtime) < 1.0
@@ -16133,12 +17372,12 @@ class SubtitleAlignmentWorker(QThread):
                     pass
 
             has_subs = bool(
-                self.jp_sub_path and os.path.exists(self.jp_sub_path)
-                and self.ar_sub_path and os.path.exists(self.ar_sub_path)
+                _has_valid_subtitle_spec(self.jp_sub_path)
+                and _has_valid_subtitle_spec(self.ar_sub_path)
             )
             jp_subs, ar_subs = [], []
             if has_subs:
-                self.progress_changed.emit(0, max(1, len(self.images_list)), "جاري قراءة وتحليل ملفي الترجمة اليابانية والعربية...")
+                self.progress_changed.emit(0, max(1, len(self.images_list)), "جاري قراءة وتحليل ملفات الترجمة اليابانية والعربية...")
                 jp_subs = parse_subtitle_file(self.jp_sub_path, lang='jp')
                 ar_subs = parse_subtitle_file(self.ar_sub_path, lang='ar')
                 if not jp_subs or not ar_subs:
@@ -16149,6 +17388,7 @@ class SubtitleAlignmentWorker(QThread):
                 detect_bubbles_fn=self._detect_bubbles_for_page,
                 analyze_interior_fn=analyze_bubble_interior,
                 classify_shape_fn=classify_bubble_shape,
+                detect_printed_free_texts_fn=lambda img, ai_b: detect_printed_free_texts(img, margin_px=self.margin_px, cached_ai_bubbles=ai_b),
                 progress_cb=lambda c, t, m: self.progress_changed.emit(c, t, m),
                 is_cancelled_fn=lambda: self._cancelled,
                 force_reocr=self.force_reocr,
@@ -16258,7 +17498,7 @@ class SubtitleAlignmentWorker(QThread):
                             pass
                         _save_timestamped_align_backup(align_cache_path, max_keep=15)
                     payload_cache = {
-                        "aligner_version": 2,
+                        "aligner_version": 9,
                         "jp_sub_path": self.jp_sub_path,
                         "ar_sub_path": self.ar_sub_path,
                         "jp_mtime": jp_mtime,
@@ -16286,17 +17526,18 @@ class SubtitleAlignmentWorker(QThread):
 
 
 class SinglePageRescueWorker(QThread):
-    """خيط خفيف للبحث عن النصوص الضائعة (ANIME_ONLY) في صفحة واحدة فقط."""
+    """خيط للبحث عن النصوص الضائعة والعناوين المطبوعة الحرة (دون المؤثرات) في صفحة واحدة أو كامل الفصل."""
     progress_changed = pyqtSignal(int, int, str)
     rescue_ready = pyqtSignal(list, str, int)
     error_occurred = pyqtSignal(str)
 
-    def __init__(self, results_snapshot, target_file_path, page_str, parent=None):
+    def __init__(self, results_snapshot, target_file_path, page_str, all_images_list=None, parent=None):
         super().__init__(parent)
         import copy
         self.results_snapshot = copy.deepcopy(list(results_snapshot or []))
         self.target_file_path = target_file_path
         self.page_str = str(page_str or "")
+        self.all_images_list = list(all_images_list) if all_images_list else []
         self._cancelled = False
 
     def cancel(self):
@@ -16304,26 +17545,139 @@ class SinglePageRescueWorker(QThread):
 
     def run(self):
         try:
-            target_abs = os.path.abspath(self.target_file_path)
-            before_ao = sum(
-                1 for r in self.results_snapshot
-                if r.get('status') == 'ANIME_ONLY' and r.get('file_path') and os.path.abspath(r['file_path']) == target_abs
-            )
-            updated = rescue_anime_only_on_pages(
-                self.results_snapshot,
-                progress_cb=lambda c, t, m: self.progress_changed.emit(c, t, m),
-                is_cancelled_fn=lambda: self._cancelled,
-                target_file_path=self.target_file_path,
-                force_reocr=True,
-            )
+            is_all_pages = (not self.target_file_path) or (self.page_str == "ALL")
+            if is_all_pages:
+                before_ao = sum(1 for r in self.results_snapshot if r.get('status') == 'ANIME_ONLY')
+                updated = rescue_anime_only_on_pages(
+                    self.results_snapshot,
+                    progress_cb=lambda c, t, m: self.progress_changed.emit(c, t, m),
+                    is_cancelled_fn=lambda: self._cancelled,
+                    target_file_path=None,
+                    force_reocr=True,
+                )
+                if self._cancelled:
+                    return
+                after_ao = sum(1 for r in updated if r.get('status') == 'ANIME_ONLY')
+                scan_paths = list(self.all_images_list) if self.all_images_list else sorted({
+                    r.get('file_path') for r in updated if r.get('file_path')
+                })
+            else:
+                target_abs = os.path.abspath(self.target_file_path)
+                before_ao = sum(
+                    1 for r in self.results_snapshot
+                    if r.get('status') == 'ANIME_ONLY' and r.get('file_path') and os.path.abspath(r['file_path']) == target_abs
+                )
+                updated = rescue_anime_only_on_pages(
+                    self.results_snapshot,
+                    progress_cb=lambda c, t, m: self.progress_changed.emit(c, t, m),
+                    is_cancelled_fn=lambda: self._cancelled,
+                    target_file_path=self.target_file_path,
+                    force_reocr=True,
+                )
+                if self._cancelled:
+                    return
+                after_ao = sum(
+                    1 for r in updated
+                    if r.get('status') == 'ANIME_ONLY' and r.get('file_path') and os.path.abspath(r['file_path']) == target_abs
+                )
+                scan_paths = [self.target_file_path]
+
+            rescued_count = max(0, before_ao - after_ao)
+
+            # كشف النصوص المطبوعة الحرة خارج الفقاعات (مثل عناوين الفصول واللافتات) دون المؤثرات الصوتية
+            if not self._cancelled and scan_paths and MangaOCROnnx is not None:
+                ocr_inst = None
+                total_scan = len(scan_paths)
+                for s_idx, fp_now in enumerate(scan_paths, start=1):
+                    if self._cancelled:
+                        return
+                    if not fp_now or not os.path.exists(fp_now):
+                        continue
+                    fp_abs = os.path.abspath(fp_now)
+                    fname_now = os.path.basename(fp_now)
+                    if is_all_pages:
+                        self.progress_changed.emit(s_idx, total_scan, f"فحص النصوص الحرة المطبوعة في {fname_now} ({s_idx}/{total_scan})...")
+                    img_bgr = imread_unicode(fp_now, cv2.IMREAD_COLOR)
+                    if img_bgr is None:
+                        continue
+                    img_h, img_w = img_bgr.shape[:2]
+                    existing_bboxes = [
+                        r['bbox'] for r in updated
+                        if r.get('file_path') and os.path.abspath(r['file_path']) == fp_abs
+                        and r.get('bbox') and len(r['bbox']) == 4
+                    ]
+                    printed_regs = detect_printed_free_texts(img_bgr, margin_px=4)
+                    if is_all_pages:
+                        nums = re.findall(r'\d+', os.path.splitext(fname_now)[0])
+                        p_str_now = str(int(nums[-1]) if nums else s_idx)
+                    else:
+                        p_str_now = self.page_str
+                    p_val = int(p_str_now) if str(p_str_now).isdigit() else p_str_now
+                    new_rows = []
+                    for pr in (printed_regs or []):
+                        if self._cancelled:
+                            return
+                        bx, by, bw, bh = [int(v) for v in pr['bbox']]
+                        cx_p, cy_p = bx + bw / 2.0, by + bh / 2.0
+                        is_dup = False
+                        for eb in existing_bboxes:
+                            ex, ey, ew, eh = [float(v) for v in eb]
+                            if (ex - 4 <= cx_p <= ex + ew + 4 and ey - 4 <= cy_p <= ey + eh + 4) or _box_iou_xywh((bx, by, bw, bh), eb) > 0.25:
+                                is_dup = True
+                                break
+                        if is_dup:
+                            continue
+                        if ocr_inst is None:
+                            ocr_inst = MangaOCROnnx.get_instance()
+                        pad = 6
+                        crop = img_bgr[max(0, by - pad):min(img_h, by + bh + pad), max(0, bx - pad):min(img_w, bx + bw + pad)]
+                        txt = (ocr_inst(crop) or '').strip() if crop.size > 0 else ''
+                        if not _is_meaningful_printed_text(txt):
+                            continue
+                        html_txt = (
+                            format_diff_rich_html(txt, [False] * len(txt))
+                            if format_diff_rich_html is not None else txt
+                        )
+                        new_rows.append({
+                            'page': p_val,
+                            'file_path': fp_now,
+                            'bubble_idx': 'نص حر',
+                            'bbox': [bx, by, bw, bh],
+                            'box_rect': [float(bx), float(by), float(bw), float(bh)],
+                            'poly_pts': None,
+                            'is_inverted': False,
+                            'needs_bleach': False,
+                            'needs_inpaint': True,
+                            'is_free_text': True,
+                            'is_screentone': True,
+                            'bubble_shape': 'box',
+                            'manga_jp': txt,
+                            'anime_jp': '—',
+                            'anime_ar': '',
+                            'score': 0.0,
+                            'status': 'MANGA_ONLY',
+                            'ar_nums': [],
+                            'jp_nums': [],
+                            'manga_jp_html': html_txt,
+                            'anime_jp_html': '<span style="color:#78909c;">—</span>',
+                            'has_diff': True,
+                        })
+                        existing_bboxes.append([bx, by, bw, bh])
+                    if new_rows:
+                        p_num_target = int(p_str_now) if str(p_str_now).isdigit() else 999999
+                        insert_at = len(updated)
+                        for idx_u, ru in enumerate(updated):
+                            ps = str(ru.get('page', '')).strip()
+                            rp = int(ps) if ps.isdigit() else 999999
+                            if rp > p_num_target:
+                                insert_at = idx_u
+                                break
+                        updated[insert_at:insert_at] = new_rows
+                        rescued_count += len(new_rows)
+
             if self._cancelled:
                 return
-            after_ao = sum(
-                1 for r in updated
-                if r.get('status') == 'ANIME_ONLY' and r.get('file_path') and os.path.abspath(r['file_path']) == target_abs
-            )
-            rescued_count = max(0, before_ao - after_ao)
-            self.rescue_ready.emit(updated, self.page_str, rescued_count)
+            self.rescue_ready.emit(updated, ("ALL" if is_all_pages else self.page_str), rescued_count)
         except Exception as e:
             import traceback
             traceback.print_exc()
@@ -16371,8 +17725,11 @@ class SubtitleAlignmentDialog(QDialog):
         saved_cfg = self._load_saved_paths()
         default_jp = initial_jp_path or saved_cfg.get("jp_path", "")
         default_ar = initial_ar_path or saved_cfg.get("ar_path", "")
+        self.show_furigana = bool(saved_cfg.get("show_furigana", True))
+        self._episode_furigana_map = {}
 
         self._setup_ui(default_jp, default_ar)
+        self._reload_episode_furigana_map(default_jp)
 
         if getattr(self.main_window, 'images_list', None):
             self._init_align_timer.start(150)
@@ -16400,6 +17757,7 @@ class SubtitleAlignmentDialog(QDialog):
             cfg["jp_path"] = self.jp_path_edit.text().strip()
             cfg["ar_path"] = self.ar_path_edit.text().strip()
             cfg["docked_mode"] = bool(getattr(self, '_is_docked', False))
+            cfg["show_furigana"] = bool(getattr(self, 'show_furigana', True))
             first_dir = os.path.dirname(os.path.abspath(self.main_window.images_list[0])) if (hasattr(self.main_window, 'images_list') and self.main_window.images_list) else ""
             if first_dir:
                 if "chapters_state" not in cfg or not isinstance(cfg["chapters_state"], dict):
@@ -16534,7 +17892,39 @@ class SubtitleAlignmentDialog(QDialog):
             b_desc = saved_bubble or (f"صفحة {saved_page}" if saved_page else "")
             self.stats_lbl.setText(f"انتقلنا إلى آخر موضع محفوظ ({b_desc})")
 
+    def sync_page_range_bounds(self, reset_values=False):
+        if not hasattr(self, 'spin_range_from') or not hasattr(self, 'spin_range_to'):
+            return
+        imgs = getattr(self.main_window, 'images_list', []) or []
+        img_sig = tuple(imgs)
+        if not imgs:
+            self._last_range_img_sig = ()
+            self.spin_range_from.setRange(1, 1)
+            self.spin_range_to.setRange(1, 1)
+            self.spin_range_from.setValue(1)
+            self.spin_range_to.setValue(1)
+            if hasattr(self, 'chk_page_range'):
+                self.chk_page_range.setChecked(False)
+                self.chk_page_range.setEnabled(False)
+            return
+        p_nums = [_page_num_from_path(fp, i) for i, fp in enumerate(imgs)]
+        min_p, max_p = min(p_nums), max(p_nums)
+        self.spin_range_from.setRange(min_p, max_p)
+        self.spin_range_to.setRange(min_p, max_p)
+        multi_pages = (len(imgs) > 1 and min_p < max_p)
+        if reset_values or getattr(self, '_last_range_img_sig', None) != img_sig:
+            self._last_range_img_sig = img_sig
+            self.spin_range_from.setValue(min_p)
+            self.spin_range_to.setValue(max_p)
+            if not multi_pages and hasattr(self, 'chk_page_range'):
+                self.chk_page_range.setChecked(False)
+        if hasattr(self, 'chk_page_range'):
+            self.chk_page_range.setEnabled(multi_pages)
+            if not multi_pages:
+                self.chk_page_range.setChecked(False)
+
     def sync_with_canvas_page(self):
+        self.sync_page_range_bounds()
         """مزامنة استوديو المطابقة فورًا مع صفحة المانغا المفتوحة حاليًا في لوحة العمل"""
         if not self.alignment_results or not hasattr(self.main_window, 'images_list') or not self.main_window.images_list:
             return
@@ -16570,7 +17960,7 @@ class SubtitleAlignmentDialog(QDialog):
             #subtitleAlignRoot {
                 background-color: #161922;
                 color: #eceff1;
-                font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif;
+                font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif;
             }
             #subtitleAlignRoot QGroupBox {
                 border: 1px solid #2d3343;
@@ -16578,7 +17968,7 @@ class SubtitleAlignmentDialog(QDialog):
                 margin-top: 10px;
                 padding-top: 10px;
                 font-weight: bold;
-                font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif;
+                font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif;
                 font-size: 13px;
                 color: #90caf9;
             }
@@ -16594,7 +17984,7 @@ class SubtitleAlignmentDialog(QDialog):
                 border: 1px solid #37474f;
                 border-radius: 5px;
                 padding: 4px 8px;
-                font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif;
+                font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif;
                 font-size: 12px;
             }
             #subtitleAlignRoot QLineEdit:focus, #subtitleAlignRoot QComboBox:focus {
@@ -16607,7 +17997,7 @@ class SubtitleAlignmentDialog(QDialog):
                 gridline-color: #2e3446;
                 border: 1px solid #2e3446;
                 border-radius: 6px;
-                font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif;
+                font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif;
                 font-size: 13px;
             }
             #subtitleAlignRoot QTableWidget::item:selected {
@@ -16617,14 +18007,14 @@ class SubtitleAlignmentDialog(QDialog):
             #subtitleAlignRoot QHeaderView::section {
                 background-color: #232838;
                 color: #90caf9;
-                font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif;
+                font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif;
                 font-weight: bold;
                 font-size: 12px;
                 padding: 6px 10px;
                 border: 1px solid #2e3446;
             }
             #subtitleAlignRoot QPushButton {
-                font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif;
+                font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif;
                 font-size: 12px;
                 font-weight: bold;
                 border-radius: 5px;
@@ -16658,11 +18048,12 @@ class SubtitleAlignmentDialog(QDialog):
         row1.setSpacing(6)
 
         lbl_jp = QLabel("اللغة الأصل:")
-        lbl_jp.setStyleSheet("color: #90caf9; font-weight: bold; font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif; font-size: 12px;")
+        lbl_jp.setStyleSheet("color: #90caf9; font-weight: bold; font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif; font-size: 12px;")
         self.jp_path_edit = QLineEdit(default_jp)
         self.jp_path_edit.setFixedHeight(28)
         self.jp_path_edit.setClearButtonEnabled(True)
-        self.jp_path_edit.setPlaceholderText("اختياري: ملف اللغة الأصل للحلقة (.srt / .ass / .txt)...")
+        self.jp_path_edit.setPlaceholderText("اختياري: ملف أو عدة ملفات للحلقة الأصل (.srt / .ass / .txt)...")
+        self.jp_path_edit.textChanged.connect(lambda _t: self._refresh_sub_path_tooltips())
 
         btn_browse_style = """
             QPushButton {
@@ -16683,24 +18074,41 @@ class SubtitleAlignmentDialog(QDialog):
         btn_browse_jp.setIcon(svg_icon("folder", "#e2e8f0", 14))
         btn_browse_jp.setIconSize(QSize(14, 14))
         btn_browse_jp.setFixedSize(30, 28)
-        btn_browse_jp.setToolTip("اختيار ملف اللغة الأصل")
+        btn_browse_jp.setToolTip("اختيار ملف أو عدة ملفات للغة الأصل")
         btn_browse_jp.setStyleSheet(btn_browse_style)
-        btn_browse_jp.clicked.connect(self._browse_jp_sub)
+        btn_browse_jp.clicked.connect(lambda: self._browse_jp_sub(append=False))
+
+        btn_add_jp = QPushButton("")
+        btn_add_jp.setIcon(svg_icon("plus", "#90caf9", 13))
+        btn_add_jp.setIconSize(QSize(13, 13))
+        btn_add_jp.setFixedSize(26, 28)
+        btn_add_jp.setToolTip("إضافة ملف حلقة إضافي (للفصول الممتدة على أكثر من حلقة)")
+        btn_add_jp.setStyleSheet(btn_browse_style)
+        btn_add_jp.clicked.connect(lambda: self._browse_jp_sub(append=True))
 
         lbl_ar = QLabel("اللغة الهدف:")
-        lbl_ar.setStyleSheet("color: #a5d6a7; font-weight: bold; font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif; font-size: 12px;")
+        lbl_ar.setStyleSheet("color: #a5d6a7; font-weight: bold; font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif; font-size: 12px;")
         self.ar_path_edit = QLineEdit(default_ar)
         self.ar_path_edit.setFixedHeight(28)
         self.ar_path_edit.setClearButtonEnabled(True)
-        self.ar_path_edit.setPlaceholderText("اختياري: ملف اللغة الهدف للحلقة (.srt / .ass / .txt)...")
+        self.ar_path_edit.setPlaceholderText("اختياري: ملف أو عدة ملفات للترجمة الهدف (.srt / .ass / .txt)...")
+        self.ar_path_edit.textChanged.connect(lambda _t: self._refresh_sub_path_tooltips())
 
         btn_browse_ar = QPushButton("")
         btn_browse_ar.setIcon(svg_icon("folder", "#e2e8f0", 14))
         btn_browse_ar.setIconSize(QSize(14, 14))
         btn_browse_ar.setFixedSize(30, 28)
-        btn_browse_ar.setToolTip("اختيار ملف اللغة الهدف")
+        btn_browse_ar.setToolTip("اختيار ملف أو عدة ملفات للغة الهدف")
         btn_browse_ar.setStyleSheet(btn_browse_style)
-        btn_browse_ar.clicked.connect(self._browse_ar_sub)
+        btn_browse_ar.clicked.connect(lambda: self._browse_ar_sub(append=False))
+
+        btn_add_ar = QPushButton("")
+        btn_add_ar.setIcon(svg_icon("plus", "#a5d6a7", 13))
+        btn_add_ar.setIconSize(QSize(13, 13))
+        btn_add_ar.setFixedSize(26, 28)
+        btn_add_ar.setToolTip("إضافة ملف حلقة إضافي (للفصول الممتدة على أكثر من حلقة)")
+        btn_add_ar.setStyleSheet(btn_browse_style)
+        btn_add_ar.clicked.connect(lambda: self._browse_ar_sub(append=True))
 
         self.btn_run_align = QPushButton("قراءة / مطابقة")
         self.btn_run_align.setIcon(svg_icon("refresh", "#ffffff", 14))
@@ -16712,7 +18120,7 @@ class SubtitleAlignmentDialog(QDialog):
             QPushButton {
                 background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #1976d2, stop:1 #1565c0);
                 color: #ffffff;
-                font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif;
+                font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif;
                 font-weight: bold;
                 font-size: 12px;
                 border: 1px solid #1e88e5;
@@ -16741,7 +18149,7 @@ class SubtitleAlignmentDialog(QDialog):
             QPushButton {
                 background-color: #2d3748;
                 color: #eceff1;
-                font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif;
+                font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif;
                 font-weight: bold;
                 font-size: 12px;
                 border: 1px solid #4a5568;
@@ -16758,22 +18166,19 @@ class SubtitleAlignmentDialog(QDialog):
 
         self.chk_page_range = QCheckBox("نطاق:")
         self.chk_page_range.setToolTip("قراءة ومطابقة نطاق صفحات محدد فقط (لحلقة أو فصل واحد داخل مجلد كبير)")
-        self.chk_page_range.setStyleSheet("color: #cfd8dc; font-weight: bold; font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif; font-size: 11px;")
+        self.chk_page_range.setStyleSheet("color: #cfd8dc; font-weight: bold; font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif; font-size: 11px;")
         self.spin_range_from = QSpinBox()
         self.spin_range_to = QSpinBox()
         for sp_r in (self.spin_range_from, self.spin_range_to):
             sp_r.setRange(1, 9999)
             configure_spinbox(sp_r, min_w=54, height=28)
             sp_r.setEnabled(False)
-        imgs_init = getattr(self.main_window, 'images_list', []) or []
-        if imgs_init:
-            p_nums_init = [_page_num_from_path(fp, i) for i, fp in enumerate(imgs_init)]
-            self.spin_range_from.setValue(min(p_nums_init))
-            self.spin_range_to.setValue(max(p_nums_init))
         lbl_range_sep = QLabel("–")
         lbl_range_sep.setStyleSheet("color: #90a4ae; font-weight: bold;")
         self.chk_page_range.toggled.connect(self.spin_range_from.setEnabled)
         self.chk_page_range.toggled.connect(self.spin_range_to.setEnabled)
+        self._last_range_img_sig = None
+        self.sync_page_range_bounds(reset_values=True)
 
         self.btn_dock_to_bottom = QPushButton("")
         self.btn_dock_to_bottom.setIcon(svg_icon("panel-bottom", "#90caf9", 15))
@@ -16799,9 +18204,12 @@ class SubtitleAlignmentDialog(QDialog):
         row1.addWidget(lbl_jp)
         row1.addWidget(self.jp_path_edit, 1)
         row1.addWidget(btn_browse_jp)
+        row1.addWidget(btn_add_jp)
         row1.addWidget(lbl_ar)
         row1.addWidget(self.ar_path_edit, 1)
         row1.addWidget(btn_browse_ar)
+        row1.addWidget(btn_add_ar)
+        self._refresh_sub_path_tooltips()
         row1.addWidget(self.chk_page_range)
         row1.addWidget(self.spin_range_from)
         row1.addWidget(lbl_range_sep)
@@ -16817,7 +18225,7 @@ class SubtitleAlignmentDialog(QDialog):
         self.row2_layout = row2
 
         self.lbl_page_f = QLabel("الصفحة:")
-        self.lbl_page_f.setStyleSheet("color: #cfd8dc; font-weight: bold; font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif; font-size: 12px;")
+        self.lbl_page_f.setStyleSheet("color: #cfd8dc; font-weight: bold; font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif; font-size: 12px;")
 
         btn_nav_style = """
             QPushButton {
@@ -16861,15 +18269,30 @@ class SubtitleAlignmentDialog(QDialog):
         self.btn_next_page.setToolTip("الصفحة التالية (PageDown / Alt+Left)")
         self.btn_next_page.clicked.connect(self._go_next_page)
 
-        self.status_filter_combo = QComboBox()
-        self.status_filter_combo.addItem("كل الفقاعات", "ALL")
-        self.status_filter_combo.addItem("الفوارق أو غير الموجودة", "DIFF_OR_MISSING")
-        self.status_filter_combo.addItem("غير الموجودة بالأنمي", "MISSING_ONLY")
-        self.status_filter_combo.addItem("المطابقة تمامًا", "EXACT_ONLY")
-        self.status_filter_combo.addItem("سطور الحلقة فقط", "ANIME_ONLY")
-        self.status_filter_combo.setMinimumWidth(140)
-        self.status_filter_combo.setFixedHeight(28)
-        self.status_filter_combo.currentIndexChanged.connect(self._apply_filters)
+        self._col_filters = {}
+        self._col_text_filters = {}
+
+        self.btn_clear_col_filters = QPushButton("مسح الفلاتر")
+        self.btn_clear_col_filters.setFixedHeight(28)
+        self.btn_clear_col_filters.setVisible(False)
+        self.btn_clear_col_filters.setToolTip("إلغاء جميع فلاتر الأعمدة النشطة")
+        self.btn_clear_col_filters.setStyleSheet("""
+            QPushButton {
+                background-color: #0c3547;
+                color: #7dd3fc;
+                font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif;
+                font-weight: bold;
+                font-size: 11px;
+                border: 1px solid #38bdf8;
+                border-radius: 5px;
+                padding: 0 8px;
+            }
+            QPushButton:hover {
+                background-color: #0369a1;
+                color: #ffffff;
+            }
+        """)
+        self.btn_clear_col_filters.clicked.connect(self._clear_all_column_filters)
 
         self.btn_toggle_anime_only = QPushButton("سطور الحلقة")
         self.btn_toggle_anime_only.setIcon(svg_icon("eye", "#ffcc80", 13))
@@ -16882,7 +18305,7 @@ class SubtitleAlignmentDialog(QDialog):
             QPushButton {
                 background-color: #1a1e27;
                 color: #78909c;
-                font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif;
+                font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif;
                 font-weight: bold;
                 font-size: 11px;
                 border: 1px solid #263238;
@@ -16906,12 +18329,12 @@ class SubtitleAlignmentDialog(QDialog):
         self.btn_rescue_page.setIconSize(QSize(13, 13))
         self.btn_rescue_page.setFixedHeight(28)
         self.btn_rescue_page.setEnabled(False)
-        self.btn_rescue_page.setToolTip("تحديد مواقع النصوص الضائعة في الصفحة المعروضة فقط")
+        self.btn_rescue_page.setToolTip("كشف النصوص المفقودة والعناوين الحرة في الصفحة الحالية أو كامل الفصل (دون المؤثرات)")
         self.btn_rescue_page.setStyleSheet("""
             QPushButton {
                 background-color: #1f3330;
                 color: #80cbc4;
-                font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif;
+                font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif;
                 font-weight: bold;
                 font-size: 11px;
                 border: 1px solid #26a69a;
@@ -16930,6 +18353,35 @@ class SubtitleAlignmentDialog(QDialog):
         """)
         self.btn_rescue_page.clicked.connect(self._run_rescue_current_page)
 
+        self.btn_autofill_short = QPushButton("ملء تلقائي")
+        self.btn_autofill_short.setIcon(svg_icon("wand", "#a5d6a7", 13))
+        self.btn_autofill_short.setIconSize(QSize(13, 13))
+        self.btn_autofill_short.setFixedHeight(28)
+        self.btn_autofill_short.setEnabled(False)
+        self.btn_autofill_short.setToolTip("ملء تلقائي للتعبيرات القصيرة المتكررة في الفقاعات الفارغة فقط (مثل: え? / なに!? / おい! / 待って! / くそっ / ん?)")
+        self.btn_autofill_short.setStyleSheet("""
+            QPushButton {
+                background-color: #1d2e22;
+                color: #a5d6a7;
+                font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif;
+                font-weight: bold;
+                font-size: 11px;
+                border: 1px solid #43a047;
+                border-radius: 5px;
+                padding: 0 7px;
+            }
+            QPushButton:hover {
+                background-color: #2e7d32;
+                color: #ffffff;
+            }
+            QPushButton:disabled {
+                background-color: #1a1e27;
+                color: #455a64;
+                border-color: #263238;
+            }
+        """)
+        self.btn_autofill_short.clicked.connect(self._run_autofill_short_expressions)
+
         self.search_edit = QLineEdit()
         self.search_edit.setFixedHeight(28)
         self.search_edit.setPlaceholderText("بحث في النص أو رقم الفقاعة...")
@@ -16937,7 +18389,7 @@ class SubtitleAlignmentDialog(QDialog):
         self.search_edit.textChanged.connect(self._apply_filters)
 
         self.stats_lbl = QLabel("جاهز.")
-        self.stats_lbl.setStyleSheet("color: #80cbc4; font-weight: bold; font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif; font-size: 11px;")
+        self.stats_lbl.setStyleSheet("color: #80cbc4; font-weight: bold; font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif; font-size: 11px;")
 
         self.btn_resume_pos = QPushButton("آخر موضع")
         self.btn_resume_pos.setIcon(svg_icon("map-pin", "#64b5f6", 13))
@@ -16948,7 +18400,7 @@ class SubtitleAlignmentDialog(QDialog):
             QPushButton {
                 background-color: #1a2733;
                 color: #64b5f6;
-                font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif;
+                font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif;
                 font-weight: bold;
                 font-size: 11px;
                 border: 1px solid #1976d2;
@@ -17046,19 +18498,35 @@ class SubtitleAlignmentDialog(QDialog):
         self.btn_api_settings.clicked.connect(self.open_api_translation_settings)
         self._refresh_api_button_state()
 
+        self.btn_toggle_furigana = QPushButton("فوريغانا")
+        self.btn_toggle_furigana.setIcon(svg_icon("type", "#38bdf8", 13))
+        self.btn_toggle_furigana.setIconSize(QSize(13, 13))
+        self.btn_toggle_furigana.setCheckable(True)
+        self.btn_toggle_furigana.setChecked(bool(getattr(self, 'show_furigana', True)))
+        self.btn_toggle_furigana.setFixedHeight(28)
+        self.btn_toggle_furigana.setToolTip("إظهار أو إخفاء الفوريغانا (نطق الكانجي) فوق النص الياباني")
+        self.btn_toggle_furigana.setStyleSheet("""
+            QPushButton { background-color: #263238; color: #cbd5e1; border: 1px solid #37474f; border-radius: 5px; padding: 0 9px; font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif; font-size: 12px; font-weight: bold; }
+            QPushButton:checked { background-color: #0c3547; color: #7dd3fc; border-color: #38bdf8; }
+            QPushButton:hover { background-color: #37474f; border-color: #546e7a; }
+        """)
+        self.btn_toggle_furigana.toggled.connect(self._on_furigana_toggled)
+
         row2.addWidget(self.lbl_page_f)
         row2.addWidget(self.btn_prev_page)
         row2.addWidget(self.page_filter_combo)
         row2.addWidget(self.btn_next_page)
         row2.addWidget(self.btn_resume_pos)
         row2.addSpacing(4)
-        row2.addWidget(self.status_filter_combo)
         row2.addWidget(self.btn_toggle_anime_only)
+        row2.addWidget(self.btn_toggle_furigana)
         row2.addWidget(self.btn_rescue_page)
+        row2.addWidget(self.btn_autofill_short)
         row2.addWidget(self.btn_api_settings)
         if creator_bridge is not None:
             creator_bridge.attach_to_alignment_dialog(self, row2)
         row2.addWidget(self.search_edit, 1)
+        row2.addWidget(self.btn_clear_col_filters)
         row2.addWidget(self.stats_lbl)
         row2.addWidget(self.dock_actions_widget)
         top_layout.addLayout(row2)
@@ -17091,7 +18559,7 @@ class SubtitleAlignmentDialog(QDialog):
                 border: 1px solid #dc2626;
                 border-radius: 4px;
                 padding: 0 10px;
-                font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif;
+                font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif;
                 font-size: 11px;
                 font-weight: bold;
             }
@@ -17137,11 +18605,12 @@ class SubtitleAlignmentDialog(QDialog):
         self.rich_delegate.commit_and_next.connect(self._advance_to_next_row_after_enter)
         self.table.setItemDelegate(self.rich_delegate)
 
-        header = self.table.horizontalHeader()
+        header = FilterableHeaderView([0, 1, 2, 3, 4], self.table)
+        self.table.setHorizontalHeader(header)
         header.setDefaultAlignment(Qt.AlignCenter)
         header.setMinimumSectionSize(24)
         header.setSectionResizeMode(0, QHeaderView.Interactive)
-        self.table.setColumnWidth(0, 85)
+        self.table.setColumnWidth(0, 96)
         header.setSectionResizeMode(1, QHeaderView.Interactive)
         header.setSectionResizeMode(2, QHeaderView.Interactive)
         header.setSectionResizeMode(3, QHeaderView.Stretch)
@@ -17149,6 +18618,7 @@ class SubtitleAlignmentDialog(QDialog):
         self.table.setColumnWidth(4, 138)
         self.table.setColumnWidth(1, 290)
         self.table.setColumnWidth(2, 290)
+        header.filter_clicked.connect(self._open_column_filter_menu)
 
         self._last_selected_row = 0
         self.table.installEventFilter(self)
@@ -17175,7 +18645,7 @@ class SubtitleAlignmentDialog(QDialog):
             QPushButton {
                 background-color: #263238;
                 color: #cfd8dc;
-                font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif;
+                font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif;
                 font-weight: bold;
                 font-size: 12px;
                 border: 1px solid #37474f;
@@ -17198,7 +18668,7 @@ class SubtitleAlignmentDialog(QDialog):
             QCheckBox {
                 background-color: #1e2630;
                 color: #cfd8dc;
-                font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif;
+                font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif;
                 font-weight: bold;
                 font-size: 12px;
                 border: 1px solid #37474f;
@@ -17229,7 +18699,7 @@ class SubtitleAlignmentDialog(QDialog):
             QCheckBox {
                 background-color: #1e2630;
                 color: #cfd8dc;
-                font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif;
+                font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif;
                 font-weight: bold;
                 font-size: 12px;
                 border: 1px solid #37474f;
@@ -17268,7 +18738,7 @@ class SubtitleAlignmentDialog(QDialog):
             QPushButton {
                 background: #1e2630;
                 color: #546e7a;
-                font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif;
+                font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif;
                 font-weight: bold;
                 font-size: 12px;
                 border: 1px solid #263238;
@@ -17296,7 +18766,7 @@ class SubtitleAlignmentDialog(QDialog):
             QPushButton {
                 background: #1e2630;
                 color: #546e7a;
-                font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif;
+                font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif;
                 font-weight: bold;
                 font-size: 12px;
                 border: 1px solid #263238;
@@ -17324,7 +18794,7 @@ class SubtitleAlignmentDialog(QDialog):
             QPushButton {
                 background: #1e2630;
                 color: #546e7a;
-                font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif;
+                font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif;
                 font-weight: bold;
                 font-size: 12px;
                 border: 1px solid #263238;
@@ -17352,7 +18822,7 @@ class SubtitleAlignmentDialog(QDialog):
             QPushButton {
                 background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #1565c0, stop:1 #0d47a1);
                 color: #ffffff;
-                font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif;
+                font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif;
                 font-weight: bold;
                 font-size: 12px;
                 border: 1px solid #1976d2;
@@ -17378,7 +18848,7 @@ class SubtitleAlignmentDialog(QDialog):
         main_layout.addWidget(self.bottom_bar_widget)
 
         self.hint_lbl = QLabel("الفوارق بالأحمر  •  Ctrl+C أو نقر مزدوج لنسخ نص الأصل  •  النقر لإبراز الفقاعة")
-        self.hint_lbl.setStyleSheet("color: #90a4ae; font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif; font-size: 11px;")
+        self.hint_lbl.setStyleSheet("color: #90a4ae; font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif; font-size: 11px;")
         main_layout.addWidget(self.hint_lbl)
 
         # اختصارات لوحة المفاتيح للحفظ الفوري من داخل نافذة المطابقة المنبثقة
@@ -17468,8 +18938,7 @@ class SubtitleAlignmentDialog(QDialog):
             for chk in (self.chk_apply_bleach, self.chk_apply_typeset):
                 chk.setFixedHeight(28)
             self.page_filter_combo.setMinimumWidth(78)
-            self.status_filter_combo.setMinimumWidth(115)
-            self.table.setColumnWidth(0, 76)
+            self.table.setColumnWidth(0, 80)
             self.table.setColumnWidth(4, 86)
             self.table.setColumnWidth(1, 220)
             self.table.setColumnWidth(2, 220)
@@ -17508,8 +18977,7 @@ class SubtitleAlignmentDialog(QDialog):
             for chk in (self.chk_apply_bleach, self.chk_apply_typeset):
                 chk.setFixedHeight(32)
             self.page_filter_combo.setMinimumWidth(92)
-            self.status_filter_combo.setMinimumWidth(140)
-            self.table.setColumnWidth(0, 85)
+            self.table.setColumnWidth(0, 96)
             self.table.setColumnWidth(4, 138)
             self.table.setColumnWidth(1, 290)
             self.table.setColumnWidth(2, 290)
@@ -17732,8 +19200,10 @@ class SubtitleAlignmentDialog(QDialog):
                 if idx >= 0:
                     self.page_filter_combo.setCurrentIndex(idx)
             if self.table.isRowHidden(target_row):
-                if hasattr(self, 'status_filter_combo') and self.status_filter_combo.currentIndex() != 0:
-                    self.status_filter_combo.setCurrentIndex(0)
+                if self._col_filters or self._col_text_filters:
+                    self._col_filters.clear()
+                    self._col_text_filters.clear()
+                    self._apply_filters()
                 if (
                     self.table.isRowHidden(target_row)
                     and rec.get('status') == 'ANIME_ONLY'
@@ -17936,22 +19406,72 @@ class SubtitleAlignmentDialog(QDialog):
             target_page_override="ALL",
         )
 
-    def _browse_jp_sub(self):
-        path, _ = QFileDialog.getOpenFileName(
-            self, "اختر ملف اللغة الأصل للحلقة", self.jp_path_edit.text().strip() or "",
-            "ملفات الترجمة (*.srt *.ass *.ssa *.txt);;كل الملفات (*.*)"
-        )
-        if path:
-            self.jp_path_edit.setText(path)
-            self._save_paths()
+    def _refresh_sub_path_tooltips(self):
+        for edit, label in (
+            (getattr(self, "jp_path_edit", None), "ملفات اللغة الأصل"),
+            (getattr(self, "ar_path_edit", None), "ملفات اللغة الهدف"),
+        ):
+            if edit is None:
+                continue
+            paths = split_subtitle_paths(edit.text())
+            if not paths:
+                edit.setToolTip("")
+            elif len(paths) == 1:
+                edit.setToolTip(paths[0])
+            else:
+                lines = [f"{label} ({len(paths)}):"] + [f"{i}. {os.path.basename(p)}" for i, p in enumerate(paths, 1)]
+                edit.setToolTip("\n".join(lines))
 
-    def _browse_ar_sub(self):
-        path, _ = QFileDialog.getOpenFileName(
-            self, "اختر ملف اللغة الهدف للحلقة", self.ar_path_edit.text().strip() or "",
-            "ملفات الترجمة (*.srt *.ass *.ssa *.txt);;كل الملفات (*.*)"
-        )
-        if path:
-            self.ar_path_edit.setText(path)
+    def _browse_jp_sub(self, append=False):
+        existing = split_subtitle_paths(self.jp_path_edit.text().strip())
+        cur_hint = existing[-1] if existing else ""
+        start_dir = get_last_dialog_dir("scripts", cur_hint)
+        title = "إضافة ملف أو عدة ملفات للغة الأصل" if append else "اختر ملفًا أو عدة ملفات للغة الأصل"
+        paths = pick_open_files(self, title, start_dir, extensions=(".srt", ".ass", ".ssa", ".txt"))
+        if paths:
+            remember_dialog_dir("scripts", paths[-1])
+            combined = join_subtitle_paths(existing + paths) if append else join_subtitle_paths(paths)
+            self.jp_path_edit.setText(combined)
+            self._reload_episode_furigana_map(combined)
+            self._save_paths()
+            self._refresh_all_row_heights()
+            self.table.viewport().update()
+
+    def _reload_episode_furigana_map(self, jp_path=None):
+        p = (jp_path if jp_path is not None else self.jp_path_edit.text()).strip()
+        if extract_episode_furigana_map is not None and _has_valid_subtitle_spec(p):
+            try:
+                self._episode_furigana_map = extract_episode_furigana_map(p)
+            except Exception:
+                self._episode_furigana_map = {}
+        else:
+            self._episode_furigana_map = {}
+
+    def _on_furigana_toggled(self, checked):
+        self.show_furigana = bool(checked)
+        if self.show_furigana and not getattr(self, '_episode_furigana_map', None):
+            self._reload_episode_furigana_map()
+        self._save_paths()
+        self._refresh_all_row_heights()
+        if hasattr(self, 'table'):
+            self.table.viewport().update()
+
+    def _refresh_all_row_heights(self):
+        if not hasattr(self, 'table') or not getattr(self, 'alignment_results', None):
+            return
+        for r_idx in range(len(self.alignment_results)):
+            self._update_row_height(r_idx)
+
+    def _browse_ar_sub(self, append=False):
+        existing = split_subtitle_paths(self.ar_path_edit.text().strip())
+        cur_hint = existing[-1] if existing else ""
+        start_dir = get_last_dialog_dir("scripts", cur_hint)
+        title = "إضافة ملف أو عدة ملفات للغة الهدف" if append else "اختر ملفًا أو عدة ملفات للغة الهدف"
+        paths = pick_open_files(self, title, start_dir, extensions=(".srt", ".ass", ".ssa", ".txt"))
+        if paths:
+            remember_dialog_dir("scripts", paths[-1])
+            combined = join_subtitle_paths(existing + paths) if append else join_subtitle_paths(paths)
+            self.ar_path_edit.setText(combined)
             self._save_paths()
 
     def _save_alignment_cache(self):
@@ -17965,9 +19485,10 @@ class SubtitleAlignmentDialog(QDialog):
             align_cache_path = os.path.join(first_dir, ".cleanmanga_sub_align_cache.json")
             jp_path = self.jp_path_edit.text().strip()
             ar_path = self.ar_path_edit.text().strip()
-            jp_mtime = os.path.getmtime(jp_path) if os.path.exists(jp_path) else 0.0
-            ar_mtime = os.path.getmtime(ar_path) if os.path.exists(ar_path) else 0.0
+            jp_mtime = _subtitle_spec_mtime(jp_path)
+            ar_mtime = _subtitle_spec_mtime(ar_path)
             _write_json_atomic(align_cache_path, {
+                "aligner_version": 9,
                 "jp_sub_path": jp_path,
                 "ar_sub_path": ar_path,
                 "jp_mtime": jp_mtime,
@@ -18007,7 +19528,7 @@ class SubtitleAlignmentDialog(QDialog):
 
         jp_path = self.jp_path_edit.text().strip()
         ar_path = self.ar_path_edit.text().strip()
-        has_valid_subs = bool(jp_path and os.path.exists(jp_path) and ar_path and os.path.exists(ar_path))
+        has_valid_subs = bool(_has_valid_subtitle_spec(jp_path) and _has_valid_subtitle_spec(ar_path))
         if not has_valid_subs:
             jp_path = ""
             ar_path = ""
@@ -18102,6 +19623,8 @@ class SubtitleAlignmentDialog(QDialog):
             self.btn_dock_realign.setEnabled(False)
         if hasattr(self, 'btn_rescue_page'):
             self.btn_rescue_page.setEnabled(False)
+        if hasattr(self, 'btn_autofill_short'):
+            self.btn_autofill_short.setEnabled(False)
         if has_valid_subs:
             self.stats_lbl.setText("جارٍ المطابقة مع حفظ التعديلات..." if preserve_user_edits else "جارٍ المطابقة الكاملة...")
         else:
@@ -18162,6 +19685,8 @@ class SubtitleAlignmentDialog(QDialog):
             self.btn_dock_realign.setEnabled(True)
         if hasattr(self, 'btn_rescue_page'):
             self.btn_rescue_page.setEnabled(bool(getattr(self, 'alignment_results', None)))
+        if hasattr(self, 'btn_autofill_short'):
+            self.btn_autofill_short.setEnabled(bool(getattr(self, 'alignment_results', None)))
         btn_ch = getattr(self, '_btn_creator_chapter_align', None)
         if btn_ch is not None:
             btn_ch.setEnabled(True)
@@ -18179,43 +19704,98 @@ class SubtitleAlignmentDialog(QDialog):
         self.progress_bar.setFormat(f"{msg} (%p%)")
         self.stats_lbl.setText(msg)
 
+    def _run_autofill_short_expressions(self):
+        """ملء الفقاعات الفارغة ذات التعبيرات القصيرة المتكررة بضغطة واحدة."""
+        if match_autofill_short_expression is None or not getattr(self, 'alignment_results', None):
+            return
+        p_filter = self.page_filter_combo.currentData() if hasattr(self, 'page_filter_combo') else "ALL"
+        filled_cnt = 0
+        self._updating_table = True
+        try:
+            for row_idx, r in enumerate(self.alignment_results):
+                if r.get('status') == 'ANIME_ONLY':
+                    continue
+                if p_filter not in (None, "ALL") and str(r.get('page')) != str(p_filter):
+                    continue
+                if (r.get('anime_ar') or '').strip():
+                    continue
+                fill_ar = match_autofill_short_expression(r.get('manga_jp') or '')
+                if not fill_ar:
+                    continue
+                r['anime_ar'] = fill_ar
+                r['user_edited'] = True
+                r['auto_filled_expr'] = True
+                self.table.removeCellWidget(row_idx, 3)
+                it_ar = self.table.item(row_idx, 3)
+                if it_ar is not None:
+                    it_ar.setText(fill_ar)
+                    it_ar.setData(Qt.UserRole + 2, True)
+                    it_ar.setToolTip("✓ تعبئة تلقائية لتعبير قصير (يمكنك تعديله بحرية)")
+                self._update_row_height(row_idx)
+                filled_cnt += 1
+        finally:
+            self._updating_table = False
+
+        if filled_cnt > 0:
+            self._save_alignment_cache()
+            self._update_stats_summary()
+            QMessageBox.information(self, "ملء تلقائي", f"مُلئت {filled_cnt} فقاعةً قصيرةً تلقائيًّا.")
+        else:
+            QMessageBox.information(self, "ملء تلقائي", "لا توجد فقاعات فارغة مطابقة لقائمة التعبيرات القصيرة.")
+
     def _run_rescue_current_page(self):
-        if not self.alignment_results:
-            return
-        active_page = self._resolve_active_page_str()
-        if not active_page:
-            QMessageBox.information(self, "تنبيه", "اختر صفحة من الفلتر أو من الجدول أولًا.")
-            return
-        target_fp = next(
-            (r.get('file_path') for r in self.alignment_results if str(r.get('page')) == str(active_page) and r.get('file_path')),
-            None
-        )
-        if not target_fp and isinstance(getattr(self, 'page_meta', None), dict):
+        p_filter = self.page_filter_combo.currentData() if hasattr(self, 'page_filter_combo') else "ALL"
+        all_imgs = list(getattr(self.main_window, 'images_list', None) or [])
+        if p_filter == "ALL":
+            if not all_imgs:
+                QMessageBox.information(self, "تنبيه", "افتح مجلد صور الفصل أولًا.")
+                return
+            self._set_progress_visible(True, cancellable=True)
+            self.progress_bar.setRange(0, max(1, len(all_imgs)))
+            self.progress_bar.setValue(0)
+            self.btn_run_align.setEnabled(False)
+            self.btn_reocr.setEnabled(False)
+            self.btn_rescue_page.setEnabled(False)
+            if hasattr(self, 'btn_autofill_short'):
+                self.btn_autofill_short.setEnabled(False)
+            self.stats_lbl.setText("جارٍ كشف النصوص المفقودة والعناوين الحرة في كامل الفصل...")
+            rw = SinglePageRescueWorker(self.alignment_results, None, "ALL", all_images_list=all_imgs, parent=self)
+        else:
+            active_page = self._resolve_active_page_str()
+            if not active_page:
+                QMessageBox.information(self, "تنبيه", "اختر صفحة من الفلتر أو من الجدول أولًا.")
+                return
             target_fp = next(
-                (fp_m for fp_m, meta in self.page_meta.items() if isinstance(meta, dict) and str(meta.get('p_num')) == str(active_page)),
+                (r.get('file_path') for r in self.alignment_results if str(r.get('page')) == str(active_page) and r.get('file_path')),
                 None
             )
-        if not target_fp:
-            self.stats_lbl.setText(f"لا يوجد مسار صورة للصفحة {active_page}.")
-            return
-        target_abs = os.path.abspath(target_fp)
-        has_ao = any(
-            r.get('status') == 'ANIME_ONLY' and r.get('file_path') and os.path.abspath(r['file_path']) == target_abs
-            for r in self.alignment_results
-        )
-        if not has_ao:
-            self.stats_lbl.setText(f"لا توجد نصوص ضائعة في ص {active_page}.")
-            return
+            if not target_fp and isinstance(getattr(self, 'page_meta', None), dict):
+                target_fp = next(
+                    (fp_m for fp_m, meta in self.page_meta.items() if isinstance(meta, dict) and str(meta.get('p_num')) == str(active_page)),
+                    None
+                )
+            if not target_fp and all_imgs:
+                for idx_fp, fp_cand in enumerate(all_imgs):
+                    nums = re.findall(r'\d+', os.path.splitext(os.path.basename(fp_cand))[0])
+                    p_cand = str(int(nums[-1]) if nums else (idx_fp + 1))
+                    if p_cand == str(active_page):
+                        target_fp = fp_cand
+                        break
+            if not target_fp:
+                self.stats_lbl.setText(f"لا يوجد مسار صورة للصفحة {active_page}.")
+                return
 
-        self._set_progress_visible(True, cancellable=True)
-        self.progress_bar.setRange(0, 1)
-        self.progress_bar.setValue(0)
-        self.btn_run_align.setEnabled(False)
-        self.btn_reocr.setEnabled(False)
-        self.btn_rescue_page.setEnabled(False)
-        self.stats_lbl.setText(f"جارٍ كشف النصوص المفقودة في ص {active_page}...")
+            self._set_progress_visible(True, cancellable=True)
+            self.progress_bar.setRange(0, 1)
+            self.progress_bar.setValue(0)
+            self.btn_run_align.setEnabled(False)
+            self.btn_reocr.setEnabled(False)
+            self.btn_rescue_page.setEnabled(False)
+            if hasattr(self, 'btn_autofill_short'):
+                self.btn_autofill_short.setEnabled(False)
+            self.stats_lbl.setText(f"جارٍ كشف النصوص المفقودة في ص {active_page}...")
+            rw = SinglePageRescueWorker(self.alignment_results, target_fp, active_page, parent=self)
 
-        rw = SinglePageRescueWorker(self.alignment_results, target_fp, active_page, parent=self)
         rw._gen = getattr(self, '_chapter_switch_generation', 0)
         self._active_workers.append(rw)
 
@@ -18243,21 +19823,30 @@ class SubtitleAlignmentDialog(QDialog):
         self.btn_run_align.setEnabled(True)
         self.btn_reocr.setEnabled(True)
         self.btn_rescue_page.setEnabled(bool(updated_results))
+        if hasattr(self, 'btn_autofill_short'):
+            self.btn_autofill_short.setEnabled(bool(updated_results))
         before_results = copy.deepcopy(self.alignment_results) if (rescued_count > 0 and self.alignment_results) else None
         self.alignment_results = list(updated_results or [])
         self._populate_table()
         self._apply_filters()
         self._save_alignment_cache()
+        is_all = (page_str == "ALL")
         if before_results is not None:
             self._record_full_results_undo(
                 before_results,
                 copy.deepcopy(self.alignment_results),
-                desc=f"إنقاذ نصوص مفقودة في ص {page_str}"
+                desc=("إنقاذ نصوص مفقودة في كامل الفصل" if is_all else f"إنقاذ نصوص مفقودة في ص {page_str}")
             )
         if rescued_count > 0:
-            self.stats_lbl.setText(f"✓ ص {page_str}: عُثر على {rescued_count} نص مفقود.")
+            if is_all:
+                self.stats_lbl.setText(f"✓ كامل الفصل: عُثر على {rescued_count} نص مفقود.")
+            else:
+                self.stats_lbl.setText(f"✓ ص {page_str}: عُثر على {rescued_count} نص مفقود.")
         else:
-            self.stats_lbl.setText(f"لم يُعثر على نصوص إضافية في ص {page_str}.")
+            if is_all:
+                self.stats_lbl.setText("لم يُعثر على نصوص إضافية في الفصل.")
+            else:
+                self.stats_lbl.setText(f"لم يُعثر على نصوص إضافية في ص {page_str}.")
 
     def _on_worker_error(self, err_msg):
         sender_w = self.sender()
@@ -18273,6 +19862,8 @@ class SubtitleAlignmentDialog(QDialog):
             self.btn_dock_realign.setEnabled(True)
         if hasattr(self, 'btn_rescue_page'):
             self.btn_rescue_page.setEnabled(bool(self.alignment_results))
+        if hasattr(self, 'btn_autofill_short'):
+            self.btn_autofill_short.setEnabled(bool(self.alignment_results))
         btn_ch = getattr(self, '_btn_creator_chapter_align', None)
         if btn_ch is not None:
             btn_ch.setEnabled(True)
@@ -18302,6 +19893,7 @@ class SubtitleAlignmentDialog(QDialog):
             if cur_ch_dir and w_dir and os.path.abspath(w_dir) != cur_ch_dir:
                 return
         self._results_chapter_dir = cur_ch_dir
+        self._reload_episode_furigana_map()
         import copy
         self._set_progress_visible(False)
         self.btn_run_align.setEnabled(True)
@@ -18315,6 +19907,8 @@ class SubtitleAlignmentDialog(QDialog):
         self.alignment_results = list(results or [])
         if hasattr(self, 'btn_rescue_page'):
             self.btn_rescue_page.setEnabled(bool(self.alignment_results))
+        if hasattr(self, 'btn_autofill_short'):
+            self.btn_autofill_short.setEnabled(bool(self.alignment_results))
         self.page_meta = dict(page_meta or {})
         if before_results is not None and before_results != self.alignment_results:
             self._record_full_results_undo(
@@ -18335,7 +19929,6 @@ class SubtitleAlignmentDialog(QDialog):
         saved_pos = self._load_saved_position()
         saved_page = str(saved_pos.get('page') or '')
         saved_row = saved_pos.get('row')
-        saved_bubble = str(saved_pos.get('bubble') or '')
 
         # تحديث قائمة الصفحات في الفلتر
         self.page_filter_combo.blockSignals(True)
@@ -18517,6 +20110,9 @@ class SubtitleAlignmentDialog(QDialog):
             elif status == 'MANGA_ONLY':
                 score_str = "غير موجود في الأنمي"
                 score_col = QColor("#ff5252")
+            elif r.get('is_namecard_match'):
+                score_str = "بطاقة محاكاة"
+                score_col = QColor("#80cbc4")
             else:
                 score_str = f"{score:.1f}%"
                 score_col = QColor("#69f0ae") if score >= 88.0 else (QColor("#ffd740") if score >= 70.0 else QColor("#ff8a65"))
@@ -18551,7 +20147,29 @@ class SubtitleAlignmentDialog(QDialog):
         lines_cnt = max(lines_mjp, lines_ajp, lines_ar)
 
         # ارتفاع الأساس لسطر واحد هو 46 بكسل، وكل سطر إضافي يزيد 20 بكسل بدقة متناهية
-        self.table.setRowHeight(row_idx, max(46, min(160, 46 + (lines_cnt - 1) * 20)))
+        row_h = max(46, min(160, 46 + (lines_cnt - 1) * 20))
+        if (
+            getattr(self, 'show_furigana', False)
+            and build_furigana_runs is not None
+            and hasattr(self, 'table')
+            and (re.search(r'[\u4e00-\u9fff々〆ヶ]', m_jp) or re.search(r'[\u4e00-\u9fff々〆ヶ]', a_jp))
+        ):
+            base_f = QFont("Noto Sans CJK JP")
+            base_f.setPixelSize(14)
+            ruby_f = QFont("Noto Sans CJK JP")
+            ruby_f.setPixelSize(9)
+            ruby_f.setWeight(QFont.DemiBold)
+            ep_furi = getattr(self, '_episode_furigana_map', None)
+            if m_jp and m_jp != '—' and re.search(r'[\u4e00-\u9fff々〆ヶ]', m_jp):
+                w1 = max(80.0, float(self.table.columnWidth(1)) - 16.0)
+                r1 = build_furigana_runs(m_jp, None, ep_furi, pair_text=(a_jp if (a_jp and a_jp != '—') else None))
+                row_h = max(row_h, measure_furigana_height(r1, w1, base_f, ruby_f, pad_v=10))
+            if a_jp and a_jp != '—' and re.search(r'[\u4e00-\u9fff々〆ヶ]', a_jp):
+                w2 = max(80.0, float(self.table.columnWidth(2)) - 16.0)
+                r2 = build_furigana_runs(a_jp, None, ep_furi)
+                row_h = max(row_h, measure_furigana_height(r2, w2, base_f, ruby_f, pad_v=10))
+            row_h = min(240, max(54, row_h))
+        self.table.setRowHeight(row_idx, row_h)
 
     def _refresh_api_button_state(self):
         if not hasattr(self, "btn_api_settings"):
@@ -18573,7 +20191,7 @@ class SubtitleAlignmentDialog(QDialog):
                 QPushButton {
                     background-color: #182b20;
                     color: #a5d6a7;
-                    font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif;
+                    font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif;
                     font-weight: bold;
                     font-size: 11px;
                     border: 1px solid #43a047;
@@ -18591,7 +20209,7 @@ class SubtitleAlignmentDialog(QDialog):
                 QPushButton {
                     background-color: #1a1e27;
                     color: #90a4ae;
-                    font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif;
+                    font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif;
                     font-weight: bold;
                     font-size: 11px;
                     border: 1px solid #37474f;
@@ -19127,7 +20745,7 @@ class SubtitleAlignmentDialog(QDialog):
             QMenu {
                 background-color: #1e222d;
                 color: #ffffff;
-                font-family: 'Bahij Nassim', 'Bahij TheSansArabic', sans-serif;
+                font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif;
                 font-size: 13px;
                 border: 1px solid #37474f;
                 padding: 4px;
@@ -19845,11 +21463,204 @@ class SubtitleAlignmentDialog(QDialog):
         self.main_window.all_pages_typeset_progress_lbl.setVisible(True)
 
     def _on_toggle_anime_only(self, checked):
-        if not checked and hasattr(self, 'status_filter_combo') and self.status_filter_combo.currentData() == "ANIME_ONLY":
-            self.status_filter_combo.blockSignals(True)
-            self.status_filter_combo.setCurrentIndex(0)
-            self.status_filter_combo.blockSignals(False)
+        if not checked:
+            for col_k in list(self._col_filters.keys()):
+                if self._col_filters.get(col_k) == "ANIME_ONLY":
+                    self._col_filters.pop(col_k, None)
         self._apply_filters()
+
+    def _clear_all_column_filters(self):
+        self._col_filters.clear()
+        self._col_text_filters.clear()
+        self._apply_filters()
+
+    def _set_col_filter(self, col_idx, val):
+        if not val or val == "ALL":
+            self._col_filters.pop(col_idx, None)
+        else:
+            self._col_filters[col_idx] = val
+            if val == "ANIME_ONLY" and hasattr(self, 'btn_toggle_anime_only') and not self.btn_toggle_anime_only.isChecked():
+                self.btn_toggle_anime_only.blockSignals(True)
+                self.btn_toggle_anime_only.setChecked(True)
+                self.btn_toggle_anime_only.blockSignals(False)
+        self._apply_filters()
+
+    def _set_col_text_filter(self, col_idx, text):
+        t = (text or "").strip()
+        if not t:
+            self._col_text_filters.pop(col_idx, None)
+        else:
+            self._col_text_filters[col_idx] = t
+        self._apply_filters()
+
+    def _row_matches_col_filter(self, r, col_idx, val):
+        if not val or val == "ALL":
+            return True
+        st = r.get('status', 'MATCHED')
+        has_d = bool(r.get('has_diff', False))
+        score = float(r.get('score', 0.0) or 0.0)
+        m_jp = (r.get('manga_jp') or '').strip()
+        a_jp = (r.get('anime_jp') or '').strip()
+        ar_now = (r.get('anime_ar') or '').strip()
+        is_free = bool(r.get('is_free_text'))
+        is_rescued = str(r.get('bubble_idx', '')).startswith('مكتشفة')
+        is_user_ed = _is_preserved_user_edit(r)
+
+        if col_idx == 0:
+            if val == "MANGA_BUBBLES":
+                return st != 'ANIME_ONLY' and not is_free
+            if val == "FREE_TEXT":
+                return is_free
+            if val == "RESCUED":
+                return is_rescued
+            if val == "ANIME_ONLY":
+                return st == 'ANIME_ONLY'
+        elif col_idx == 1:
+            if val == "HAS_TEXT":
+                return st != 'ANIME_ONLY' and bool(m_jp)
+            if val == "EMPTY":
+                return st == 'ANIME_ONLY' or not m_jp
+            if val == "HAS_DIFF":
+                return st == 'MATCHED' and has_d
+        elif col_idx == 2:
+            if val == "IN_ANIME":
+                return st != 'MANGA_ONLY' and bool(a_jp)
+            if val == "NOT_IN_ANIME":
+                return st == 'MANGA_ONLY' or not a_jp
+            if val == "ANIME_ONLY":
+                return st == 'ANIME_ONLY'
+        elif col_idx == 3:
+            if val == "TRANSLATED":
+                return bool(ar_now)
+            if val == "EMPTY":
+                return st != 'ANIME_ONLY' and not ar_now
+            if val == "USER_EDITED":
+                return is_user_ed
+            if val == "AUTO_ONLY":
+                return bool(ar_now) and not is_user_ed
+        elif col_idx == 4:
+            if val == "EXACT_100":
+                return st == 'MATCHED' and not has_d and score >= 99.9
+            if val == "GTE_85":
+                return st == 'MATCHED' and score >= 85.0
+            if val == "LT_85":
+                return st == 'MATCHED' and score < 85.0
+            if val == "LT_70":
+                return st == 'MATCHED' and score < 70.0
+            if val == "LT_60":
+                return st == 'MATCHED' and score < 60.0
+            if val == "DIFF_OR_MISSING":
+                return st != 'ANIME_ONLY' and (has_d or st == 'MANGA_ONLY' or not ar_now)
+            if val == "MISSING_ONLY":
+                return st == 'MANGA_ONLY'
+            if val == "ANIME_ONLY":
+                return st == 'ANIME_ONLY'
+        return True
+
+    def _get_col_filter_label(self, col_idx, val):
+        labels = {
+            0: {
+                "MANGA_BUBBLES": "فقاعات المانغا",
+                "FREE_TEXT": "نصوص حرة",
+                "RESCUED": "مكتشفة",
+                "ANIME_ONLY": "سطور الحلقة",
+            },
+            1: {
+                "HAS_TEXT": "يحتوي على نص",
+                "EMPTY": "فارغ",
+                "HAS_DIFF": "بها فوارق",
+            },
+            2: {
+                "IN_ANIME": "موجود بالحلقة",
+                "NOT_IN_ANIME": "غير موجود",
+                "ANIME_ONLY": "غير مربوطة",
+            },
+            3: {
+                "TRANSLATED": "مترجمة",
+                "EMPTY": "فارغة",
+                "USER_EDITED": "معدّلة يدويًّا",
+                "AUTO_ONLY": "تلقائية",
+            },
+            4: {
+                "EXACT_100": "100%",
+                "GTE_85": "من 85% فأكثر",
+                "LT_85": "أقل من 85%",
+                "LT_70": "أقل من 70%",
+                "LT_60": "أقل من 60%",
+                "DIFF_OR_MISSING": "فوارق/مفقود",
+                "MISSING_ONLY": "غير موجودة",
+                "ANIME_ONLY": "من الحلقة",
+            },
+        }
+        return labels.get(col_idx, {}).get(val, str(val))
+
+    def _open_column_filter_menu(self, col_idx, anchor):
+        p_filter = self.page_filter_combo.currentData() if hasattr(self, 'page_filter_combo') else "ALL"
+        base_rows = [
+            r for r in self.alignment_results
+            if not (p_filter and p_filter != "ALL" and str(r.get('page')) != str(p_filter))
+        ]
+        cur_val = self._col_filters.get(col_idx, "ALL")
+        cur_txt = self._col_text_filters.get(col_idx, "")
+
+        def _cnt(v):
+            return sum(1 for r in base_rows if self._row_matches_col_filter(r, col_idx, v))
+
+        col_specs = {
+            0: ("تصفية: الفقاعة", [
+                ("ALL", "كل الفقاعات", len(base_rows)),
+                ("MANGA_BUBBLES", "فقاعات المانغا فقط", _cnt("MANGA_BUBBLES")),
+                ("FREE_TEXT", "النصوص الحرة فقط", _cnt("FREE_TEXT")),
+                ("RESCUED", "الفقاعات المكتشفة", _cnt("RESCUED")),
+                ("ANIME_ONLY", "سطور الحلقة فقط", _cnt("ANIME_ONLY")),
+            ], False),
+            1: ("تصفية: نص الفقاعة (الأصل)", [
+                ("ALL", "الكل", len(base_rows)),
+                ("HAS_TEXT", "يحتوي على نص", _cnt("HAS_TEXT")),
+                ("EMPTY", "فارغ / بدون نص", _cnt("EMPTY")),
+                ("HAS_DIFF", "بها فوارق عن الحلقة", _cnt("HAS_DIFF")),
+            ], True),
+            2: ("تصفية: نص الحلقة (الأصل)", [
+                ("ALL", "الكل", len(base_rows)),
+                ("IN_ANIME", "موجود في الحلقة", _cnt("IN_ANIME")),
+                ("NOT_IN_ANIME", "غير موجود في الحلقة", _cnt("NOT_IN_ANIME")),
+                ("ANIME_ONLY", "سطور الحلقة غير المربوطة", _cnt("ANIME_ONLY")),
+            ], True),
+            3: ("تصفية: الترجمة (الهدف)", [
+                ("ALL", "الكل", len(base_rows)),
+                ("TRANSLATED", "مترجمة (ممتلئة)", _cnt("TRANSLATED")),
+                ("EMPTY", "ناقصة / فارغة", _cnt("EMPTY")),
+                ("USER_EDITED", "معدّلة يدويًّا فقط", _cnt("USER_EDITED")),
+                ("AUTO_ONLY", "تلقائية (غير معدّلة)", _cnt("AUTO_ONLY")),
+            ], True),
+            4: ("تصفية: نسبة التطابق", [
+                ("ALL", "الكل", len(base_rows)),
+                ("EXACT_100", "مطابقة تامة (100%)", _cnt("EXACT_100")),
+                ("GTE_85", "من 85% فأكثر", _cnt("GTE_85")),
+                ("LT_85", "أقل من 85%", _cnt("LT_85")),
+                ("LT_70", "أقل من 70%", _cnt("LT_70")),
+                ("LT_60", "أقل من 60%", _cnt("LT_60")),
+                (None, "", None),
+                ("DIFF_OR_MISSING", "فوارق أو غير موجودة بالأنمي", _cnt("DIFF_OR_MISSING")),
+                ("MISSING_ONLY", "غير موجودة بالأنمي", _cnt("MISSING_ONLY")),
+                ("ANIME_ONLY", "من الحلقة فقط", _cnt("ANIME_ONLY")),
+            ], False),
+        }
+        if col_idx not in col_specs:
+            return
+        title, options, has_text = col_specs[col_idx]
+        show_column_filter_menu(
+            self,
+            anchor,
+            title=title,
+            options=options,
+            current_value=cur_val,
+            on_select=lambda v, c=col_idx: self._set_col_filter(c, v),
+            text_filter=cur_txt if has_text else None,
+            on_text_change=(lambda t, c=col_idx: self._set_col_text_filter(c, t)) if has_text else None,
+            show_reset_all=bool(self._col_filters or self._col_text_filters),
+            on_reset_all=self._clear_all_column_filters,
+        )
 
     def _update_anime_only_toggle_label(self):
         if not hasattr(self, 'btn_toggle_anime_only'):
@@ -19880,14 +21691,34 @@ class SubtitleAlignmentDialog(QDialog):
 
     def _apply_filters(self):
         p_filter = self.page_filter_combo.currentData()
-        s_filter = self.status_filter_combo.currentData()
         q = self.search_edit.text().strip().lower()
 
-        if s_filter == "ANIME_ONLY" and hasattr(self, 'btn_toggle_anime_only') and not self.btn_toggle_anime_only.isChecked():
+        if any(v == "ANIME_ONLY" for v in self._col_filters.values()) and hasattr(self, 'btn_toggle_anime_only') and not self.btn_toggle_anime_only.isChecked():
             self.btn_toggle_anime_only.blockSignals(True)
             self.btn_toggle_anime_only.setChecked(True)
             self.btn_toggle_anime_only.blockSignals(False)
         hide_anime_only = hasattr(self, 'btn_toggle_anime_only') and not self.btn_toggle_anime_only.isChecked()
+
+        # مزامنة مؤشرات الفلاتر على رؤوس الأعمدة وزر «مسح الفلاتر»
+        hdr = self.table.horizontalHeader()
+        active_cnt = 0
+        if isinstance(hdr, FilterableHeaderView):
+            for c_idx in range(5):
+                c_val = self._col_filters.get(c_idx, "ALL")
+                c_txt = self._col_text_filters.get(c_idx, "")
+                parts = []
+                if c_val and c_val != "ALL":
+                    parts.append(self._get_col_filter_label(c_idx, c_val))
+                if c_txt:
+                    parts.append(f"«{c_txt}»")
+                is_act = bool(parts)
+                if is_act:
+                    active_cnt += 1
+                hdr.set_column_filter_active(c_idx, is_act, " + ".join(parts))
+        if hasattr(self, 'btn_clear_col_filters'):
+            self.btn_clear_col_filters.setVisible(active_cnt > 0)
+            if active_cnt > 0:
+                self.btn_clear_col_filters.setText(f"مسح الفلاتر ({active_cnt})")
 
         self._update_export_btn_label()
 
@@ -19906,6 +21737,7 @@ class SubtitleAlignmentDialog(QDialog):
                             self.main_window.list_widget.setCurrentRow(t_idx)
                     break
 
+        col_text_keys = {1: 'manga_jp', 2: 'anime_jp', 3: 'anime_ar'}
         for row_idx, r in enumerate(self.alignment_results):
             show = True
             st = r.get('status', 'MATCHED')
@@ -19914,17 +21746,17 @@ class SubtitleAlignmentDialog(QDialog):
             if show and p_filter and p_filter != "ALL":
                 if str(r.get('page')) != str(p_filter):
                     show = False
-            if show and s_filter and s_filter != "ALL":
-                has_d = bool(r.get('has_diff', False))
-                ar_now = (r.get('anime_ar') or '').strip()
-                if s_filter == "ANIME_ONLY" and st != 'ANIME_ONLY':
-                    show = False
-                elif s_filter == "DIFF_OR_MISSING" and (st == 'ANIME_ONLY' or not (has_d or st == 'MANGA_ONLY' or not ar_now)):
-                    show = False
-                elif s_filter == "MISSING_ONLY" and (st == 'ANIME_ONLY' or not (st == 'MANGA_ONLY' or not ar_now)):
-                    show = False
-                elif s_filter == "EXACT_ONLY" and (has_d or st in ('MANGA_ONLY', 'ANIME_ONLY')):
-                    show = False
+            if show and self._col_filters:
+                for c_idx, c_val in self._col_filters.items():
+                    if not self._row_matches_col_filter(r, c_idx, c_val):
+                        show = False
+                        break
+            if show and self._col_text_filters:
+                for c_idx, c_txt in self._col_text_filters.items():
+                    key = col_text_keys.get(c_idx)
+                    if key and c_txt.lower() not in (r.get(key) or '').lower():
+                        show = False
+                        break
             if show and q:
                 b_code = f"p{r.get('page')}-b{r.get('bubble_idx')}".lower()
                 haystack = f"{b_code} {r.get('manga_jp', '')} {r.get('anime_jp', '')} {r.get('anime_ar', '')}".lower()
@@ -20118,11 +21950,12 @@ class SubtitleAlignmentDialog(QDialog):
             return
 
         default_name = f"page_{target_p}_aligned_ar.txt" if target_p else "chapter_aligned_ar.txt"
-        save_path, _ = QFileDialog.getSaveFileName(
-            self, "حفظ نص الترجمة العربي المعتمد", default_name,
-            "ملف نصي (*.txt);;كل الملفات (*.*)"
+        save_path = pick_save_file(
+            self, "حفظ نص الترجمة العربي المعتمد", get_last_dialog_dir("scripts"),
+            default_name=default_name, extensions=(".txt",),
         )
         if save_path:
+            remember_dialog_dir("scripts", save_path)
             try:
                 with open(save_path, "w", encoding="utf-8") as f:
                     f.write(script_txt + "\n")
@@ -20449,8 +22282,8 @@ class ResponsiveCluster(QWidget):
             self.c2.show()
 
 
-class CleanMangaApp(QMainWindow):
-    """النافذة الرئيسية لبرنامج CleanManga"""
+class MutarrisApp(QMainWindow):
+    """النافذة الرئيسية لبرنامج المُطَرِّس"""
 
     MANGA_FONTS = DEFAULT_MANGA_FONTS
 
@@ -20460,7 +22293,7 @@ class CleanMangaApp(QMainWindow):
         q_app = QApplication.instance()
         if q_app:
             q_app.installEventFilter(self.global_undo_filter)
-        self.setWindowTitle("المُطَرِّس — تبييض وتنسيق المانغا")
+        self.setWindowTitle("المُطَرِّس")
         app_ico = q_app.windowIcon() if (q_app and not q_app.windowIcon().isNull()) else create_app_icon()
         if not app_ico.isNull():
             self.setWindowIcon(app_ico)
@@ -20474,7 +22307,7 @@ class CleanMangaApp(QMainWindow):
             self.resize(init_w, init_h)
         else:
             self.resize(1100, 750)
-        self.setMinimumSize(700, 450)
+        self.setMinimumSize(816, 520)
         self.manga_fonts = load_manga_fonts()
 
         self.images_list = []
@@ -20499,6 +22332,7 @@ class CleanMangaApp(QMainWindow):
         self.redo_history = {}
         self.global_undo_order = []
         self.global_redo_order = []
+        self.excluded_pages = set()
         self._last_prop_undo_meta = None
 
         # قوالب التنسيق الجاهزة المخصصة وشعار الفريق والمترجم
@@ -20545,6 +22379,8 @@ class CleanMangaApp(QMainWindow):
 
         self.current_selected_shape = None
         self.current_selected_text = None
+        self.current_selected_image = None
+        self._img_op_drag_before = None
 
         self.script_queue = []
         self.queue_index = 0
@@ -20595,9 +22431,9 @@ class CleanMangaApp(QMainWindow):
         if isinstance(obj, np.bool_):
             return bool(obj)
         if isinstance(obj, dict):
-            return {str(k): CleanMangaApp._session_json_safe(v) for k, v in obj.items()}
+            return {str(k): MutarrisApp._session_json_safe(v) for k, v in obj.items()}
         if isinstance(obj, (list, tuple, set)):
-            return [CleanMangaApp._session_json_safe(v) for v in obj]
+            return [MutarrisApp._session_json_safe(v) for v in obj]
         return str(obj)
 
     @staticmethod
@@ -20612,7 +22448,7 @@ class CleanMangaApp(QMainWindow):
         """حفظ جلسة العمل الحالية بالكامل في الخلفية بشكل غير تدميري لمنع ضياع أي تعديلات إطلاقًا"""
         try:
             import time
-            session_dir = os.path.expanduser('~/.config/CleanManga')
+            session_dir = os.path.expanduser('~/.config/Mutarris')
             session_file = os.path.join(session_dir, 'session_cache.json')
             masks_dir = os.path.join(session_dir, 'session_masks')
             os.makedirs(masks_dir, exist_ok=True)
@@ -20647,7 +22483,7 @@ class CleanMangaApp(QMainWindow):
             for fpath, wm_list in self.watermark_images_history.items():
                 serialized_wm_images[fpath] = []
                 for wm in wm_list:
-                    clean_wm = {k: v for k, v in wm.items() if k != "item"}
+                    clean_wm = {k: self._session_json_safe(v) for k, v in wm.items() if k != "item"}
                     serialized_wm_images[fpath].append(clean_wm)
 
             # حفظ طبقات التبييض والمعاينة والترميم الذكي كملفات PNG مضغوطة (للكل مع بصمة ذكية لتجنب إعادة الكتابة)
@@ -20735,6 +22571,7 @@ class CleanMangaApp(QMainWindow):
                 "manga_root_dir": getattr(self, 'manga_root_dir', '') or '',
                 "manga_browse_dir": getattr(self, 'manga_browse_dir', '') or '',
                 "active_chapter_dir": getattr(self, 'active_chapter_dir', '') or '',
+                "excluded_pages": sorted(getattr(self, 'excluded_pages', set()) or set()),
                 "left_browser_mode": getattr(self, '_left_browser_mode', 'images') or 'images',
                 "timestamp": time.time()
             }
@@ -20758,7 +22595,7 @@ class CleanMangaApp(QMainWindow):
     def restore_session(self):
         """استعادة جلسة العمل السابقة بدقة متناهية شاملة الصفحات والأقنعة والترميم الذكي والنصوص المنسقة"""
         try:
-            session_dir = os.path.expanduser('~/.config/CleanManga')
+            session_dir = os.path.expanduser('~/.config/Mutarris')
             session_file = os.path.join(session_dir, 'session_cache.json')
             masks_dir = os.path.join(session_dir, 'session_masks')
             if not os.path.exists(session_file):
@@ -20853,6 +22690,22 @@ class CleanMangaApp(QMainWindow):
             # استعادة قائمة الصور بدون إطلاق تحميل مؤقت ودون استبدال الجلسة الحديثة بمشروع قديم
             self.load_image_paths(valid_images, auto_select=False, restore_project=False)
 
+            # حماية من فقدان التعديلات عند استعادة جلسة فارغة فوق مشروع فصل محفوظ
+            if valid_images and project_manager is not None:
+                _has_mem_edits = any(
+                    self.texts_history.get(p)
+                    or self.shapes_history.get(p)
+                    or self.bleach_masks.get(p)
+                    or self.inpaint_layers.get(p)
+                    or self.modesty_layers.get(p)
+                    or self.watermark_images_history.get(p)
+                    for p in valid_images
+                )
+                if not _has_mem_edits:
+                    _ch_dir = os.path.dirname(os.path.abspath(valid_images[0]))
+                    if project_manager.has_chapter_project(_ch_dir):
+                        self.check_and_restore_chapter_project(_ch_dir)
+
             # استعادة ملف أو نص الترجمة ورقم الصفحة وطابور الحافظة
             saved_script_file = data.get("script_file_path", "")
             if saved_script_file and os.path.exists(saved_script_file):
@@ -20920,6 +22773,23 @@ class CleanMangaApp(QMainWindow):
             saved_manga_browse = data.get("manga_browse_dir") or ""
             saved_active_ch = data.get("active_chapter_dir") or ""
             saved_browser_mode = data.get("left_browser_mode") or "images"
+            saved_excl_sess = data.get("excluded_pages") or []
+            if isinstance(saved_excl_sess, (list, tuple, set)):
+                self.excluded_pages = {str(x) for x in saved_excl_sess if x}
+            else:
+                self.excluded_pages = set()
+            _ch_for_excl = saved_active_ch if (saved_active_ch and os.path.isdir(saved_active_ch)) else (
+                os.path.dirname(os.path.abspath(valid_images[0])) if valid_images else ""
+            )
+            if _ch_for_excl and project_manager is not None and project_manager.has_chapter_project(_ch_for_excl):
+                try:
+                    _pd, _ = project_manager.load_chapter_project(_ch_for_excl, valid_images)
+                    _rp = _pd.get("raw_data") if isinstance(_pd, dict) and isinstance(_pd.get("raw_data"), dict) else (_pd or {})
+                    _ep = _rp.get("extra_meta", {}).get("excluded_pages") or []
+                    if isinstance(_ep, (list, tuple, set)):
+                        self.excluded_pages.update(str(x) for x in _ep if x)
+                except Exception:
+                    pass
             if saved_manga_root and os.path.isdir(saved_manga_root):
                 self.manga_root_dir = os.path.abspath(saved_manga_root)
                 self.manga_browse_dir = (
@@ -20981,43 +22851,58 @@ class CleanMangaApp(QMainWindow):
         self.outer_v_splitter.addWidget(splitter)
 
         # 1. لوحة الصور والمجلدات (في اليسار لتوسيع محرر النصوص)
-        left_panel = QWidget()
+        left_panel = ResponsiveLeftPanel()
         left_panel.setObjectName("left_panel")
-        left_panel.setMinimumWidth(226)
-        left_panel.setMaximumWidth(340)
+        left_panel.setMinimumWidth(112)
+        left_panel.setMaximumWidth(360)
         left_panel.setLayoutDirection(Qt.RightToLeft)
         left_layout = QVBoxLayout(left_panel)
-        left_layout.setContentsMargins(6, 6, 6, 6)
-        left_layout.setSpacing(6)
+        left_layout.setContentsMargins(5, 5, 5, 5)
+        left_layout.setSpacing(5)
+
+        _lp_btn_ss = "QPushButton { font-size: 11px; padding: 2px 4px; }"
 
         file_btns = QHBoxLayout()
-        file_btns.setSpacing(5)
+        file_btns.setSpacing(4)
         btn_add_files = QPushButton("إضافة صور")
-        btn_add_files.setIcon(svg_icon("image-plus", "#e2e8f0", 14))
-        btn_add_files.setIconSize(QSize(14, 14))
-        btn_add_files.setFixedHeight(30)
+        btn_add_files.setIcon(svg_icon("image-plus", "#e2e8f0", 13))
+        btn_add_files.setIconSize(QSize(13, 13))
+        btn_add_files.setFixedHeight(26)
+        btn_add_files.setMinimumWidth(34)
+        btn_add_files.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        btn_add_files.setStyleSheet(_lp_btn_ss)
+        btn_add_files.setToolTip("إضافة صورة أو عدة صور من جهازك")
         set_widget_variant(btn_add_files, "secondary")
         btn_add_files.clicked.connect(self.add_images_dialog)
 
         btn_add_folder = QPushButton("مجلد فصل")
-        btn_add_folder.setIcon(svg_icon("folder", "#e2e8f0", 14))
-        btn_add_folder.setIconSize(QSize(14, 14))
-        btn_add_folder.setFixedHeight(30)
+        btn_add_folder.setIcon(svg_icon("folder", "#e2e8f0", 13))
+        btn_add_folder.setIconSize(QSize(13, 13))
+        btn_add_folder.setFixedHeight(26)
+        btn_add_folder.setMinimumWidth(34)
+        btn_add_folder.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        btn_add_folder.setStyleSheet(_lp_btn_ss)
         btn_add_folder.setToolTip("فتح مجلد فصل واحد وإضافة صوره مباشرةً")
         set_widget_variant(btn_add_folder, "secondary")
         btn_add_folder.clicked.connect(self.add_folder_dialog)
+
+        left_panel.register_paired_button(btn_add_files, "إضافة صور")
+        left_panel.register_paired_button(btn_add_folder, "مجلد فصل")
 
         file_btns.addWidget(btn_add_files, 1)
         file_btns.addWidget(btn_add_folder, 1)
         left_layout.addLayout(file_btns)
 
         self.btn_open_manga_folder = QPushButton("مجلد مانغا")
-        self.btn_open_manga_folder.setIcon(svg_icon("book-open", "#99f6e4", 14))
-        self.btn_open_manga_folder.setIconSize(QSize(14, 14))
-        self.btn_open_manga_folder.setFixedHeight(28)
+        self.btn_open_manga_folder.setIcon(svg_icon("book-open", "#99f6e4", 13))
+        self.btn_open_manga_folder.setIconSize(QSize(13, 13))
+        self.btn_open_manga_folder.setFixedHeight(26)
+        self.btn_open_manga_folder.setMinimumWidth(34)
+        self.btn_open_manga_folder.setStyleSheet(_lp_btn_ss)
         self.btn_open_manga_folder.setToolTip("فتح مجلد مانغا للتنقّل بين فصوله مع إبقاء كل فصل مستقلًّا تمامًا")
         set_widget_variant(self.btn_open_manga_folder, "teal")
         self.btn_open_manga_folder.clicked.connect(self.open_manga_folder_dialog)
+        left_panel.register_full_button(self.btn_open_manga_folder, "مجلد مانغا")
         left_layout.addWidget(self.btn_open_manga_folder)
 
         # حاوية مزدوجة: قائمة صور الفصل الحالي ↔ متصفح فصول مجلد المانغا
@@ -21046,7 +22931,9 @@ class CleanMangaApp(QMainWindow):
         self.btn_back_to_chapters.setIcon(svg_icon("chevron-right", "#90caf9", 13))
         self.btn_back_to_chapters.setIconSize(QSize(13, 13))
         self.btn_back_to_chapters.setFixedHeight(24)
+        self.btn_back_to_chapters.setMinimumWidth(28)
         self.btn_back_to_chapters.setToolTip("حفظ الفصل الحالي والرجوع إلى قائمة الفصول")
+        left_panel.register_full_button(self.btn_back_to_chapters, "الفصول")
         self.btn_back_to_chapters.setStyleSheet("""
             QPushButton {
                 background-color: #1f333d;
@@ -21092,11 +22979,14 @@ class CleanMangaApp(QMainWindow):
 
         # أزرار إدارة قائمة الصور (إزالة، تفريغ)
         img_actions_row = QHBoxLayout()
-        img_actions_row.setSpacing(5)
+        img_actions_row.setSpacing(4)
         btn_remove_img = QPushButton("حذف المحدد")
         btn_remove_img.setIcon(svg_icon("trash", "#fca5a5", 13))
         btn_remove_img.setIconSize(QSize(13, 13))
-        btn_remove_img.setFixedHeight(28)
+        btn_remove_img.setFixedHeight(26)
+        btn_remove_img.setMinimumWidth(34)
+        btn_remove_img.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        btn_remove_img.setStyleSheet(_lp_btn_ss)
         btn_remove_img.setToolTip("إزالة الصور المحددة (Shift أو Ctrl) من القائمة (أو اضغط Delete)")
         set_widget_variant(btn_remove_img, "danger-ghost")
         btn_remove_img.clicked.connect(self.remove_selected_images)
@@ -21104,10 +22994,16 @@ class CleanMangaApp(QMainWindow):
         btn_clear_list = QPushButton("تفريغ الكل")
         btn_clear_list.setIcon(svg_icon("x", "#cbd5e1", 13))
         btn_clear_list.setIconSize(QSize(13, 13))
-        btn_clear_list.setFixedHeight(28)
+        btn_clear_list.setFixedHeight(26)
+        btn_clear_list.setMinimumWidth(34)
+        btn_clear_list.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        btn_clear_list.setStyleSheet(_lp_btn_ss)
         btn_clear_list.setToolTip("إزالة جميع الصور من القائمة للبدء بعمل جديد")
         set_widget_variant(btn_clear_list, "ghost")
         btn_clear_list.clicked.connect(self.clear_images_list)
+
+        left_panel.register_paired_button(btn_remove_img, "حذف المحدد")
+        left_panel.register_paired_button(btn_clear_list, "تفريغ الكل")
 
         img_actions_row.addWidget(btn_remove_img, 1)
         img_actions_row.addWidget(btn_clear_list, 1)
@@ -21187,35 +23083,16 @@ class CleanMangaApp(QMainWindow):
         self.chapters_list_widget.customContextMenuRequested.connect(self._show_chapters_context_menu)
         chapters_page_layout.addWidget(self.chapters_list_widget, 1)
 
-        ch_actions_row = QHBoxLayout()
-        ch_actions_row.setSpacing(5)
-
-        self.btn_open_selected_chapter = QPushButton("فتح المحدد")
-        self.btn_open_selected_chapter.setIcon(svg_icon("folder", "#ffffff", 13))
-        self.btn_open_selected_chapter.setIconSize(QSize(13, 13))
-        self.btn_open_selected_chapter.setFixedHeight(28)
-        set_widget_variant(self.btn_open_selected_chapter, "secondary")
-        self.btn_open_selected_chapter.clicked.connect(self._open_current_selected_chapter_item)
-
-        self.btn_return_to_images = QPushButton("العودة للصور")
-        self.btn_return_to_images.setIcon(svg_icon("chevron-left", "#e2e8f0", 13))
-        self.btn_return_to_images.setIconSize(QSize(13, 13))
-        self.btn_return_to_images.setFixedHeight(28)
-        set_widget_variant(self.btn_return_to_images, "ghost")
-        self.btn_return_to_images.clicked.connect(lambda: self._update_chapter_browser_ui(mode="images"))
-        self.btn_return_to_images.setVisible(False)
-
-        ch_actions_row.addWidget(self.btn_open_selected_chapter, 1)
-        ch_actions_row.addWidget(self.btn_return_to_images, 1)
-        chapters_page_layout.addLayout(ch_actions_row)
-
         self.btn_export_manga_chapters = QPushButton("تصدير فصول المجلد...")
         self.btn_export_manga_chapters.setIcon(svg_icon("download", "#ffffff", 13))
         self.btn_export_manga_chapters.setIconSize(QSize(13, 13))
-        self.btn_export_manga_chapters.setFixedHeight(28)
+        self.btn_export_manga_chapters.setFixedHeight(26)
+        self.btn_export_manga_chapters.setMinimumWidth(34)
+        self.btn_export_manga_chapters.setStyleSheet(_lp_btn_ss)
         set_widget_variant(self.btn_export_manga_chapters, "teal")
         self.btn_export_manga_chapters.setToolTip("تصدير كل فصول المجلد (أو المحدّدة منها) دفعةً واحدةً دون إغلاق الفصل المفتوح")
         self.btn_export_manga_chapters.clicked.connect(self.export_manga_folder_chapters)
+        left_panel.register_full_button(self.btn_export_manga_chapters, "تصدير فصول المجلد...")
         chapters_page_layout.addWidget(self.btn_export_manga_chapters)
 
         self.left_browser_stack.addWidget(images_page)
@@ -21224,6 +23101,12 @@ class CleanMangaApp(QMainWindow):
 
         # تبويبات الأدوات
         self.tool_tabs = QTabWidget()
+        self.tool_tabs.setElideMode(Qt.ElideNone)
+        self.tool_tabs.setUsesScrollButtons(False)
+        _tb_font = QFont(self.tool_tabs.tabBar().font())
+        _tb_font.setPixelSize(11)
+        _tb_font.setWeight(QFont.DemiBold)
+        self.tool_tabs.tabBar().setFont(_tb_font)
 
         # --- تبويب 1 (موحد): التبييض والترميم والتنسيق بدون تبديل تبويبات أو سكرول ---
         typesetter_scroll = QScrollArea()
@@ -21274,13 +23157,6 @@ class CleanMangaApp(QMainWindow):
         self.margin_spin.setFixedWidth(62)
         self.margin_spin.setToolTip("البعد عن الحدود (بكسل)")
 
-        self.inpaint_count_lbl = QLabel("ترميم: 0")
-        self.inpaint_count_lbl.setAlignment(Qt.AlignCenter)
-        self.inpaint_count_lbl.setProperty("role", "counter")
-        self.inpaint_count_lbl.setProperty("active", False)
-        self.inpaint_count_lbl.setFixedHeight(22)
-        self.inpaint_count_lbl.setToolTip("عدد القطع المحددة للترميم باللون البنفسجي في الصفحة الحالية")
-
         bh_cfg_row.addWidget(color_label)
         bh_cfg_row.addWidget(self.color_preview_btn)
         bh_cfg_row.addWidget(btn_white_preset)
@@ -21288,7 +23164,6 @@ class CleanMangaApp(QMainWindow):
         bh_cfg_row.addWidget(margin_label)
         bh_cfg_row.addWidget(self.margin_spin)
         bh_cfg_row.addStretch()
-        bh_cfg_row.addWidget(self.inpaint_count_lbl)
         bh_layout.addLayout(bh_cfg_row)
 
         # سطر 2: التبييض التلقائي (صفحة | الكل)
@@ -21735,7 +23610,7 @@ class CleanMangaApp(QMainWindow):
         ed_layout.setContentsMargins(5, 4, 5, 4)
         ed_layout.setSpacing(3)
 
-        # السطر 1: نوع الخط وإدارته
+        # السطر 1: نوع الخط وإدارته + أزرار المحاذاة الخمسة
         row1 = QHBoxLayout()
         row1.setSpacing(3)
         self.font_combo = QComboBox()
@@ -21755,6 +23630,60 @@ class CleanMangaApp(QMainWindow):
         set_widget_variant(self.btn_manage_fonts, "icon")
         self.btn_manage_fonts.clicked.connect(self.open_manage_fonts_dialog)
         row1.addWidget(self.btn_manage_fonts)
+
+        self.align_group = QButtonGroup(self)
+        self.align_group.setExclusive(True)
+
+        self.align_btn_right = QPushButton()
+        self.align_btn_right.setIcon(make_align_icon("right"))
+        self.align_btn_right.setIconSize(QSize(13, 13))
+        self.align_btn_right.setFixedSize(22, 24)
+        self.align_btn_right.setToolTip("محاذاة لليمين")
+        self.align_btn_right.setCheckable(True)
+        set_widget_variant(self.align_btn_right, "toggle")
+        self.align_btn_right.clicked.connect(lambda: self.set_alignment(Qt.AlignRight))
+
+        self.align_btn_center = QPushButton()
+        self.align_btn_center.setIcon(make_align_icon("center"))
+        self.align_btn_center.setIconSize(QSize(13, 13))
+        self.align_btn_center.setFixedSize(22, 24)
+        self.align_btn_center.setToolTip("توسيط")
+        self.align_btn_center.setCheckable(True)
+        self.align_btn_center.setChecked(True)
+        set_widget_variant(self.align_btn_center, "toggle")
+        self.align_btn_center.clicked.connect(lambda: self.set_alignment(Qt.AlignCenter))
+
+        self.align_btn_justify = QPushButton()
+        self.align_btn_justify.setIcon(make_align_icon("justify"))
+        self.align_btn_justify.setIconSize(QSize(13, 13))
+        self.align_btn_justify.setFixedSize(22, 24)
+        self.align_btn_justify.setToolTip("ضبط الطرفين")
+        self.align_btn_justify.setCheckable(True)
+        set_widget_variant(self.align_btn_justify, "toggle")
+        self.align_btn_justify.clicked.connect(lambda: self.set_alignment(Qt.AlignJustify, justify_all=False))
+
+        self.align_btn_justify_all = QPushButton()
+        self.align_btn_justify_all.setIcon(make_align_icon("justify_all"))
+        self.align_btn_justify_all.setIconSize(QSize(13, 13))
+        self.align_btn_justify_all.setFixedSize(22, 24)
+        self.align_btn_justify_all.setToolTip("ضبط كامل (مربّع يملأ الفقاعة حتى السطر الأخير)")
+        self.align_btn_justify_all.setCheckable(True)
+        set_widget_variant(self.align_btn_justify_all, "toggle")
+        self.align_btn_justify_all.clicked.connect(lambda: self.set_alignment(Qt.AlignJustify, justify_all=True))
+
+        self.align_btn_left = QPushButton()
+        self.align_btn_left.setIcon(make_align_icon("left"))
+        self.align_btn_left.setIconSize(QSize(13, 13))
+        self.align_btn_left.setFixedSize(22, 24)
+        self.align_btn_left.setToolTip("محاذاة لليسار")
+        self.align_btn_left.setCheckable(True)
+        set_widget_variant(self.align_btn_left, "toggle")
+        self.align_btn_left.clicked.connect(lambda: self.set_alignment(Qt.AlignLeft))
+
+        for btn in [self.align_btn_right, self.align_btn_center, self.align_btn_justify, self.align_btn_justify_all, self.align_btn_left]:
+            self.align_group.addButton(btn)
+            row1.addWidget(btn)
+
         ed_layout.addLayout(row1)
 
         # السطر 2: الحجم + عريض/مائل + خيارات تلقائي/بيضاوي/سطر
@@ -21862,13 +23791,13 @@ class CleanMangaApp(QMainWindow):
         _setup_metric(1, 0, "عرض", self.stretch_spin, 50, 150, 100, 5, "%", "تمدد الخط أو تكثيفه أفقيًّا", w=56)
 
         self.v_stretch_spin = QSpinBox()
-        _setup_metric(1, 1, "مطّ", self.v_stretch_spin, 50, 250, 100, 5, "%", "المطّ الطولي والرأسي للكلام", w=56)
+        _setup_metric(1, 1, "مطّ", self.v_stretch_spin, 50, 250, 100, 5, "%", "المطّ العمودي للكلام", w=56)
 
         self.skew_x_spin = QSpinBox()
         _setup_metric(1, 2, "ميلX", self.skew_x_spin, -60, 60, 0, 1, "°", "إمالة النص أفقيًّا للشاشات والأسطح المائلة", w=52)
 
         self.skew_y_spin = QSpinBox()
-        _setup_metric(1, 3, "ميلY", self.skew_y_spin, -60, 60, 0, 1, "°", "إمالة النص رأسيًّا لمطابقة زاوية المنظور", w=52)
+        _setup_metric(1, 3, "ميلY", self.skew_y_spin, -60, 60, 0, 1, "°", "إمالة النص عموديًّا لمطابقة زاوية المنظور", w=52)
 
         metrics_row_wrap = QHBoxLayout()
         metrics_row_wrap.setContentsMargins(0, 0, 0, 0)
@@ -21893,7 +23822,7 @@ class CleanMangaApp(QMainWindow):
         self.btn_clip_mask.setCheckable(True)
         self.btn_clip_mask.setFixedHeight(22)
         set_widget_variant(self.btn_clip_mask, "toggle")
-        self.btn_clip_mask.setToolTip("إنشاء/تعديل قناع قصّ فيكتور للنص المحدد (اسحب النقاط، انقر على حافة لإضافة نقطة، زر أيمن على نقطة لحذفها)")
+        self.btn_clip_mask.setToolTip("إنشاء/تعديل قناع قصّ للنص المحدد (اسحب الزوايا بحرية، أو مع Shift لتحريكها كحواف مستقيمة، انقر على حافة لإضافة نقطة، يمين على نقطة لحذفها؛ ويتحرك القناع تلقائيًّا مع النص)")
         self.btn_clip_mask.toggled.connect(self.toggle_text_clip_mask_editor)
         row_adv_transform.addWidget(self.btn_clip_mask, 1)
 
@@ -21947,71 +23876,16 @@ class CleanMangaApp(QMainWindow):
 
         self.warp_bend_spin = _make_warp_spin("قوس ", "درجة الانحناء والتقويس")
         self.warp_h_spin = _make_warp_spin("أ ", "التشويه الأفقي")
-        self.warp_v_spin = _make_warp_spin("ر ", "التشويه الرأسي")
+        self.warp_v_spin = _make_warp_spin("ع ", "التشويه العمودي")
         row_warp.addWidget(self.warp_bend_spin)
         row_warp.addWidget(self.warp_h_spin)
         row_warp.addWidget(self.warp_v_spin)
         ed_layout.addLayout(row_warp)
 
-        # السطر 5: المحاذاة + اللون + الحدود في صف واحد مدمج
+        # السطر 5: إعدادات الحدود فقط (الأول والثاني) في صف مستقل مدمج
         row5 = QHBoxLayout()
         row5.setContentsMargins(0, 0, 0, 0)
-        row5.setSpacing(2)
-
-        self.align_group = QButtonGroup(self)
-        self.align_group.setExclusive(True)
-
-        self.align_btn_right = QPushButton()
-        self.align_btn_right.setIcon(make_align_icon("right"))
-        self.align_btn_right.setIconSize(QSize(13, 13))
-        self.align_btn_right.setFixedSize(22, 22)
-        self.align_btn_right.setToolTip("محاذاة لليمين")
-        self.align_btn_right.setCheckable(True)
-        set_widget_variant(self.align_btn_right, "toggle")
-        self.align_btn_right.clicked.connect(lambda: self.set_alignment(Qt.AlignRight))
-
-        self.align_btn_center = QPushButton()
-        self.align_btn_center.setIcon(make_align_icon("center"))
-        self.align_btn_center.setIconSize(QSize(13, 13))
-        self.align_btn_center.setFixedSize(22, 22)
-        self.align_btn_center.setToolTip("توسيط")
-        self.align_btn_center.setCheckable(True)
-        self.align_btn_center.setChecked(True)
-        set_widget_variant(self.align_btn_center, "toggle")
-        self.align_btn_center.clicked.connect(lambda: self.set_alignment(Qt.AlignCenter))
-
-        self.align_btn_justify = QPushButton()
-        self.align_btn_justify.setIcon(make_align_icon("justify"))
-        self.align_btn_justify.setIconSize(QSize(13, 13))
-        self.align_btn_justify.setFixedSize(22, 22)
-        self.align_btn_justify.setToolTip("ضبط الطرفين")
-        self.align_btn_justify.setCheckable(True)
-        set_widget_variant(self.align_btn_justify, "toggle")
-        self.align_btn_justify.clicked.connect(lambda: self.set_alignment(Qt.AlignJustify, justify_all=False))
-
-        self.align_btn_justify_all = QPushButton()
-        self.align_btn_justify_all.setIcon(make_align_icon("justify_all"))
-        self.align_btn_justify_all.setIconSize(QSize(13, 13))
-        self.align_btn_justify_all.setFixedSize(22, 22)
-        self.align_btn_justify_all.setToolTip("ضبط كامل (مربّع يملأ الفقاعة حتى السطر الأخير)")
-        self.align_btn_justify_all.setCheckable(True)
-        set_widget_variant(self.align_btn_justify_all, "toggle")
-        self.align_btn_justify_all.clicked.connect(lambda: self.set_alignment(Qt.AlignJustify, justify_all=True))
-
-        self.align_btn_left = QPushButton()
-        self.align_btn_left.setIcon(make_align_icon("left"))
-        self.align_btn_left.setIconSize(QSize(13, 13))
-        self.align_btn_left.setFixedSize(22, 22)
-        self.align_btn_left.setToolTip("محاذاة لليسار")
-        self.align_btn_left.setCheckable(True)
-        set_widget_variant(self.align_btn_left, "toggle")
-        self.align_btn_left.clicked.connect(lambda: self.set_alignment(Qt.AlignLeft))
-
-        for btn in [self.align_btn_right, self.align_btn_center, self.align_btn_justify, self.align_btn_justify_all, self.align_btn_left]:
-            self.align_group.addButton(btn)
-            row5.addWidget(btn)
-
-        row5.addSpacing(3)
+        row5.setSpacing(3)
 
         self.stroke_cb = QCheckBox("حد")
         self.stroke_cb.setChecked(False)
@@ -22036,7 +23910,7 @@ class CleanMangaApp(QMainWindow):
         row5.addWidget(self.btn_stroke_color)
 
         self.stroke_pos_combo = QComboBox()
-        self.stroke_pos_combo.setFixedWidth(68)
+        self.stroke_pos_combo.setFixedWidth(88)
         self.stroke_pos_combo.setFixedHeight(22)
         self.stroke_pos_combo.addItem("خارجي", "outside")
         self.stroke_pos_combo.addItem("منتصف", "center")
@@ -22125,64 +23999,64 @@ class CleanMangaApp(QMainWindow):
         self.selected_text_edit.cursorPositionChanged.connect(self.on_text_edit_selection_changed)
         ed_layout.addWidget(self.selected_text_edit, 1)
 
-        # شريط إجراءات النص المحدد أسفل المربع في صف واحد مضغوط (بديل | موحد | فصل | لصق التنسيق | حذف)
+        # شريط إجراءات النص المحدد أسفل المربع: بديل | موحد | فصل + أيقونات (نسخ | لصق التنسيق | حذف)
         row_text_actions = QHBoxLayout()
         row_text_actions.setSpacing(3)
 
         self.btn_oval_shape = QPushButton("بديل")
         self.btn_oval_shape.setIcon(svg_icon("shapes", "#e2e8f0", 12))
         self.btn_oval_shape.setIconSize(QSize(12, 12))
-        self.btn_oval_shape.setFixedHeight(23)
+        self.btn_oval_shape.setFixedHeight(24)
         self.btn_oval_shape.setToolTip("التبديل بين التوزيعات والأنماط البديلة للنص المحدد (يمكنك أيضًا النقر بالزر الأيمن على النص)")
         set_widget_variant(self.btn_oval_shape, "secondary")
         self.btn_oval_shape.clicked.connect(self.apply_oval_shaping_to_selected)
-        row_text_actions.addWidget(self.btn_oval_shape, 2)
+        row_text_actions.addWidget(self.btn_oval_shape, 1)
 
         self.btn_reset_rich = QPushButton("موحد")
         self.btn_reset_rich.setIcon(svg_icon("rotate-ccw", "#e2e8f0", 12))
         self.btn_reset_rich.setIconSize(QSize(12, 12))
-        self.btn_reset_rich.setFixedHeight(23)
+        self.btn_reset_rich.setFixedHeight(24)
         self.btn_reset_rich.setToolTip("توحيد نمط وتنسيق الفقاعة بالكامل وإلغاء أي تنسيقات فردية للكلمات")
         set_widget_variant(self.btn_reset_rich, "secondary")
         self.btn_reset_rich.clicked.connect(self.reset_selected_rich_formatting)
-        row_text_actions.addWidget(self.btn_reset_rich, 2)
+        row_text_actions.addWidget(self.btn_reset_rich, 1)
 
         self.btn_split_bubble = QPushButton("فصل")
         self.btn_split_bubble.setIcon(svg_icon("scissors", "#80cbc4", 12))
         self.btn_split_bubble.setIconSize(QSize(12, 12))
-        self.btn_split_bubble.setFixedHeight(23)
+        self.btn_split_bubble.setFixedHeight(24)
         self.btn_split_bubble.setToolTip("فصل الفقاعة المحددة إلى فصّين مستقلين (يمين / يسار) مع تقسيم النص تلقائيًّا (يدعم Ctrl+Z)")
         set_widget_variant(self.btn_split_bubble, "secondary")
         self.btn_split_bubble.clicked.connect(self.split_selected_text_bubble)
-        row_text_actions.addWidget(self.btn_split_bubble, 2)
+        row_text_actions.addWidget(self.btn_split_bubble, 1)
 
-        self.btn_copy_format = QPushButton("نسخ")
-        self.btn_copy_format.setIcon(svg_icon("copy", "#e2e8f0", 12))
-        self.btn_copy_format.setIconSize(QSize(12, 12))
-        self.btn_copy_format.setFixedHeight(23)
+        self.btn_copy_format = QPushButton("")
+        self.btn_copy_format.setIcon(svg_icon("copy", "#e2e8f0", 13))
+        self.btn_copy_format.setIconSize(QSize(13, 13))
+        self.btn_copy_format.setFixedSize(28, 24)
         self.btn_copy_format.setToolTip("نسخ تنسيق الفقاعة المحددة (الخط، الحجم، الألوان، الحدود، التباعد) للصقه على فقاعات أخرى — Ctrl+C")
         set_widget_variant(self.btn_copy_format, "secondary")
         self.btn_copy_format.clicked.connect(lambda: self.copy_selected_bubble(force=True))
-        row_text_actions.addWidget(self.btn_copy_format, 2)
+        row_text_actions.addWidget(self.btn_copy_format)
 
-        self.btn_apply_format = QPushButton("لصق التنسيق")
-        self.btn_apply_format.setIcon(svg_icon("wand", "#ffffff", 12))
-        self.btn_apply_format.setIconSize(QSize(12, 12))
-        self.btn_apply_format.setFixedHeight(23)
+        self.btn_apply_format = QPushButton("")
+        self.btn_apply_format.setIcon(svg_icon("wand", "#ffffff", 13))
+        self.btn_apply_format.setIconSize(QSize(13, 13))
+        self.btn_apply_format.setFixedSize(28, 24)
         self.btn_apply_format.setEnabled(False)
-        self.btn_apply_format.setToolTip("انسخ تنسيق فقاعة أولًا بزر «نسخ» أو Ctrl+C لتطبيقه هنا — Ctrl+Shift+V")
+        self.btn_apply_format.setToolTip("لصق التنسيق: انسخ تنسيق فقاعة أولًا بزر «نسخ» أو Ctrl+C لتطبيقه هنا — Ctrl+Shift+V")
         set_widget_variant(self.btn_apply_format, "purple")
         self.btn_apply_format.clicked.connect(self.apply_copied_formatting_to_selected)
-        row_text_actions.addWidget(self.btn_apply_format, 3)
+        row_text_actions.addWidget(self.btn_apply_format)
 
-        btn_delete_text = QPushButton("حذف")
-        btn_delete_text.setIcon(svg_icon("trash", "#fca5a5", 12))
-        btn_delete_text.setIconSize(QSize(12, 12))
-        btn_delete_text.setFixedHeight(23)
+        btn_delete_text = QPushButton("")
+        btn_delete_text.setIcon(svg_icon("trash", "#fca5a5", 13))
+        btn_delete_text.setIconSize(QSize(13, 13))
+        btn_delete_text.setFixedSize(28, 24)
         btn_delete_text.setToolTip("حذف النص المحدد (أو اضغط زر Delete)")
         set_widget_variant(btn_delete_text, "danger-ghost")
         btn_delete_text.clicked.connect(self.delete_selected_text)
-        row_text_actions.addWidget(btn_delete_text, 2)
+        row_text_actions.addWidget(btn_delete_text)
 
         ed_layout.addLayout(row_text_actions)
 
@@ -22258,9 +24132,10 @@ class CleanMangaApp(QMainWindow):
         fp_layout.addWidget(fp_title)
 
         self.btn_save_font_profile = QPushButton("اعتماد تعديلات الخطوط الدائمة")
-        self.btn_save_font_profile.setIcon(svg_icon("sliders", "#ffffff", 14))
-        self.btn_save_font_profile.setIconSize(QSize(14, 14))
-        self.btn_save_font_profile.setFixedHeight(30)
+        self.btn_save_font_profile.setIcon(svg_icon("sliders", "#ffffff", 13))
+        self.btn_save_font_profile.setIconSize(QSize(13, 13))
+        self.btn_save_font_profile.setFixedHeight(26)
+        self.btn_save_font_profile.setMinimumWidth(0)
         set_widget_variant(self.btn_save_font_profile, "teal")
         self.btn_save_font_profile.setToolTip("حفظ واعتماد التعديلات التي أجريتها على مقاسات ونسب الخطوط في هذه الصفحة كبروفايلات افتراضية دائمة في البرنامج")
         self.btn_save_font_profile.clicked.connect(self.save_font_profiles_from_current_page)
@@ -22274,16 +24149,18 @@ class CleanMangaApp(QMainWindow):
         fp_layout.addWidget(self.lbl_style_memory_status)
 
         mem_btn_row = QHBoxLayout()
-        mem_btn_row.setSpacing(5)
+        mem_btn_row.setSpacing(4)
         self.btn_learn_current_page = QPushButton("تعلّم الصفحة الآن")
-        self.btn_learn_current_page.setFixedHeight(28)
+        self.btn_learn_current_page.setFixedHeight(26)
+        self.btn_learn_current_page.setMinimumWidth(0)
         self.btn_learn_current_page.setToolTip("حفظ تنسيقات الصفحة الحالية كأمثلة معتمدة يتعلّم منها محرك الأسلوب مستقبلًا")
         set_widget_variant(self.btn_learn_current_page, "primary")
         self.btn_learn_current_page.clicked.connect(lambda: self.learn_from_current_page_clicked(silent=False))
         mem_btn_row.addWidget(self.btn_learn_current_page, 1)
 
         self.btn_undo_style_batch = QPushButton("تراجع عن آخر دفعة")
-        self.btn_undo_style_batch.setFixedHeight(28)
+        self.btn_undo_style_batch.setFixedHeight(26)
+        self.btn_undo_style_batch.setMinimumWidth(0)
         self.btn_undo_style_batch.setToolTip("إلغاء آخر دفعة تعلّم أضيفت إلى ذاكرة الأسلوب")
         set_widget_variant(self.btn_undo_style_batch, "secondary")
         self.btn_undo_style_batch.clicked.connect(self.undo_last_style_batch_clicked)
@@ -22291,9 +24168,10 @@ class CleanMangaApp(QMainWindow):
         fp_layout.addLayout(mem_btn_row)
 
         cp_btn_row = QHBoxLayout()
-        cp_btn_row.setSpacing(5)
+        cp_btn_row.setSpacing(4)
         self.btn_save_style_checkpoint = QPushButton("حفظ نقطة أمان")
         self.btn_save_style_checkpoint.setFixedHeight(26)
+        self.btn_save_style_checkpoint.setMinimumWidth(0)
         self.btn_save_style_checkpoint.setToolTip("حفظ حالة ذاكرة الأسلوب الحالية لتعود إليها لاحقًا")
         set_widget_variant(self.btn_save_style_checkpoint, "secondary")
         self.btn_save_style_checkpoint.clicked.connect(self.save_style_checkpoint_clicked)
@@ -22301,6 +24179,7 @@ class CleanMangaApp(QMainWindow):
 
         self.btn_restore_style_baseline = QPushButton("استعادة نقطة الأمان")
         self.btn_restore_style_baseline.setFixedHeight(26)
+        self.btn_restore_style_baseline.setMinimumWidth(0)
         self.btn_restore_style_baseline.setToolTip("إرجاع ذاكرة التعلّم إلى آخر نقطة أمان محفوظة")
         set_widget_variant(self.btn_restore_style_baseline, "danger-ghost")
         self.btn_restore_style_baseline.clicked.connect(self.restore_style_baseline_clicked)
@@ -22315,52 +24194,66 @@ class CleanMangaApp(QMainWindow):
         adv_tools_box.setProperty("cardAccent", "teal")
         at_layout = QVBoxLayout(adv_tools_box)
         at_layout.setContentsMargins(8, 8, 8, 8)
-        at_layout.setSpacing(6)
+        at_layout.setSpacing(5)
 
         at_title = QLabel("أدوات التحرير والمراجعة")
         at_title.setProperty("role", "section-title")
         at_layout.addWidget(at_title)
 
         self.btn_adv_proofread = QPushButton("التدقيق السريع للفصل")
-        self.btn_adv_proofread.setIcon(svg_icon("check-square", "#6ee7b7", 14))
-        self.btn_adv_proofread.setIconSize(QSize(14, 14))
-        self.btn_adv_proofread.setFixedHeight(30)
+        self.btn_adv_proofread.setIcon(svg_icon("check-square", "#6ee7b7", 13))
+        self.btn_adv_proofread.setIconSize(QSize(13, 13))
+        self.btn_adv_proofread.setFixedHeight(26)
+        self.btn_adv_proofread.setMinimumWidth(0)
         set_widget_variant(self.btn_adv_proofread, "teal")
         self.btn_adv_proofread.setToolTip("مراجعة كل حوارات الفصل في شاشة واحدة قابلة للإرساء مع نص المصدر ومعاينة اللوحة والقاموس")
         self.btn_adv_proofread.clicked.connect(self.open_quick_proofread_dialog)
         at_layout.addWidget(self.btn_adv_proofread)
 
         self.btn_adv_glossary = QPushButton("قاموس المصطلحات والأسماء")
-        self.btn_adv_glossary.setIcon(svg_icon("book-open", "#c4b5fd", 14))
-        self.btn_adv_glossary.setIconSize(QSize(14, 14))
-        self.btn_adv_glossary.setFixedHeight(30)
+        self.btn_adv_glossary.setIcon(svg_icon("book-open", "#c4b5fd", 13))
+        self.btn_adv_glossary.setIconSize(QSize(13, 13))
+        self.btn_adv_glossary.setFixedHeight(26)
+        self.btn_adv_glossary.setMinimumWidth(0)
         set_widget_variant(self.btn_adv_glossary, "purple")
         self.btn_adv_glossary.setToolTip("قاموس عام افتراضيًّا مع إمكانية إنشاء قواميس مخصّصة لكل عمل وتوحيد الفصل والترجمة")
         self.btn_adv_glossary.clicked.connect(self.open_series_glossary_dialog)
         at_layout.addWidget(self.btn_adv_glossary)
 
         self.btn_adv_raw_clean = QPushButton("تنظيف الصور وتصحيح التباين")
-        self.btn_adv_raw_clean.setIcon(svg_icon("sliders", "#fcd34d", 14))
-        self.btn_adv_raw_clean.setIconSize(QSize(14, 14))
-        self.btn_adv_raw_clean.setFixedHeight(30)
+        self.btn_adv_raw_clean.setIcon(svg_icon("sliders", "#fcd34d", 13))
+        self.btn_adv_raw_clean.setIconSize(QSize(13, 13))
+        self.btn_adv_raw_clean.setFixedHeight(26)
+        self.btn_adv_raw_clean.setMinimumWidth(0)
         set_widget_variant(self.btn_adv_raw_clean, "secondary")
         self.btn_adv_raw_clean.setToolTip("إزالة الاصفرار وتفتيح الورق وتعميق الحبر لصفحة أو للفصل كاملًا مع خط مقارنة قبل/بعد")
         self.btn_adv_raw_clean.clicked.connect(self.open_raw_image_clean_dialog)
         at_layout.addWidget(self.btn_adv_raw_clean)
 
-        self.btn_adv_snap_guides = QPushButton("خطوط المحاذاة المغناطيسية: متوقفة")
+        self.btn_adv_find_replace = QPushButton("البحث والاستبدال في النصوص")
+        self.btn_adv_find_replace.setIcon(svg_icon("search", "#93c5fd", 13))
+        self.btn_adv_find_replace.setIconSize(QSize(13, 13))
+        self.btn_adv_find_replace.setFixedHeight(26)
+        self.btn_adv_find_replace.setMinimumWidth(0)
+        set_widget_variant(self.btn_adv_find_replace, "secondary")
+        self.btn_adv_find_replace.setToolTip("البحث والاستبدال في نصوص المانغا (Ctrl+F)")
+        self.btn_adv_find_replace.clicked.connect(self.open_find_replace_dialog)
+        at_layout.addWidget(self.btn_adv_find_replace)
+
+        self.btn_adv_snap_guides = QPushButton("محاذاة مغناطيسية: متوقفة")
         self.btn_adv_snap_guides.setCheckable(True)
-        self.btn_adv_snap_guides.setIcon(svg_icon("crosshair", "#94a3b8", 14))
-        self.btn_adv_snap_guides.setIconSize(QSize(14, 14))
-        self.btn_adv_snap_guides.setFixedHeight(32)
+        self.btn_adv_snap_guides.setIcon(svg_icon("crosshair", "#94a3b8", 13))
+        self.btn_adv_snap_guides.setIconSize(QSize(13, 13))
+        self.btn_adv_snap_guides.setFixedHeight(28)
+        self.btn_adv_snap_guides.setMinimumWidth(0)
         self.btn_adv_snap_guides.setStyleSheet("""
             QPushButton {
                 background-color: #1f2432;
                 color: #cbd5e1;
                 border: 1px solid #374151;
-                border-radius: 6px;
-                padding: 4px 10px;
-                font-size: 12px;
+                border-radius: 5px;
+                padding: 0px 8px;
+                font-size: 11px;
                 font-weight: 600;
             }
             QPushButton:hover { border-color: #67e8f9; color: #f1f5f9; }
@@ -22376,9 +24269,10 @@ class CleanMangaApp(QMainWindow):
         at_layout.addWidget(self.btn_adv_snap_guides)
 
         self.btn_adv_team_pack = QPushButton("حزمة إعدادات الفريق")
-        self.btn_adv_team_pack.setIcon(svg_icon("package", "#fde68a", 14))
-        self.btn_adv_team_pack.setIconSize(QSize(14, 14))
-        self.btn_adv_team_pack.setFixedHeight(30)
+        self.btn_adv_team_pack.setIcon(svg_icon("package", "#fde68a", 13))
+        self.btn_adv_team_pack.setIconSize(QSize(13, 13))
+        self.btn_adv_team_pack.setFixedHeight(26)
+        self.btn_adv_team_pack.setMinimumWidth(0)
         set_widget_variant(self.btn_adv_team_pack, "secondary")
         self.btn_adv_team_pack.setToolTip("تصدير أو استيراد القوالب والخطوط والشعار والقاموس وترتيب الشريط في ملف واحد")
         self.btn_adv_team_pack.clicked.connect(self.open_team_pack_dialog)
@@ -22393,7 +24287,7 @@ class CleanMangaApp(QMainWindow):
         api_cfg_box.setProperty("cardAccent", "blue")
         api_c_layout = QVBoxLayout(api_cfg_box)
         api_c_layout.setContentsMargins(8, 8, 8, 8)
-        api_c_layout.setSpacing(6)
+        api_c_layout.setSpacing(5)
 
         api_c_title = QLabel("API اقتراح الترجمة (بالسياق)")
         api_c_title.setProperty("role", "section-title")
@@ -22405,9 +24299,10 @@ class CleanMangaApp(QMainWindow):
         api_c_layout.addWidget(self.lbl_api_cfg_summary)
 
         self.btn_open_api_cfg_tab3 = QPushButton("إعدادات API الترجمة...")
-        self.btn_open_api_cfg_tab3.setIcon(svg_icon("sparkles", "#fde68a", 14))
-        self.btn_open_api_cfg_tab3.setIconSize(QSize(14, 14))
-        self.btn_open_api_cfg_tab3.setFixedHeight(30)
+        self.btn_open_api_cfg_tab3.setIcon(svg_icon("sparkles", "#fde68a", 13))
+        self.btn_open_api_cfg_tab3.setIconSize(QSize(13, 13))
+        self.btn_open_api_cfg_tab3.setFixedHeight(26)
+        self.btn_open_api_cfg_tab3.setMinimumWidth(0)
         set_widget_variant(self.btn_open_api_cfg_tab3, "primary")
         self.btn_open_api_cfg_tab3.clicked.connect(self.open_api_translation_settings_dialog)
         api_c_layout.addWidget(self.btn_open_api_cfg_tab3)
@@ -22426,7 +24321,7 @@ class CleanMangaApp(QMainWindow):
         right_panel = QWidget()
         self.right_panel = right_panel
         right_panel.setObjectName("right_panel")
-        right_panel.setMinimumWidth(420)
+        right_panel.setMinimumWidth(392)
         right_panel.setMaximumWidth(560)
         right_panel.setLayoutDirection(Qt.RightToLeft)
         right_layout = QVBoxLayout(right_panel)
@@ -22477,36 +24372,29 @@ class CleanMangaApp(QMainWindow):
         # 3. اللوحة المركزية (المعرض Canvas)
         canvas_container = QWidget()
         canvas_container.setObjectName("canvas_container")
-        canvas_container.setMinimumWidth(320)
+        canvas_container.setMinimumWidth(280)
         canvas_layout = QVBoxLayout(canvas_container)
         canvas_layout.setContentsMargins(0, 0, 0, 0)
         canvas_layout.setSpacing(4)
 
-        # شريط أدوات المعرض العلوي المتجاوب (FlowLayout لا يُخفي أي زر أبدًا عند التصغير)
-        canvas_toolbar_widget = QWidget()
+        # شريط أدوات المعرض العلوي المتجاوب (FlowContainerWidget لا يُخفي ولا يداخل أي زر أبدًا عند التصغير)
+        canvas_toolbar_widget = FlowContainerWidget()
         canvas_toolbar_widget.setObjectName("canvas_toolbar")
-        sp_tb = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        sp_tb.setHeightForWidth(True)
-        canvas_toolbar_widget.setSizePolicy(sp_tb)
+        canvas_toolbar_widget.setLayoutDirection(Qt.LeftToRight)
         view_tools = FlowLayout(canvas_toolbar_widget, margin=2, h_spacing=3, v_spacing=3)
 
-        # أزرار التراجع والإعادة والتكبير/التصغير (مطوية خلف سهم افتراضيًّا لتنظيف الشريط العلوي)
-        basic_tools_wrap = QWidget()
-        basic_tools_wrap_l = QHBoxLayout(basic_tools_wrap)
-        basic_tools_wrap_l.setContentsMargins(0, 0, 0, 0)
-        basic_tools_wrap_l.setSpacing(3)
-
+        # زر سهم البداية (بنفس تصميم سهم أحجام الفرشاة) لطيّ/توسيع الأدوات الإضافية في نفس السطر
         self.btn_toggle_basic_tools = QPushButton()
         self.btn_toggle_basic_tools.setCheckable(True)
         self.btn_toggle_basic_tools.setChecked(False)
-        self.btn_toggle_basic_tools.setFixedSize(22, 30)
-        self.btn_toggle_basic_tools.setIcon(svg_icon("chevron-left", "#94a3b8", 14))
-        self.btn_toggle_basic_tools.setIconSize(QSize(14, 14))
-        self.btn_toggle_basic_tools.setToolTip("إظهار أو إخفاء الأدوات الإضافية (التراجع، التكبير، وأدوات متقدم، وتخصيص الشريط)")
+        self.btn_toggle_basic_tools.setFixedSize(20, 30)
+        self.btn_toggle_basic_tools.setIcon(svg_icon("chevron-left", "#ffb74d", 13))
+        self.btn_toggle_basic_tools.setIconSize(QSize(13, 13))
+        self.btn_toggle_basic_tools.setToolTip("إظهار أو إخفاء الأدوات الإضافية في بداية الشريط العلوي")
         self.btn_toggle_basic_tools.setStyleSheet("""
-            QPushButton { background-color: #1f2430; border: 1px solid #394052; border-radius: 5px; padding: 0; }
-            QPushButton:hover { background-color: #2d3445; border-color: #7dd3fc; }
-            QPushButton:checked { background-color: #1e3a5f; border-color: #7dd3fc; }
+            QPushButton { background-color: #212930; border: 1px solid #4a5560; border-radius: 5px; padding: 0; }
+            QPushButton:hover { background-color: #2f3a44; border-color: #ffb74d; }
+            QPushButton:checked { background-color: #4e342e; border-color: #ffe082; }
         """)
 
         self.basic_tools_collapsible = QWidget()
@@ -22600,23 +24488,12 @@ class CleanMangaApp(QMainWindow):
         basic_col_l.addWidget(zoom_grp)
 
         self.basic_tools_collapsible.setVisible(False)
-
-        def _toggle_basic_tools(checked):
-            self.basic_tools_collapsible.setVisible(bool(checked))
-            self.btn_toggle_basic_tools.setIcon(
-                svg_icon("chevron-right" if checked else "chevron-left", "#7dd3fc" if checked else "#94a3b8", 13)
-            )
-            canvas_toolbar_widget.updateGeometry()
-
-        self.btn_toggle_basic_tools.toggled.connect(_toggle_basic_tools)
-        basic_tools_wrap_l.addWidget(self.btn_toggle_basic_tools)
-        basic_tools_wrap_l.addWidget(self.basic_tools_collapsible)
         self._canvas_toolbar_widget = canvas_toolbar_widget
         self._canvas_view_tools_layout = view_tools
+        self._toolbar_extra_widgets = []
         self._toolbar_tool_widgets = {
-            "basic_tools": basic_tools_wrap,
+            "basic_tools": self.basic_tools_collapsible,
         }
-        view_tools.addWidget(basic_tools_wrap)
 
         # أدوات التحديد واليد (أيقونات مخصصة + اختصارات V و H)
         nav_grp = QWidget()
@@ -22947,6 +24824,14 @@ class CleanMangaApp(QMainWindow):
         self.btn_free_text_canvas.setToolTip("إضافة نص حر سريع (T / ف): انقر على الصفحة لوضع فقاعة نصية جديدة فورًا")
         self.btn_free_text_canvas.toggled.connect(lambda chk: self.view.set_free_text_mode(chk))
 
+        self.btn_insert_image_canvas = QPushButton()
+        self.btn_insert_image_canvas.setIcon(svg_icon("image-plus", "#38bdf8", 16))
+        self.btn_insert_image_canvas.setIconSize(QSize(16, 16))
+        self.btn_insert_image_canvas.setFixedSize(34, 30)
+        self.btn_insert_image_canvas.setStyleSheet(_adv_btn_ss)
+        self.btn_insert_image_canvas.setToolTip("إضافة صورة على الصفحة (تحكّم كامل من الشريط العلوي والمقابض)")
+        self.btn_insert_image_canvas.clicked.connect(self.insert_image_overlay_dialog)
+
         self.btn_find_replace_canvas = QPushButton()
         self.btn_find_replace_canvas.setIcon(svg_icon("search", "#93c5fd", 15))
         self.btn_find_replace_canvas.setIconSize(QSize(15, 15))
@@ -22957,6 +24842,7 @@ class CleanMangaApp(QMainWindow):
 
         self._toolbar_tool_widgets.update({
             "free_text_tool": self.btn_free_text_canvas,
+            "insert_image": self.btn_insert_image_canvas,
             "find_replace": self.btn_find_replace_canvas,
         })
 
@@ -23036,7 +24922,10 @@ class CleanMangaApp(QMainWindow):
             self.btn_toggle_size_extras.setIcon(
                 svg_icon("chevron-right" if checked else "chevron-left", "#ffe082" if checked else "#ffb74d", 13)
             )
-            canvas_toolbar_widget.updateGeometry()
+            if hasattr(canvas_toolbar_widget, '_sync_flow_height'):
+                canvas_toolbar_widget._sync_flow_height()
+            else:
+                canvas_toolbar_widget.updateGeometry()
 
         self.btn_toggle_size_extras.toggled.connect(_toggle_size_extras)
 
@@ -23112,55 +25001,35 @@ class CleanMangaApp(QMainWindow):
         """)
         self.btn_customize_toolbar.clicked.connect(self.open_toolbar_customizer_dialog)
 
-        # شريط الأدوات الإضافية (برموزها فقط) يُفتح من السهم الموجود في بداية الشريط العلوي
-        self.more_tools_bar = QWidget()
-        self.more_tools_bar.setObjectName("more_tools_bar")
-        self.more_tools_bar.setLayoutDirection(Qt.RightToLeft)
-        sp_mt = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        sp_mt.setHeightForWidth(True)
-        self.more_tools_bar.setSizePolicy(sp_mt)
-        self.more_tools_bar.setStyleSheet("""
-            #more_tools_bar {
-                background-color: #151923;
-                border: 1px solid #2b3347;
-                border-radius: 5px;
-            }
-        """)
-        self._more_tools_layout = FlowLayout(self.more_tools_bar, margin=3, h_spacing=4, v_spacing=4)
-        self.more_tools_bar.setVisible(False)
-
-        # إزالة زر النص القديم «متقدم» من الشريط العلوي حتى يبقى الشريط صفًّا واحدًا
+        # إزالة زر النص القديم «متقدم» من الشريط العلوي وإبقاء الأدوات الإضافية مطوية في بداية نفس السطر
         self.btn_advanced_menu = None
         self._advanced_menu = None
         self._advanced_toggle_actions = {}
+        self.more_tools_bar = None
+        self._more_tools_layout = None
 
-        # إعادة ربط سهم البداية ليُظهر/يُخفي شريط الأدوات الإضافية برموزها فقط
-        try:
-            self.btn_toggle_basic_tools.toggled.disconnect()
-        except Exception:
-            pass
-
-        def _toggle_more_tools_bar(checked):
-            self.more_tools_bar.setVisible(bool(checked))
+        def _toggle_inline_extra_tools(checked):
+            expanded = bool(checked)
             self.btn_toggle_basic_tools.setIcon(
-                svg_icon("chevron-down" if checked else "chevron-left", "#7dd3fc" if checked else "#94a3b8", 14)
+                svg_icon("chevron-right" if expanded else "chevron-left", "#ffe082" if expanded else "#ffb74d", 13)
             )
-            self.more_tools_bar.updateGeometry()
-            canvas_toolbar_widget.updateGeometry()
+            for ew in getattr(self, '_toolbar_extra_widgets', []):
+                if ew is not None:
+                    ew.setVisible(expanded)
+            if hasattr(canvas_toolbar_widget, '_sync_flow_height'):
+                canvas_toolbar_widget._sync_flow_height()
+            else:
+                canvas_toolbar_widget.updateGeometry()
 
-        self.btn_toggle_basic_tools.toggled.connect(_toggle_more_tools_bar)
+        self.btn_toggle_basic_tools.toggled.connect(_toggle_inline_extra_tools)
 
         self._rebuild_canvas_toolbar()
         canvas_layout.addWidget(canvas_toolbar_widget)
-        canvas_layout.addWidget(self.more_tools_bar)
 
-        # شريط خصائص الفرشاة السياقي (الشفافية + نوع الحافة: مصمتة / ناعمة الحواف)
-        self.brush_options_bar = QWidget()
+        # شريط خصائص الفرشاة والستر الموحّد السياقي (الشفافية + الحافة + أيقونات الستر عند الحاجة)
+        self.brush_options_bar = FlowContainerWidget()
         self.brush_options_bar.setObjectName("brush_options_bar")
         self.brush_options_bar.setLayoutDirection(Qt.RightToLeft)
-        sp_bb = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        sp_bb.setHeightForWidth(True)
-        self.brush_options_bar.setSizePolicy(sp_bb)
         self.brush_options_bar.setStyleSheet("""
             #brush_options_bar {
                 background-color: #17212b;
@@ -23169,7 +25038,7 @@ class CleanMangaApp(QMainWindow):
             }
             #brush_options_bar QLabel {
                 color: #93c5fd;
-                font-size: 12px;
+                font-size: 11px;
                 font-weight: 600;
             }
             #brush_options_bar QPushButton {
@@ -23177,46 +25046,137 @@ class CleanMangaApp(QMainWindow):
                 color: #e2e8f0;
                 border: 1px solid #3a5568;
                 border-radius: 5px;
-                padding: 3px 10px;
+                padding: 2px 7px;
                 font-size: 11px;
-                font-weight: 700;
+                font-weight: 600;
+                min-height: 24px;
             }
-            #brush_options_bar QPushButton:hover { border-color: #7dd3fc; }
+            #brush_options_bar QPushButton:hover { border-color: #7dd3fc; background-color: #263949; }
             #brush_options_bar QPushButton:checked { background-color: #0e7490; color: #ffffff; border-color: #67e8f9; }
+            #brush_options_bar QComboBox {
+                background-color: #1b2c2b;
+                color: #e0f2f1;
+                border: 1px solid #356660;
+                border-radius: 5px;
+                padding: 2px 6px;
+                font-size: 11px;
+                font-weight: 600;
+                min-height: 24px;
+                min-width: 112px;
+            }
+            #brush_options_bar QComboBox:hover { border-color: #80cbc4; }
         """)
-        bb_l = FlowLayout(self.brush_options_bar, margin=4, h_spacing=8, v_spacing=4)
+        bb_l = FlowLayout(self.brush_options_bar, margin=4, h_spacing=6, v_spacing=4)
 
-        lbl_b_op = QLabel("شفافية الفرشاة:")
+        lbl_b_op = QLabel("الشفافية:")
         self.brush_opacity_slider = ClickJumpSlider(Qt.Horizontal)
         self.brush_opacity_slider.setRange(10, 100)
         self.brush_opacity_slider.setValue(100)
-        self.brush_opacity_slider.setFixedWidth(96)
+        self.brush_opacity_slider.setFixedWidth(84)
         self.brush_opacity_spin = QSpinBox()
         self.brush_opacity_spin.setRange(10, 100)
         self.brush_opacity_spin.setValue(100)
         self.brush_opacity_spin.setSuffix("%")
-        configure_spinbox(self.brush_opacity_spin, min_w=56, height=24)
+        configure_spinbox(self.brush_opacity_spin, min_w=52, height=24)
         self.brush_opacity_slider.valueChanged.connect(lambda v: self.view.set_brush_opacity(v))
         self.brush_opacity_spin.valueChanged.connect(lambda v: self.view.set_brush_opacity(v))
 
-        lbl_b_type = QLabel("نوع الفرشاة:")
+        lbl_b_type = QLabel("الحافة:")
         self.btn_brush_hard = QPushButton("مصمتة")
         self.btn_brush_hard.setCheckable(True)
         self.btn_brush_hard.setChecked(True)
-        self.btn_brush_hard.setFixedHeight(26)
+        self.btn_brush_hard.setFixedHeight(24)
         self.btn_brush_hard.setToolTip("حافة مصمتة بالكامل")
         self.btn_brush_hard.clicked.connect(lambda: self.view.set_brush_soft(False))
 
         self.btn_brush_soft = QPushButton("ناعمة الحواف")
         self.btn_brush_soft.setCheckable(True)
         self.btn_brush_soft.setChecked(False)
-        self.btn_brush_soft.setFixedHeight(26)
+        self.btn_brush_soft.setFixedHeight(24)
         self.btn_brush_soft.setToolTip("بؤرة غامقة تتدرّج بنعومة إلى أطراف شفافة")
         self.btn_brush_soft.clicked.connect(lambda: self.view.set_brush_soft(True))
 
         self.lbl_clone_hint = QLabel("نقرة يمين (أو Alt + يسار) لتحديد مصدر النسخ، ثم اسحب باليسار")
         self.lbl_clone_hint.setStyleSheet("color: #5eead4; font-size: 11px; font-weight: 600;")
         self.lbl_clone_hint.setVisible(False)
+
+        # فاصل وأيقونات الستر الذكي داخل نفس الشريط الموحّد
+        self.modesty_sep = QFrame()
+        self.modesty_sep.setFrameShape(QFrame.VLine)
+        self.modesty_sep.setFixedSize(1, 20)
+        self.modesty_sep.setStyleSheet("background-color: #2f5e59; border: none;")
+
+        self.modesty_style_combo = QComboBox()
+        self.modesty_style_combo.setIconSize(QSize(13, 13))
+        self.modesty_style_combo.setToolTip("خامة الستر")
+        self.modesty_style_combo.addItem(_make_modesty_swatch_icon("black"), "حبر أسود", "black")
+        self.modesty_style_combo.addItem(_make_modesty_swatch_icon("gray"), "رمادي ناعم", "gray")
+        self.modesty_style_combo.addItem(_make_modesty_swatch_icon("tone_light"), "نقط فاتحة", "tone_light")
+        self.modesty_style_combo.addItem(_make_modesty_swatch_icon("tone_dark"), "نقط داكنة", "tone_dark")
+        self.modesty_style_combo.addItem(_make_modesty_swatch_icon("sampled"), "خامة ملتقطة", "sampled")
+        self.modesty_style_combo.addItem(_make_modesty_swatch_icon("custom", QColor(20, 20, 24)), "لون مخصص", "custom")
+        self.modesty_style_combo.currentIndexChanged.connect(self._on_modesty_style_changed)
+
+        _mod_icon_ss = """
+            QPushButton { background-color: #1f3332; border: 1px solid #356660; border-radius: 5px; padding: 0; }
+            QPushButton:hover { background-color: #294644; border-color: #80cbc4; }
+            QPushButton:checked { background-color: #00796b; border: 1px solid #80cbc4; }
+        """
+
+        self.btn_modesty_eyedrop = QPushButton()
+        self.btn_modesty_eyedrop.setCheckable(True)
+        self.btn_modesty_eyedrop.setIcon(svg_icon("pipette", "#99f6e4", 14))
+        self.btn_modesty_eyedrop.setIconSize(QSize(14, 14))
+        self.btn_modesty_eyedrop.setFixedSize(28, 26)
+        self.btn_modesty_eyedrop.setStyleSheet(_mod_icon_ss)
+        self.btn_modesty_eyedrop.setToolTip("قطّارة: التقاط خامة أو درجة تظليل من ملابس الشخصية (أو نقرة يمين أثناء الفرشاة)")
+        self.btn_modesty_eyedrop.toggled.connect(lambda chk: self.view.set_modesty_eyedropper_mode(chk))
+
+        self.btn_modesty_color = QPushButton()
+        self.btn_modesty_color.setFixedSize(28, 26)
+        self.btn_modesty_color.setToolTip("لون مخصص للتغطية")
+        self.btn_modesty_color.clicked.connect(self._choose_modesty_custom_color)
+
+        self.btn_modesty_lock = QPushButton()
+        self.btn_modesty_lock.setCheckable(True)
+        self.btn_modesty_lock.setChecked(True)
+        self.btn_modesty_lock.setIcon(svg_icon("lock", "#99f6e4", 14))
+        self.btn_modesty_lock.setIconSize(QSize(14, 14))
+        self.btn_modesty_lock.setFixedSize(28, 26)
+        self.btn_modesty_lock.setStyleSheet(_mod_icon_ss)
+        self.btn_modesty_lock.setToolTip("قفل الحدود: يحصر التلوين تلقائيًّا داخل حدود الرسم")
+        self.btn_modesty_lock.toggled.connect(lambda chk: setattr(self.view, '_modesty_boundary_lock', bool(chk)))
+
+        self.btn_modesty_ink = QPushButton()
+        self.btn_modesty_ink.setCheckable(True)
+        self.btn_modesty_ink.setChecked(True)
+        self.btn_modesty_ink.setIcon(svg_icon("shield", "#99f6e4", 14))
+        self.btn_modesty_ink.setIconSize(QSize(14, 14))
+        self.btn_modesty_ink.setFixedSize(28, 26)
+        self.btn_modesty_ink.setStyleSheet(_mod_icon_ss)
+        self.btn_modesty_ink.setToolTip("حماية الخطوط: يحافظ على خطوط الحبر السوداء الأصلية ظاهرة ونقية")
+        self.btn_modesty_ink.toggled.connect(lambda chk: setattr(self.view, '_modesty_preserve_ink', bool(chk)))
+
+        self.btn_modesty_fill = QPushButton()
+        self.btn_modesty_fill.setCheckable(True)
+        self.btn_modesty_fill.setChecked(False)
+        self.btn_modesty_fill.setIcon(svg_icon("paint-bucket", "#99f6e4", 14))
+        self.btn_modesty_fill.setIconSize(QSize(14, 14))
+        self.btn_modesty_fill.setFixedSize(28, 26)
+        self.btn_modesty_fill.setStyleSheet(_mod_icon_ss)
+        self.btn_modesty_fill.setToolTip("تعبئة بنقرة: يملأ المساحة المغلقة بنقرة واحدة (أو Shift+نقر)")
+        self.btn_modesty_fill.toggled.connect(lambda chk: setattr(self.view, '_modesty_fill_click_mode', bool(chk)))
+
+        self.btn_modesty_clear = QPushButton()
+        self.btn_modesty_clear.setIcon(svg_icon("trash", "#fca5a5", 14))
+        self.btn_modesty_clear.setIconSize(QSize(14, 14))
+        self.btn_modesty_clear.setFixedSize(28, 26)
+        self.btn_modesty_clear.setToolTip("مسح طبقة الستر في هذه الصفحة فقط (مع إمكانية التراجع بـ Ctrl+Z)")
+        self.btn_modesty_clear.setStyleSheet("""
+            QPushButton { background-color: #3a2323; border: 1px solid #7a3c3c; border-radius: 5px; padding: 0; }
+            QPushButton:hover { background-color: #b71c1c; border-color: #ef9a9a; }
+        """)
+        self.btn_modesty_clear.clicked.connect(self.clear_current_page_modesty)
 
         bb_l.addWidget(lbl_b_op)
         bb_l.addWidget(self.brush_opacity_slider)
@@ -23225,123 +25185,194 @@ class CleanMangaApp(QMainWindow):
         bb_l.addWidget(self.btn_brush_hard)
         bb_l.addWidget(self.btn_brush_soft)
         bb_l.addWidget(self.lbl_clone_hint)
+        bb_l.addWidget(self.modesty_sep)
+        bb_l.addWidget(self.modesty_style_combo)
+        bb_l.addWidget(self.btn_modesty_eyedrop)
+        bb_l.addWidget(self.btn_modesty_color)
+        bb_l.addWidget(self.btn_modesty_lock)
+        bb_l.addWidget(self.btn_modesty_ink)
+        bb_l.addWidget(self.btn_modesty_fill)
+        bb_l.addWidget(self.btn_modesty_clear)
+        self.modesty_options_bar = None
         self.brush_options_bar.setVisible(False)
         canvas_layout.addWidget(self.brush_options_bar)
 
-        # شريط خيارات الستر الذكي السياقي (يلتف تلقائيًا بـ FlowLayout دون قص أي كلمة أو زر)
-        self.modesty_options_bar = QWidget()
-        self.modesty_options_bar.setObjectName("modesty_options_bar")
-        self.modesty_options_bar.setLayoutDirection(Qt.RightToLeft)
-        sp_mb = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        sp_mb.setHeightForWidth(True)
-        self.modesty_options_bar.setSizePolicy(sp_mb)
-        self.modesty_options_bar.setStyleSheet("""
-            #modesty_options_bar {
-                background-color: #162323;
-                border: 1px solid #2a5c56;
+        # شريط خصائص الصورة المحدّدة (شعار مصوّر أو صورة مضافة) بتحكّم كامل
+        self.image_options_bar = QFrame()
+        self.image_options_bar.setObjectName("image_options_bar")
+        self.image_options_bar.setLayoutDirection(Qt.RightToLeft)
+        self.image_options_bar.setStyleSheet("""
+            #image_options_bar {
+                background-color: #16202d;
+                border-bottom: 1px solid #2a435a;
+                border-radius: 4px;
+            }
+            #image_options_bar QLabel {
+                color: #dbeafe;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            #image_options_bar QPushButton {
+                background-color: #1f2d3e;
+                color: #e2e8f0;
+                border: 1px solid #3a556f;
                 border-radius: 5px;
-            }
-            #modesty_options_bar QLabel {
-                color: #80cbc4;
-                font-size: 12px;
+                padding: 2px 7px;
+                font-size: 11px;
                 font-weight: 600;
-                padding: 0 2px;
+                min-height: 24px;
             }
-            #modesty_options_bar QPushButton {
-                background-color: #1f3332;
-                color: #e0f2f1;
-                border: 1px solid #356660;
-                border-radius: 5px;
-                padding: 4px 12px;
-                font-size: 12px;
-                font-weight: 600;
-                min-height: 26px;
-            }
-            #modesty_options_bar QPushButton:hover {
-                background-color: #294644;
-                border-color: #80cbc4;
-            }
-            #modesty_options_bar QPushButton:checked {
-                background-color: #00796b;
-                border: 1px solid #80cbc4;
-                color: #ffffff;
-                font-weight: 600;
-            }
-            #modesty_options_bar QComboBox {
-                background-color: #1b2c2b;
-                color: #e0f2f1;
-                border: 1px solid #356660;
-                border-radius: 5px;
-                padding: 3px 8px;
-                font-size: 12px;
-                font-weight: 600;
-                min-height: 26px;
-                min-width: 135px;
-            }
-            #modesty_options_bar QComboBox:hover {
-                border-color: #80cbc4;
-            }
+            #image_options_bar QPushButton:hover { border-color: #7dd3fc; background-color: #273c52; }
+            #image_options_bar QPushButton:checked { background-color: #1d4ed8; color: #ffffff; border-color: #93c5fd; }
         """)
-        mod_bar_l = FlowLayout(self.modesty_options_bar, margin=5, h_spacing=6, v_spacing=5)
+        img_l = FlowLayout(self.image_options_bar, margin=4, h_spacing=5, v_spacing=4)
 
-        mod_lbl = QLabel("الخامة:")
-        mod_bar_l.addWidget(mod_lbl)
+        lbl_img_tag = QLabel("الصورة:")
+        lbl_img_tag.setStyleSheet("color: #7dd3fc; font-weight: 700; font-size: 11px;")
+        img_l.addWidget(lbl_img_tag)
 
-        self.modesty_style_combo = QComboBox()
-        self.modesty_style_combo.setIconSize(QSize(14, 14))
-        self.modesty_style_combo.addItem(_make_modesty_swatch_icon("black"), "حبر أسود", "black")
-        self.modesty_style_combo.addItem(_make_modesty_swatch_icon("gray"), "رمادي ناعم", "gray")
-        self.modesty_style_combo.addItem(_make_modesty_swatch_icon("tone_light"), "نقط فاتحة", "tone_light")
-        self.modesty_style_combo.addItem(_make_modesty_swatch_icon("tone_dark"), "نقط داكنة", "tone_dark")
-        self.modesty_style_combo.addItem(_make_modesty_swatch_icon("sampled"), "خامة ملتقطة", "sampled")
-        self.modesty_style_combo.addItem(_make_modesty_swatch_icon("custom", QColor(20, 20, 24)), "لون مخصص", "custom")
-        self.modesty_style_combo.currentIndexChanged.connect(self._on_modesty_style_changed)
-        mod_bar_l.addWidget(self.modesty_style_combo)
+        img_l.addWidget(QLabel("الشفافية:"))
+        self.img_opacity_slider = ClickJumpSlider(Qt.Horizontal)
+        self.img_opacity_slider.setRange(5, 100)
+        self.img_opacity_slider.setValue(100)
+        self.img_opacity_slider.setFixedWidth(74)
+        self.img_opacity_spin = QSpinBox()
+        self.img_opacity_spin.setRange(5, 100)
+        self.img_opacity_spin.setValue(100)
+        self.img_opacity_spin.setSuffix("%")
+        configure_spinbox(self.img_opacity_spin, min_w=52, height=24)
 
-        self.btn_modesty_eyedrop = QPushButton("قطّارة")
-        self.btn_modesty_eyedrop.setCheckable(True)
-        self.btn_modesty_eyedrop.setToolTip("التقاط خامة أو درجة تظليل من ملابس الشخصية مباشرة (أو انقر بزر الفأرة الأيمن أثناء استخدام الفرشاة)")
-        self.btn_modesty_eyedrop.toggled.connect(lambda chk: self.view.set_modesty_eyedropper_mode(chk))
-        mod_bar_l.addWidget(self.btn_modesty_eyedrop)
+        def _on_img_op_slider_pressed():
+            it = getattr(self, 'current_selected_image', None)
+            self._img_op_drag_before = it._snapshot_state() if it is not None else None
 
-        self.btn_modesty_color = QPushButton("لون")
-        self.btn_modesty_color.setMinimumWidth(52)
-        self.btn_modesty_color.setToolTip("اختيار لون مخصص للتغطية")
-        self.btn_modesty_color.clicked.connect(self._choose_modesty_custom_color)
-        mod_bar_l.addWidget(self.btn_modesty_color)
+        def _on_img_op_slider_moved(v):
+            it = getattr(self, 'current_selected_image', None)
+            if it is None:
+                return
+            op = max(0.05, min(1.0, int(v) / 100.0))
+            it.setOpacity(op)
+            it.data_dict["opacity"] = op
+            self.img_opacity_spin.blockSignals(True)
+            self.img_opacity_spin.setValue(int(v))
+            self.img_opacity_spin.blockSignals(False)
 
-        self.btn_modesty_lock = QPushButton("قفل الحدود")
-        self.btn_modesty_lock.setCheckable(True)
-        self.btn_modesty_lock.setChecked(True)
-        self.btn_modesty_lock.setToolTip("يقفل التلوين تلقائيًّا داخل حدود الرسم التي بدأت منها حتى لو انزلقت يدك خارجًا")
-        self.btn_modesty_lock.toggled.connect(lambda chk: setattr(self.view, '_modesty_boundary_lock', bool(chk)))
-        mod_bar_l.addWidget(self.btn_modesty_lock)
+        def _on_img_op_slider_released():
+            it = getattr(self, 'current_selected_image', None)
+            bef = self._img_op_drag_before
+            self._img_op_drag_before = None
+            if it is None:
+                return
+            aft = it._snapshot_state()
+            if bef and bef != aft:
+                self.record_overlay_image_transform(it.data_dict, bef, aft)
+                self.queue_session_save()
 
-        self.btn_modesty_ink = QPushButton("حماية الخطوط")
-        self.btn_modesty_ink.setCheckable(True)
-        self.btn_modesty_ink.setChecked(True)
-        self.btn_modesty_ink.setToolTip("يحافظ على خطوط الحبر السوداء الأصلية ظاهرة ونقية فوق طبقة الستر")
-        self.btn_modesty_ink.toggled.connect(lambda chk: setattr(self.view, '_modesty_preserve_ink', bool(chk)))
-        mod_bar_l.addWidget(self.btn_modesty_ink)
+        self.img_opacity_slider.sliderPressed.connect(_on_img_op_slider_pressed)
+        self.img_opacity_slider.valueChanged.connect(_on_img_op_slider_moved)
+        self.img_opacity_slider.sliderReleased.connect(_on_img_op_slider_released)
+        self.img_opacity_spin.valueChanged.connect(lambda v: self._apply_selected_image_prop("opacity", max(0.05, min(1.0, int(v) / 100.0))))
+        img_l.addWidget(self.img_opacity_slider)
+        img_l.addWidget(self.img_opacity_spin)
 
-        self.btn_modesty_fill = QPushButton("تعبئة بنقرة")
-        self.btn_modesty_fill.setCheckable(True)
-        self.btn_modesty_fill.setChecked(False)
-        self.btn_modesty_fill.setToolTip("يملأ المساحة المغلقة كاملةً بنقرة واحدة بدل التلوين بالفرشاة (أو اضغط Shift+نقر مؤقتًا)")
-        self.btn_modesty_fill.toggled.connect(lambda chk: setattr(self.view, '_modesty_fill_click_mode', bool(chk)))
-        mod_bar_l.addWidget(self.btn_modesty_fill)
+        img_l.addWidget(QLabel("دوران:"))
+        self.img_rot_spin = QSpinBox()
+        self.img_rot_spin.setRange(-180, 180)
+        self.img_rot_spin.setWrapping(True)
+        self.img_rot_spin.setSuffix("°")
+        configure_spinbox(self.img_rot_spin, min_w=58, height=24)
+        self.img_rot_spin.valueChanged.connect(lambda v: self._apply_selected_image_prop("rotation", float(v)))
+        img_l.addWidget(self.img_rot_spin)
 
-        self.btn_modesty_clear = QPushButton("مسح الستر")
-        self.btn_modesty_clear.setToolTip("مسح طبقة الستر في هذه الصفحة فقط (مع إمكانية التراجع بـ Ctrl+Z)")
-        self.btn_modesty_clear.setStyleSheet("""
-            QPushButton { background-color: #3a2323; border: 1px solid #7a3c3c; color: #ffcdd2; }
-            QPushButton:hover { background-color: #b71c1c; border-color: #ef9a9a; color: #ffffff; }
-        """)
-        self.btn_modesty_clear.clicked.connect(self.clear_current_page_modesty)
-        mod_bar_l.addWidget(self.btn_modesty_clear)
+        self.btn_img_rot_l = QPushButton()
+        self.btn_img_rot_l.setIcon(svg_icon("rotate-ccw", "#dbeafe", 13))
+        self.btn_img_rot_l.setIconSize(QSize(13, 13))
+        self.btn_img_rot_l.setFixedSize(26, 24)
+        self.btn_img_rot_l.setToolTip("تدوير 90° يسار")
+        self.btn_img_rot_l.clicked.connect(lambda: self._rotate_selected_image_by(-90))
+        img_l.addWidget(self.btn_img_rot_l)
 
-        self.modesty_options_bar.setVisible(False)
-        canvas_layout.addWidget(self.modesty_options_bar)
+        self.btn_img_rot_r = QPushButton()
+        self.btn_img_rot_r.setIcon(svg_icon("rotate-cw", "#dbeafe", 13))
+        self.btn_img_rot_r.setIconSize(QSize(13, 13))
+        self.btn_img_rot_r.setFixedSize(26, 24)
+        self.btn_img_rot_r.setToolTip("تدوير 90° يمين")
+        self.btn_img_rot_r.clicked.connect(lambda: self._rotate_selected_image_by(90))
+        img_l.addWidget(self.btn_img_rot_r)
+
+        self.btn_img_flip_h = QPushButton()
+        self.btn_img_flip_h.setCheckable(True)
+        self.btn_img_flip_h.setIcon(svg_icon("flip-h", "#dbeafe", 14))
+        self.btn_img_flip_h.setIconSize(QSize(14, 14))
+        self.btn_img_flip_h.setFixedSize(28, 24)
+        self.btn_img_flip_h.setToolTip("قلب أفقي")
+        self.btn_img_flip_h.toggled.connect(lambda chk: self._apply_selected_image_prop("flip_h", bool(chk)))
+        img_l.addWidget(self.btn_img_flip_h)
+
+        self.btn_img_flip_v = QPushButton()
+        self.btn_img_flip_v.setCheckable(True)
+        self.btn_img_flip_v.setIcon(svg_icon("flip-v", "#dbeafe", 14))
+        self.btn_img_flip_v.setIconSize(QSize(14, 14))
+        self.btn_img_flip_v.setFixedSize(28, 24)
+        self.btn_img_flip_v.setToolTip("قلب عمودي")
+        self.btn_img_flip_v.toggled.connect(lambda chk: self._apply_selected_image_prop("flip_v", bool(chk)))
+        img_l.addWidget(self.btn_img_flip_v)
+
+        img_l.addWidget(QLabel("ميلX:"))
+        self.img_skew_x_spin = QSpinBox()
+        self.img_skew_x_spin.setRange(-60, 60)
+        self.img_skew_x_spin.setSuffix("°")
+        configure_spinbox(self.img_skew_x_spin, min_w=52, height=24)
+        self.img_skew_x_spin.valueChanged.connect(lambda v: self._apply_selected_image_prop("skew_x", float(v)))
+        img_l.addWidget(self.img_skew_x_spin)
+
+        img_l.addWidget(QLabel("ميلY:"))
+        self.img_skew_y_spin = QSpinBox()
+        self.img_skew_y_spin.setRange(-60, 60)
+        self.img_skew_y_spin.setSuffix("°")
+        configure_spinbox(self.img_skew_y_spin, min_w=52, height=24)
+        self.img_skew_y_spin.valueChanged.connect(lambda v: self._apply_selected_image_prop("skew_y", float(v)))
+        img_l.addWidget(self.img_skew_y_spin)
+
+        self.btn_img_perspective = QPushButton("منظور حر")
+        self.btn_img_perspective.setCheckable(True)
+        self.btn_img_perspective.setFixedHeight(24)
+        self.btn_img_perspective.setToolTip("سحب الزوايا الأربع بحرية لفرش الصورة بالمنظور (نقر مزدوج للتصفير)")
+        self.btn_img_perspective.toggled.connect(self.toggle_image_perspective_mode)
+        img_l.addWidget(self.btn_img_perspective)
+
+        self.btn_img_clip_mask = QPushButton("قناع قصّ")
+        self.btn_img_clip_mask.setCheckable(True)
+        self.btn_img_clip_mask.setFixedHeight(24)
+        self.btn_img_clip_mask.setToolTip("إنشاء أو تعديل قناع قصّ للصورة المحدّدة")
+        self.btn_img_clip_mask.toggled.connect(self.toggle_image_clip_mask_editor)
+        img_l.addWidget(self.btn_img_clip_mask)
+
+        self.btn_img_clip_invert = QPushButton("عكس القناع")
+        self.btn_img_clip_invert.setCheckable(True)
+        self.btn_img_clip_invert.setFixedHeight(24)
+        self.btn_img_clip_invert.setToolTip("عكس قناع القصّ: إخفاء ما داخل القناع بدل إظهاره")
+        self.btn_img_clip_invert.toggled.connect(self.toggle_image_clip_mask_invert)
+        img_l.addWidget(self.btn_img_clip_invert)
+
+        self.btn_img_reset = QPushButton()
+        self.btn_img_reset.setIcon(svg_icon("rotate-ccw", "#fde047", 13))
+        self.btn_img_reset.setIconSize(QSize(13, 13))
+        self.btn_img_reset.setFixedSize(26, 24)
+        self.btn_img_reset.setToolTip("تصفير الدوران والقلب والإمالة والمنظور وإزالة القناع")
+        self.btn_img_reset.clicked.connect(self.reset_selected_image_transforms)
+        img_l.addWidget(self.btn_img_reset)
+
+        self.btn_img_delete = QPushButton()
+        self.btn_img_delete.setIcon(svg_icon("trash", "#fca5a5", 13))
+        self.btn_img_delete.setIconSize(QSize(13, 13))
+        self.btn_img_delete.setFixedSize(26, 24)
+        self.btn_img_delete.setToolTip("حذف الصورة المحدّدة (Delete)")
+        self.btn_img_delete.clicked.connect(lambda: self.delete_overlay_image_item(self.current_selected_image))
+        img_l.addWidget(self.btn_img_delete)
+
+        self.image_options_bar.setVisible(False)
+        canvas_layout.addWidget(self.image_options_bar)
 
         self.scene = QGraphicsScene()
         self.scene.setItemIndexMethod(QGraphicsScene.NoIndex)
@@ -23390,7 +25421,7 @@ class CleanMangaApp(QMainWindow):
         self.outer_h_splitter.addWidget(right_panel)
         self.outer_h_splitter.setStretchFactor(0, 1)
         self.outer_h_splitter.setStretchFactor(1, 0)
-        self.outer_h_splitter.setSizes([940, 440])
+        self.outer_h_splitter.setSizes([980, 390])
 
         self.status_bar = QStatusBar()
         self.setStatusBar(self.status_bar)
@@ -23424,85 +25455,91 @@ class CleanMangaApp(QMainWindow):
 
         k = event.key()
         t = (event.text() or "").lower()
+        lk = _resolve_latin_key(event)
         is_shift = bool(modifiers & Qt.ShiftModifier)
         is_repeat = bool(event.isAutoRepeat())
 
         # اختصارات لا تقبل التكرار التلقائي أثناء إبقاء الزر مضغوطًا (تبديل الأدوات والملاءمة)
         if not is_repeat:
             # مساحة الترميم (Shift+E / Arabic)
-            if is_shift and (k in (Qt.Key_E, ord('E'), ord('e'), ord('ث'), ord('\u064f')) or t in ('e', 'ث', '\u064f')):
+            if is_shift and lk == 'E':
                 if not dry_run:
                     self.view.set_inpaint_eraser_mode(not (self.view._eraser_mode and getattr(self.view, '_eraser_target', 'bleach') == 'inpaint'))
                 return True
             # موسعة الترميم (Shift+B / Arabic)
-            if is_shift and (k in (Qt.Key_B, ord('B'), ord('b'), ord('ل'), ord('آ')) or t in ('b', 'ل', 'لا', 'لآ', 'آ')):
+            if is_shift and lk == 'B':
                 if not dry_run:
                     self.view.set_inpaint_brush_mode(not (self.view._brush_mode and getattr(self.view, '_brush_target', 'bleach') == 'inpaint'))
                 return True
             # فرشاة التبييض (B / ل / لا)
-            if k in (Qt.Key_B, ord('B'), ord('b'), ord('ل')) or t in ('b', 'ل', 'لا'):
+            if lk == 'B':
                 if not dry_run:
                     self.view.set_bleach_brush_mode(not (self.view._brush_mode and getattr(self.view, '_brush_target', 'bleach') == 'bleach'))
                 return True
             # ممحاة التبييض (E / ث)
-            if k in (Qt.Key_E, ord('E'), ord('e'), ord('ث')) or t in ('e', 'ث'):
+            if lk == 'E':
                 if not dry_run:
                     self.view.set_bleach_eraser_mode(not (self.view._eraser_mode and getattr(self.view, '_eraser_target', 'bleach') == 'bleach'))
                 return True
             # ترميم مباشر (R / ق)
-            if k in (Qt.Key_R, ord('R'), ord('r'), ord('ق')) or t in ('r', 'ق'):
+            if lk == 'R':
                 if not dry_run:
                     self.view.set_inpaint_mode(not self.view._inpaint_mode)
                 return True
             # أداة اليد (H / أ)
-            if k in (Qt.Key_H, ord('H'), ord('h'), ord('أ')) or t in ('h', 'أ'):
+            if lk == 'H':
                 if not dry_run:
                     self.view.set_pan_mode(not getattr(self.view, '_pan_mode', False))
                 return True
             # أداة الخط الفاصل قبل / بعد (C / ؤ)
-            if not is_shift and (k in (Qt.Key_C, ord('C'), ord('c'), ord('ؤ'), ord('\u0624')) or t in ('c', 'ؤ')):
+            if not is_shift and lk == 'C':
                 if not dry_run:
                     self.view.set_compare_mode(not getattr(self.view, '_compare_mode', False))
                 return True
             # ممحاة الستر الذكي (Shift+M)
-            if is_shift and (k in (Qt.Key_M, ord('M'), ord('m'), ord('ة')) or t in ('m', 'ة')):
+            if is_shift and lk == 'M':
                 if not dry_run:
                     self.view.set_modesty_eraser_mode(getattr(self.view, '_modesty_mode', False) != 'eraser')
                 return True
             # فرشاة الستر الذكي (M / ة)
-            if k in (Qt.Key_M, ord('M'), ord('m'), ord('ة')) or t in ('m', 'ة'):
+            if lk == 'M':
                 if not dry_run:
                     self.view.set_modesty_brush_mode(getattr(self.view, '_modesty_mode', False) != 'brush')
                 return True
             # أداة المنطقة الذكية (A / ش)
-            if not is_shift and (k in (Qt.Key_A, ord('A'), ord('a'), ord('ش')) or t in ('a', 'ش')):
+            if not is_shift and lk == 'A':
                 if not dry_run:
                     self.view.set_ai_region_mode(not getattr(self.view, '_ai_region_mode', False))
                 return True
             # فرشاة الاستنساخ (S / س)
-            if not is_shift and (k in (Qt.Key_S, ord('S'), ord('s'), ord('س')) or t in ('s', 'س')):
+            if not is_shift and lk == 'S':
                 if not dry_run:
                     self.view.set_clone_mode(not getattr(self.view, '_clone_mode', False))
                 return True
             # إضافة نص حر سريع (T / ف)
-            if not is_shift and (k in (Qt.Key_T, ord('T'), ord('t'), ord('ف')) or t in ('t', 'ف')):
+            if not is_shift and lk == 'T':
                 if not dry_run:
                     self.view.set_free_text_mode(not getattr(self.view, '_free_text_mode', False))
                 return True
             # إظهار / إخفاء الصفحة الأصلية (O / خ)
-            if not is_shift and (k in (Qt.Key_O, ord('O'), ord('o'), ord('خ')) or t in ('o', 'خ')):
+            if not is_shift and lk == 'O':
                 if not dry_run:
                     self.set_show_original_only(not getattr(self, '_show_original_only', False))
                 return True
             # أداة التحديد الافتراضية (V / ر)
-            if k in (Qt.Key_V, ord('V'), ord('v'), ord('ر')) or t in ('v', 'ر'):
+            if lk == 'V':
                 if not dry_run:
                     self.view.set_select_mode()
                 return True
             # ملاءمة الصفحة للشاشة (0 / F / ب)
-            if k in (Qt.Key_0, Qt.Key_F, ord('F'), ord('f'), ord('ب')) or t in ('0', 'f', 'ب'):
+            if k == Qt.Key_0 or t == '0' or (not is_shift and lk == 'F'):
                 if not dry_run:
                     self.fit_in_view()
+                return True
+            # الصفحة التالية (D / ي)
+            if not is_shift and lk == 'D':
+                if not dry_run:
+                    self.next_image()
                 return True
             # الحجم الطبيعي 100% (1)
             if k == Qt.Key_1 or t == '1':
@@ -23533,11 +25570,11 @@ class CleanMangaApp(QMainWindow):
             if not dry_run:
                 self.zoom_out()
             return True
-        if k in (Qt.Key_BracketLeft, ord('['), ord('ج')) or t in ('[', 'ج'):
+        if lk == '[':
             if not dry_run:
                 self.view.step_tool_size(-1, 4)
             return True
-        if k in (Qt.Key_BracketRight, ord(']'), ord('د')) or t in (']', 'د'):
+        if lk == ']':
             if not dry_run:
                 self.view.step_tool_size(1, 4)
             return True
@@ -23637,6 +25674,7 @@ class CleanMangaApp(QMainWindow):
         _reg_tc("Ctrl+ر", self.paste_copied_bubble)
         _reg_tc("Ctrl+Shift+V", self.apply_copied_formatting_to_selected)
         _reg_tc("Ctrl+Shift+ر", self.apply_copied_formatting_to_selected)
+        _reg_tc("Ctrl+Shift+{", self.apply_copied_formatting_to_selected)
 
         q_app = QApplication.instance()
         if q_app:
@@ -23653,15 +25691,16 @@ class CleanMangaApp(QMainWindow):
         # نسخ ولصق الفقاعات المحددة إذا كان التركيز خارج حقول الكتابة (ضمان استجابة لوحة المفاتيح الإنجليزية والعربية)
         if event.modifiers() & Qt.ControlModifier and not _is_text_input_widget(self.focusWidget()):
             is_shift = bool(event.modifiers() & Qt.ShiftModifier)
-            if not is_shift and event.key() in (Qt.Key_C, ord('C'), ord('c'), ord('ؤ'), ord('\u0624')):
+            nvk_ev = event.nativeVirtualKey() if hasattr(event, 'nativeVirtualKey') else 0
+            if not is_shift and (event.key() in (Qt.Key_C, ord('C'), ord('c'), ord('ؤ'), ord('\u0624')) or nvk_ev in (0x43, 0x63)):
                 self.copy_selected_bubble()
                 event.accept()
                 return
-            if not is_shift and event.key() in (Qt.Key_V, ord('V'), ord('v'), ord('ر'), ord('\u0631')):
+            if not is_shift and (event.key() in (Qt.Key_V, ord('V'), ord('v'), ord('ر'), ord('\u0631')) or nvk_ev in (0x56, 0x76)):
                 self.paste_copied_bubble()
                 event.accept()
                 return
-            if is_shift and event.key() in (Qt.Key_V, ord('V'), ord('v'), ord('ر'), ord('\u0631')):
+            if is_shift and (event.key() in (Qt.Key_V, ord('V'), ord('v'), ord('ر'), ord('\u0631'), Qt.Key_BraceLeft, ord('{')) or nvk_ev in (0x56, 0x76)):
                 self.apply_copied_formatting_to_selected()
                 event.accept()
                 return
@@ -23689,7 +25728,7 @@ class CleanMangaApp(QMainWindow):
 
     def _apply_dark_theme(self):
         app = QApplication.instance()
-        if app is not None and not app.property("_cleanmanga_theme_applied"):
+        if app is not None and not app.property("_mutarris_theme_applied"):
             apply_app_theme(app)
         self.setStyleSheet("")
 
@@ -23982,6 +26021,8 @@ class CleanMangaApp(QMainWindow):
                     self.subtitle_align_dialog.jp_path_edit.setText(initial_jp_path)
                 if initial_ar_path:
                     self.subtitle_align_dialog.ar_path_edit.setText(initial_ar_path)
+                if hasattr(self.subtitle_align_dialog, 'sync_page_range_bounds'):
+                    self.subtitle_align_dialog.sync_page_range_bounds()
                 self.subtitle_align_dialog.sync_with_canvas_page()
                 if hasattr(self.subtitle_align_dialog, 'show_in_current_mode'):
                     self.subtitle_align_dialog.show_in_current_mode()
@@ -24145,17 +26186,14 @@ class CleanMangaApp(QMainWindow):
 
     def import_script_dialog(self):
         """فتح نافذة اختيار ملف نص الترجمة الشامل (يدعم كافة الصيغ)"""
-        file_path, _ = QFileDialog.getOpenFileName(
-            self, "اختر ملف نصوص ترجمة الفصل", "",
-            "ملفات الترجمة والنصوص (*.txt *.ass *.srt *.idml *.md);;"
-            "ملفات نصية (*.txt *.md);;"
-            "ترجمة إيجيساب Aegisub (*.ass);;"
-            "ترجمة ساب ريب SubRip (*.srt);;"
-            "مشاريع أدوبي إنديزاين Adobe InDesign (*.idml);;"
-            "كل الملفات (*.*)"
+        start_dir = get_last_dialog_dir("scripts")
+        file_path = pick_open_file(
+            self, "اختر ملف نصوص ترجمة الفصل", start_dir,
+            extensions=(".txt", ".ass", ".srt", ".idml", ".md"),
         )
         if not file_path:
             return
+        remember_dialog_dir("scripts", file_path)
         self.load_script_file(file_path)
 
     def paste_script_dialog(self):
@@ -24386,7 +26424,6 @@ class CleanMangaApp(QMainWindow):
             return
 
         file_path = self.images_list[self.current_index] if (0 <= self.current_index < len(self.images_list)) else ""
-        fname = os.path.basename(file_path) if file_path else ""
 
         # إذا لم يكن هناك نص محمل، نقترح استيراد ملف أو نستخدم طابور الحافظة الحالي
         if not self.script_parser and not self.script_queue:
@@ -24587,8 +26624,6 @@ class CleanMangaApp(QMainWindow):
             if not exact_text:
                 continue
 
-            words = exact_text.split()
-            style_hint = d.get('style_hint', '')
             card_part = d.get('card_subpart', '')
 
             b_shape = b_rec.get('bubble_shape', 'oval') if b_rec else 'oval'
@@ -24854,17 +26889,27 @@ class CleanMangaApp(QMainWindow):
         if hasattr(self, 'bleach_mask_qimg') and self.bleach_mask_qimg is not None:
             bleached_bubbles = extract_bubbles_from_masks(self.bleach_mask_qimg, getattr(self, 'preview_mask_qimg', None))
 
-        # 3. إذا لم تكن هناك فقاعات مبيضة في القناع (مثلًا الصفحة مبيضة مسبقًا على القرص)
+        # 3. إذا لم تكن هناك طبقة تبييض بعد: نفحص أولًا بنفس آلية «تبييض صفحة» الذكية
+        #    لتفادي التقاط فراغات بيضاء داخل صفحة خام (مثل الياقة أو الأكمام) بالخطأ
         if not bleached_bubbles:
+            cur_fp = self.images_list[self.current_index] if (0 <= self.current_index < len(self.images_list)) else None
+            raw_ai = list(self.cached_ai_bubbles.get(cur_fp) or []) if cur_fp else []
+            if not raw_ai:
+                _, raw_ai = detect_all_page_bubbles(self.current_cv_img, margin_px=self.margin_spin.value(), return_raw=True)
+                if cur_fp and raw_ai:
+                    self.cached_ai_bubbles[cur_fp] = raw_ai
+            if raw_ai:
+                self.auto_detect_all_bubbles()
+                self.status_bar.showMessage(
+                    "هذه الصفحة خام ولم تُبيَّض بعد: عرضنا حدود التبييض بالأحمر (بنفس آلية التبييض) — راجعها ثم اضغط «✓» أو أعد الضغط على «ترقيم الفقاعات».",
+                    7000
+                )
+                return
             bleached_bubbles = detect_bleached_page_bubbles(self.current_cv_img, margin_px=self.margin_spin.value())
 
-        # 4. إذا لم يتم العثور على أي فقاعات مبيضة إطلاقًا (الصفحة خام ولم تبيض بعد)
+        # 4. إذا لم يُعثر على أي فقاعات إطلاقًا
         if not bleached_bubbles:
-            self.auto_detect_all_bubbles()
-            self.status_bar.showMessage(
-                "يرجى تبييض فقاعات الصفحة أولًا: تم عرض حدود التبييض (بالأحمر)، راجعها ثم اضغط '✓ تبييض هذه الصفحة' قبل بدء التنسيق.",
-                7000
-            )
+            self.status_bar.showMessage("لم يُعثر على فقاعات في هذه الصفحة.", 4000)
             return
 
         # جلب نصوص الصفحة
@@ -25013,7 +27058,6 @@ class CleanMangaApp(QMainWindow):
             bx_t, by_t, bw_t, bh_t = rec['box_rect']
             b_shape = classify_bubble_shape(approx=None, solid=None, bw=bw_t, bh=bh_t)
         dia_meta = rec.get('dia_meta') or {}
-        style_hint = dia_meta.get('style_hint', '')
 
         bx_box, by_box, bw_box, bh_box = rec['box_rect']
         cx_box = float(bx_box) + float(bw_box) / 2.0
@@ -26450,16 +28494,7 @@ class CleanMangaApp(QMainWindow):
         return dirs
 
     def _update_window_title(self):
-        base_title = "المُطَرِّس — تبييض وتنسيق المانغا"
-        if getattr(self, 'manga_root_dir', '') and getattr(self, 'active_chapter_dir', ''):
-            manga_name = os.path.basename(os.path.normpath(self.manga_root_dir))
-            ch_name = os.path.basename(os.path.normpath(self.active_chapter_dir))
-            self.setWindowTitle(f"المُطَرِّس — {manga_name} / {ch_name}")
-        elif getattr(self, 'manga_root_dir', ''):
-            manga_name = os.path.basename(os.path.normpath(self.manga_root_dir))
-            self.setWindowTitle(f"المُطَرِّس — {manga_name}")
-        else:
-            self.setWindowTitle(base_title)
+        self.setWindowTitle("المُطَرِّس")
 
     def _update_chapter_browser_ui(self, mode=None):
         if mode in ("images", "chapters"):
@@ -26488,9 +28523,6 @@ class CleanMangaApp(QMainWindow):
                 self.active_chapter_lbl.setText("")
                 self.active_chapter_lbl.setToolTip("")
 
-        if hasattr(self, 'btn_return_to_images'):
-            self.btn_return_to_images.setVisible(bool(self.images_list))
-
         if hasattr(self, 'btn_chapters_up'):
             root_abs = os.path.abspath(self.manga_root_dir) if has_manga else ""
             browse_abs = os.path.abspath(self.manga_browse_dir) if getattr(self, 'manga_browse_dir', '') else root_abs
@@ -26506,10 +28538,11 @@ class CleanMangaApp(QMainWindow):
                 self.manga_folder_lbl.setToolTip("")
 
     def open_manga_folder_dialog(self):
-        start_dir = getattr(self, 'manga_root_dir', '') or ""
-        folder = QFileDialog.getExistingDirectory(self, "اختر مجلد المانغا (يحتوي على مجلدات الفصول)", start_dir)
+        start_dir = get_last_dialog_dir("manga", getattr(self, 'manga_root_dir', '') or "")
+        folder = pick_directory(self, "اختر مجلد المانغا (يحتوي على مجلدات الفصول)", start_dir)
         if not folder:
             return
+        remember_dialog_dir("manga", folder)
         self.set_manga_root_folder(folder)
 
     def set_manga_root_folder(self, folder):
@@ -26526,15 +28559,27 @@ class CleanMangaApp(QMainWindow):
         self.status_bar.showMessage(f"فُتح مجلد المانغا ({count} عنصر). انقر مرتين على أي فصل لفتحه مستقلًّا.", 4000)
 
     def close_manga_folder(self):
+        if self.images_list:
+            self.save_current_project(show_msg=False)
+        self._stop_all_background_workers()
+        if hasattr(self, 'clear_image_selection'):
+            self.clear_image_selection()
+        if hasattr(self, 'deselect_all'):
+            self.deselect_all()
+        self._reset_chapter_runtime_state()
+        self._sync_subtitle_align_for_chapter_switch("")
         self.manga_root_dir = ""
         self.manga_browse_dir = ""
         self.active_chapter_dir = ""
         if hasattr(self, 'chapters_list_widget'):
             self.chapters_list_widget.clear()
+        self.update_preview_buttons_state()
+        if hasattr(self, 'update_undo_redo_buttons_state'):
+            self.update_undo_redo_buttons_state()
         self._update_chapter_browser_ui(mode="images")
         self._update_window_title()
         self.queue_session_save()
-        self.status_bar.showMessage("أُغلق مجلد المانغا.", 2500)
+        self.status_bar.showMessage("أُغلق مجلد المانغا والفصل المفتوح.", 2500)
 
     def show_chapters_browser(self):
         if not getattr(self, 'manga_root_dir', '') or not os.path.isdir(self.manga_root_dir):
@@ -26814,6 +28859,10 @@ class CleanMangaApp(QMainWindow):
                 s.clear()
         if hasattr(self, '_saved_mask_digests'):
             self._saved_mask_digests.clear()
+        if hasattr(self, 'excluded_pages') and isinstance(self.excluded_pages, set):
+            self.excluded_pages.clear()
+        else:
+            self.excluded_pages = set()
 
         self.list_widget.blockSignals(True)
         self.list_widget.clear()
@@ -26827,8 +28876,11 @@ class CleanMangaApp(QMainWindow):
             self.clear_free_text_preview(record_undo=False, keep_cache=True)
         if hasattr(self, 'clear_alignment_bubble_highlight'):
             self.clear_alignment_bubble_highlight()
-        if hasattr(self, 'view') and self.view and hasattr(self.view, 'reset_scene_overlays'):
-            self.view.reset_scene_overlays()
+        if hasattr(self, 'view') and self.view:
+            if hasattr(self.view, 'reset_scene_overlays'):
+                self.view.reset_scene_overlays()
+            if hasattr(self.view, 'invalidate_clone_preview'):
+                self.view.invalidate_clone_preview()
         self.scene.clear()
         self.orig_pixmap = None
         self.pixmap_item = None
@@ -26843,6 +28895,8 @@ class CleanMangaApp(QMainWindow):
         self.modesty_item = None
         self.current_selected_shape = None
         self.current_selected_text = None
+        self.current_selected_image = None
+        self._img_op_drag_before = None
 
     def _sync_subtitle_align_for_chapter_switch(self, chapter_dir):
         dlg = getattr(self, 'subtitle_align_dialog', None)
@@ -26898,10 +28952,8 @@ class CleanMangaApp(QMainWindow):
             dlg._last_saved_bubble = ""
             dlg._last_saved_file = ""
 
-            if self.images_list:
-                p_nums = [_page_num_from_path(fp, i) for i, fp in enumerate(self.images_list)]
-                dlg.spin_range_from.setValue(min(p_nums))
-                dlg.spin_range_to.setValue(max(p_nums))
+            if hasattr(dlg, 'sync_page_range_bounds'):
+                dlg.sync_page_range_bounds(reset_values=True)
 
             cache_path = os.path.join(chapter_dir, ".cleanmanga_sub_align_cache.json") if chapter_dir else ""
             if cache_path and os.path.exists(cache_path):
@@ -26955,6 +29007,17 @@ class CleanMangaApp(QMainWindow):
         self._stop_all_background_workers()
         self._reset_chapter_runtime_state()
         self.active_chapter_dir = ch_abs
+        if project_manager is not None and project_manager.has_chapter_project(ch_abs):
+            try:
+                _p_data, _ = project_manager.load_chapter_project(ch_abs, direct_imgs)
+                _raw_p = _p_data.get("raw_data") if isinstance(_p_data, dict) and isinstance(_p_data.get("raw_data"), dict) else (_p_data or {})
+                _excl = _raw_p.get("extra_meta", {}).get("excluded_pages") or []
+                if isinstance(_excl, (list, tuple, set)):
+                    self.excluded_pages = {str(x) for x in _excl if x}
+                    if self.excluded_pages:
+                        direct_imgs = [p for p in direct_imgs if os.path.basename(p) not in self.excluded_pages]
+            except Exception as _excl_err:
+                print(f"Warning: could not read excluded_pages: {_excl_err}")
         self.load_image_paths(direct_imgs, auto_select=True, restore_project=True)
         self._sync_subtitle_align_for_chapter_switch(ch_abs)
         self.update_preview_buttons_state()
@@ -26970,16 +29033,20 @@ class CleanMangaApp(QMainWindow):
     # --- إدارة الصور والملفات ---
 
     def add_images_dialog(self):
-        files, _ = QFileDialog.getOpenFileNames(
-            self, "اختر صور المانغا", "",
-            "ملفات الصور (*.png *.jpg *.jpeg *.webp *.bmp);;كل الملفات (*.*)"
-        )
+        start_dir = get_last_dialog_dir("manga")
+        files = pick_image_files(self, "اختر صور المانغا", start_dir)
         if files:
+            remember_dialog_dir("manga", files[0])
+            if hasattr(self, 'excluded_pages') and isinstance(self.excluded_pages, set):
+                for fp_add in files:
+                    self.excluded_pages.discard(os.path.basename(fp_add))
             self.load_image_paths(sorted(files, key=natural_sort_key))
 
     def add_folder_dialog(self):
-        folder = QFileDialog.getExistingDirectory(self, "اختر مجلد يحتوي على صور")
+        start_dir = get_last_dialog_dir("manga")
+        folder = pick_directory(self, "اختر مجلد يحتوي على صور", start_dir)
         if folder:
+            remember_dialog_dir("manga", folder)
             found = []
             for root, dirs, files in os.walk(folder):
                 # استبعاد المجلدات المخفية ومجلدات التصدير فورًا لمنع التعمق فيها
@@ -26989,6 +29056,19 @@ class CleanMangaApp(QMainWindow):
                     if is_valid_manga_page_file(full_p):
                         found.append(full_p)
             if found:
+                f_abs = os.path.abspath(folder)
+                if project_manager is not None and project_manager.has_chapter_project(f_abs):
+                    try:
+                        _pd_f, _ = project_manager.load_chapter_project(f_abs, found)
+                        _rp_f = _pd_f.get("raw_data") if isinstance(_pd_f, dict) and isinstance(_pd_f.get("raw_data"), dict) else (_pd_f or {})
+                        _ep_f = _rp_f.get("extra_meta", {}).get("excluded_pages") or []
+                        if isinstance(_ep_f, (list, tuple, set)) and _ep_f:
+                            self.excluded_pages = {str(x) for x in _ep_f if x}
+                            found = [p for p in found if os.path.basename(p) not in self.excluded_pages]
+                    except Exception:
+                        pass
+                if all(os.path.dirname(os.path.abspath(p)) == f_abs for p in found):
+                    self.active_chapter_dir = f_abs
                 self.load_image_paths(found)
             else:
                 self.status_bar.showMessage("لم يتم العثور على صور مدعومة داخل المجلد.", 4000)
@@ -27380,34 +29460,70 @@ class CleanMangaApp(QMainWindow):
             else:
                 return
 
-        selected_rows = sorted([self.list_widget.row(it) for it in selected_items], reverse=True)
+        selected_rows_asc = sorted([self.list_widget.row(it) for it in selected_items])
+        selected_rows = list(reversed(selected_rows_asc))
         deleted_count = len(selected_rows)
         if deleted_count == 0:
             return
 
-        min_deleted_row = min(selected_rows)
+        min_deleted_row = selected_rows_asc[0]
+        prev_active_path = self.images_list[self.current_index] if (0 <= self.current_index < len(self.images_list)) else None
+        if not hasattr(self, 'excluded_pages') or not isinstance(self.excluded_pages, set):
+            self.excluded_pages = set()
+
+        def _snap_per_page_val(d, key):
+            if not isinstance(d, dict) or key not in d:
+                return False, None
+            val = d[key]
+            if isinstance(val, QImage):
+                return True, val.copy()
+            if isinstance(val, list):
+                return True, list(val)
+            if isinstance(val, dict):
+                return True, dict(val)
+            return True, val
+
+        removed_entries = []
+        for row in selected_rows_asc:
+            if 0 <= row < len(self.images_list):
+                fp_rm = self.images_list[row]
+                it_rm = self.list_widget.item(row)
+                entry = {
+                    "row": row,
+                    "path": fp_rm,
+                    "list_text": it_rm.text() if it_rm is not None else os.path.basename(fp_rm),
+                    "dicts": {},
+                }
+                for d_attr in (
+                    "bleach_masks", "preview_masks", "inpaint_layers", "modesty_layers",
+                    "inpaint_preview_masks", "inpainted_regions_history", "shapes_history",
+                    "texts_history", "cached_ai_bubbles", "cached_ai_text",
+                    "all_pages_typeset_preview", "all_pages_free_text_preview",
+                    "page_levels_map", "watermark_images_history",
+                ):
+                    d_obj = getattr(self, d_attr, None)
+                    has_k, v_snap = _snap_per_page_val(d_obj, fp_rm)
+                    if has_k:
+                        entry["dicts"][d_attr] = v_snap
+                removed_entries.append(entry)
 
         self.list_widget.blockSignals(True)
         for row in selected_rows:
             if 0 <= row < len(self.images_list):
                 file_path = self.images_list[row]
+                self.excluded_pages.add(os.path.basename(file_path))
                 del self.images_list[row]
-                self.bleach_masks.pop(file_path, None)
-                self.preview_masks.pop(file_path, None)
-                self.inpaint_layers.pop(file_path, None)
-                self.modesty_layers.pop(file_path, None)
-                self.inpaint_preview_masks.pop(file_path, None)
-                self.inpainted_regions_history.pop(file_path, None)
-                self.shapes_history.pop(file_path, None)
-                self.texts_history.pop(file_path, None)
-                self.actions_history.pop(file_path, None)
-                self.redo_history.pop(file_path, None)
-                self.cached_ai_bubbles.pop(file_path, None)
-                self.cached_ai_text.pop(file_path, None)
-                if hasattr(self, 'all_pages_typeset_preview'):
-                    self.all_pages_typeset_preview.pop(file_path, None)
-                if hasattr(self, 'all_pages_free_text_preview'):
-                    self.all_pages_free_text_preview.pop(file_path, None)
+                for d_attr in (
+                    "bleach_masks", "preview_masks", "inpaint_layers", "modesty_layers",
+                    "inpaint_preview_masks", "inpainted_regions_history", "shapes_history",
+                    "texts_history", "actions_history", "redo_history",
+                    "cached_ai_bubbles", "cached_ai_text",
+                    "all_pages_typeset_preview", "all_pages_free_text_preview",
+                    "page_levels_map", "watermark_images_history",
+                ):
+                    d_obj = getattr(self, d_attr, None)
+                    if isinstance(d_obj, dict):
+                        d_obj.pop(file_path, None)
                 if getattr(self, '_loaded_image_path', None) == file_path:
                     self._loaded_image_path = None
                 self.list_widget.takeItem(row)
@@ -27441,14 +29557,26 @@ class CleanMangaApp(QMainWindow):
             self.update_preview_buttons_state()
             if hasattr(self, 'update_undo_redo_buttons_state'):
                 self.update_undo_redo_buttons_state()
-            self.status_bar.showMessage("تمت إزالة جميع الصور المحددة. القائمة فارغة الآن.", 3000)
+            self.status_bar.showMessage("أُزيلت جميع الصور المحددة. القائمة فارغة الآن.", 3000)
 
+        if removed_entries:
+            self.record_undo_action("__page_list__", "remove_pages", {
+                "entries": removed_entries,
+                "prev_active_path": prev_active_path,
+            })
+        target_ch_dir = (
+            self.active_chapter_dir
+            if (getattr(self, 'active_chapter_dir', '') and os.path.isdir(self.active_chapter_dir))
+            else (os.path.dirname(os.path.abspath(removed_entries[0]["path"])) if removed_entries else "")
+        )
+        if target_ch_dir and os.path.isdir(target_ch_dir):
+            self.save_current_project(show_msg=False, fallback_dir=target_ch_dir)
         if hasattr(self, 'update_undo_redo_buttons_state'):
             self.update_undo_redo_buttons_state()
         if deleted_count == 1:
-            self.status_bar.showMessage("تمت إزالة الصورة المحددة من القائمة.", 3000)
+            self.status_bar.showMessage("أُزيلت الصفحة المحددة من الفصل (Ctrl+Z للتراجع).", 3000)
         elif deleted_count > 1:
-            self.status_bar.showMessage(f"تمت إزالة {deleted_count} صور محددة من القائمة بنجاح.", 3000)
+            self.status_bar.showMessage(f"أُزيلت {deleted_count} صفحات محددة من الفصل (Ctrl+Z للتراجع).", 3000)
         self.queue_session_save()
 
     def remove_current_image(self):
@@ -27460,7 +29588,7 @@ class CleanMangaApp(QMainWindow):
         reply = QMessageBox.question(
             self,
             "تفريغ القائمة",
-            "هل تريد بالتأكيد إزالة جميع الصور من القائمة؟\n(لن يتم حذف أي ملفات من القرص)",
+            "هل تريد إزالة جميع الصور من القائمة؟\nلن تُحذف أي ملفات من جهازك.",
             QMessageBox.Yes | QMessageBox.No
         )
         if reply == QMessageBox.Yes:
@@ -27496,6 +29624,9 @@ class CleanMangaApp(QMainWindow):
             self.inpainted_regions_history.clear()
             self.shapes_history.clear()
             self.texts_history.clear()
+            self.watermark_images_history.clear()
+            if hasattr(self, 'clear_image_selection'):
+                self.clear_image_selection()
             self.actions_history.clear()
             self.redo_history.clear()
             if hasattr(self, 'global_undo_order'):
@@ -27711,8 +29842,11 @@ class CleanMangaApp(QMainWindow):
         for wm_list in self.watermark_images_history.values():
             for wm in wm_list:
                 wm["item"] = None
-        if hasattr(self, 'view') and self.view and hasattr(self.view, 'reset_scene_overlays'):
-            self.view.reset_scene_overlays()
+        if hasattr(self, 'view') and self.view:
+            if hasattr(self.view, 'reset_scene_overlays'):
+                self.view.reset_scene_overlays()
+            if hasattr(self.view, 'invalidate_clone_preview'):
+                self.view.invalidate_clone_preview()
         self._active_clip_mask_overlay = None
         self._current_bleach_comp_boxes = []
         self._current_inpaint_comp_boxes = []
@@ -27720,6 +29854,8 @@ class CleanMangaApp(QMainWindow):
         self.update_preview_buttons_state()
         self.current_selected_shape = None
         self.current_selected_text = None
+        self.current_selected_image = None
+        self._img_op_drag_before = None
 
         h, w, ch = img_clean.shape
         bytes_per_line = ch * w
@@ -28045,16 +30181,6 @@ class CleanMangaApp(QMainWindow):
         ft_count = len(ft_entry.get('items', [])) if ft_entry else 0
         has_saved_changes = self._has_unsaved_changes_for(file_path)
 
-        icons = ""
-        if has_b_prev:
-            icons += ""
-        if has_inp_prev:
-            icons += ""
-        if ts_count > 0:
-            icons += ""
-        if ft_count > 0:
-            icons += ""
-
         parts = []
         if b_count and b_count > 0:
             parts.append(f"{b_count}")
@@ -28065,20 +30191,10 @@ class CleanMangaApp(QMainWindow):
         if ft_count > 0:
             parts.append(f"{ft_count}")
 
-        if icons:
-            if len(parts) > 1:
-                suffix = f" ({' | '.join(parts)})"
-            elif b_count and b_count > 0:
-                suffix = f" ({b_count})"
-            elif inp_count > 0:
-                suffix = f" ({inp_count})"
-            elif ts_count > 0:
-                suffix = f" ({ts_count})"
-            elif ft_count > 0:
-                suffix = f" ({ft_count})"
-            else:
-                suffix = ""
-            item.setText(f"{icons} {base}{suffix}")
+        has_any_preview = bool(has_b_prev or has_inp_prev or ts_count > 0 or ft_count > 0)
+        if has_any_preview:
+            suffix = f" ({' | '.join(parts)})" if parts else ""
+            item.setText(f"{base}{suffix}")
         elif has_saved_changes:
             item.setText(f"✓ {base}")
         else:
@@ -28667,7 +30783,7 @@ class CleanMangaApp(QMainWindow):
                 self.modesty_style_combo.blockSignals(False)
         if hasattr(self, 'btn_modesty_color'):
             qc = getattr(self.view, '_modesty_custom_color', QColor(20, 20, 24))
-            style_color_swatch(self.btn_modesty_color, qc, text_mode=True)
+            style_color_swatch(self.btn_modesty_color, qc, text_mode=False)
         for btn_attr, flag_attr, default_v in (
             ('btn_modesty_lock', '_modesty_boundary_lock', True),
             ('btn_modesty_ink', '_modesty_preserve_ink', True),
@@ -28773,9 +30889,13 @@ class CleanMangaApp(QMainWindow):
             base_stretch = int(it.get("stretch", prof.get('stretch', 100)) or 100)
             base_v_stretch = int(it.get("v_stretch", prof.get('v_stretch', 100)) or 100)
             is_display = bool(it.get("fill_box", it.get("font_style") != "dialogue"))
-            prof_bold = False if fam == "A Nafis" else bool(
-                it.get("bold", True if it.get("font_style") in ("logo_heavy", "title", "shout", "sfx") else prof.get('bold', False))
-            )
+            if ai_region_tools is not None and hasattr(ai_region_tools, "resolve_item_bold"):
+                prof_bold = ai_region_tools.resolve_item_bold(it, fam)
+            else:
+                prof_bold = False if "nafis" in fam.lower() else (
+                    True if (prof.get("bold") is True or "bahij nassim" in fam.lower())
+                    else bool(it.get("bold") if it.get("bold") is not None else prof.get("bold", False))
+                )
             clean_txt = clean_manga_arabic_text(raw_ar)
             alignment = align_map.get(str(it.get("align") or "center").lower(), Qt.AlignCenter)
             custom_fs = int(it.get("font_size") or 0)
@@ -28946,6 +31066,8 @@ class CleanMangaApp(QMainWindow):
 
     def set_show_original_only(self, enabled):
         self._show_original_only = bool(enabled)
+        if self._show_original_only and hasattr(self, 'view') and self.view is not None and getattr(self.view, '_compare_mode', False):
+            self.view.set_compare_mode(False)
         btn = getattr(self, 'btn_show_original_canvas', None)
         if btn is not None:
             btn.blockSignals(True)
@@ -29405,11 +31527,12 @@ class CleanMangaApp(QMainWindow):
                 bleach_color = QColor(0, 0, 0)
 
         # 1. تبييض الفقاعة فورًا بلون الأرضية (أبيض للعادية، وأسود للفقاعات المعكوسة)
+        bubble_path = build_bubble_painter_path(qpoly, solid_mask, margin_px=margin)
         p = QPainter(self.bleach_mask_qimg)
         p.setRenderHint(QPainter.Antialiasing, True)
         p.setBrush(QBrush(bleach_color))
         p.setPen(Qt.NoPen)
-        p.drawPolygon(qpoly)
+        p.drawPath(bubble_path)
 
         # إذا كانت الفقاعة تحوي علامات ترقيم فقط (! أو ؟ أو كلاهما): لصق شكل العلامات المقلوب أفقيًا بشفافية تامة
         if ctype == 'punctuation_only' and patch is not None and coords is not None:
@@ -29423,7 +31546,7 @@ class CleanMangaApp(QMainWindow):
             p_prev.setCompositionMode(QPainter.CompositionMode_Clear)
             p_prev.setBrush(QBrush(Qt.transparent))
             p_prev.setPen(Qt.NoPen)
-            p_prev.drawPolygon(qpoly)
+            p_prev.drawPath(bubble_path)
             p_prev.end()
 
             # مسح أي بكسلات حمراء متصلة تابعة لنفس الفقاعة إن وُجدت
@@ -30071,9 +32194,11 @@ class CleanMangaApp(QMainWindow):
                 opacity=float(self.watermark_config.get("opacity", 1.0))
             )
             self.scene.addItem(wm_item)
+            wm_item.data_dict["item"] = wm_item
             if cur_file not in self.watermark_images_history:
                 self.watermark_images_history[cur_file] = []
             self.watermark_images_history[cur_file].append(wm_item.data_dict)
+            self.record_undo_action(cur_file, 'add_overlay_image', wm_item.data_dict)
             self.queue_session_save()
             if notify:
                 self.status_bar.showMessage(f"تم وضع شعار الفريق المصور بنجاح في {spot.get('pos_desc', '')}.", 3500)
@@ -30096,7 +32221,10 @@ class CleanMangaApp(QMainWindow):
                         self.scene.removeItem(item)
                         page_removed = True
                 for item in list(self.scene.items()):
-                    if isinstance(item, MangaWatermarkPixmapItem) or (hasattr(item, 'data_dict') and item.data_dict.get("is_watermark")):
+                    if isinstance(item, MangaWatermarkPixmapItem) and item.data_dict.get("is_watermark", True):
+                        self.scene.removeItem(item)
+                        page_removed = True
+                    elif not isinstance(item, MangaWatermarkPixmapItem) and hasattr(item, 'data_dict') and item.data_dict.get("is_watermark"):
                         self.scene.removeItem(item)
                         page_removed = True
 
@@ -30107,8 +32235,10 @@ class CleanMangaApp(QMainWindow):
                     page_removed = True
 
             if fp in self.watermark_images_history and self.watermark_images_history[fp]:
-                self.watermark_images_history[fp] = []
-                page_removed = True
+                kept = [w for w in self.watermark_images_history[fp] if not w.get("is_watermark", True)]
+                if len(kept) < len(self.watermark_images_history[fp]):
+                    self.watermark_images_history[fp] = kept
+                    page_removed = True
 
             if page_removed:
                 removed_pages += 1
@@ -30140,13 +32270,281 @@ class CleanMangaApp(QMainWindow):
             wm_data.get("y", 0),
             wm_data.get("w", 120),
             wm_data.get("h", 40),
-            opacity=float(wm_data.get("opacity", 1.0))
+            opacity=float(wm_data.get("opacity", 1.0)),
+            data_dict=wm_data,
+            is_watermark=bool(wm_data.get("is_watermark", True)),
         )
         self.scene.addItem(item)
         if getattr(self, '_show_original_only', False):
             item.setVisible(False)
         wm_data["item"] = item
         return item
+
+    def insert_image_overlay_dialog(self):
+        if self.current_cv_img is None or not (0 <= self.current_index < len(self.images_list)):
+            QMessageBox.information(self, "إضافة صورة", "افتح صفحة مانغا أولًا.")
+            return
+        start_dir = get_last_dialog_dir("overlay_images")
+        path = pick_image_file(self, "اختر صورة لإضافتها على الصفحة", start_dir)
+        if not path:
+            return
+        remember_dialog_dir("overlay_images", path)
+        pix = QPixmap(path)
+        if pix.isNull():
+            QMessageBox.warning(self, "إضافة صورة", "تعذّرت قراءة ملف الصورة المحدّد.")
+            return
+        cur_file = self.images_list[self.current_index]
+        ph, pw = self.current_cv_img.shape[:2]
+        max_w = max(80.0, pw * 0.45)
+        max_h = max(80.0, ph * 0.45)
+        iw, ih = float(pix.width()), float(pix.height())
+        scale = min(1.0, max_w / max(1.0, iw), max_h / max(1.0, ih))
+        tw, th = max(24.0, iw * scale), max(24.0, ih * scale)
+        cx, cy = pw / 2.0, ph / 2.0
+        if hasattr(self, 'view') and self.view is not None:
+            vp_c = self.view.mapToScene(self.view.viewport().rect().center())
+            if 0 <= vp_c.x() <= pw and 0 <= vp_c.y() <= ph:
+                cx, cy = vp_c.x(), vp_c.y()
+        x = max(0.0, min(pw - tw, cx - tw / 2.0))
+        y = max(0.0, min(ph - th, cy - th / 2.0))
+        wm_data = {
+            "is_watermark": False,
+            "type": "image",
+            "path": path,
+            "x": float(x),
+            "y": float(y),
+            "w": float(tw),
+            "h": float(th),
+            "opacity": 1.0,
+        }
+        self.watermark_images_history.setdefault(cur_file, []).append(wm_data)
+        item = self._add_watermark_image_to_scene(wm_data)
+        if item is not None:
+            self.scene.clearSelection()
+            item.setSelected(True)
+            self.record_undo_action(cur_file, 'add_overlay_image', wm_data)
+            self.queue_session_save()
+            self.handle_image_selected(item)
+            self.status_bar.showMessage("أُضيفت الصورة على الصفحة — تحكّم كامل من الشريط العلوي والمقابض (Delete للحذف).", 3500)
+
+    def _sync_image_options_bar(self, item):
+        if item is None or not hasattr(self, 'image_options_bar'):
+            return
+        d = item.data_dict
+        op_pct = int(round(max(0.05, min(1.0, float(item.opacity()))) * 100))
+        self.img_opacity_slider.blockSignals(True)
+        self.img_opacity_spin.blockSignals(True)
+        self.img_opacity_slider.setValue(op_pct)
+        self.img_opacity_spin.setValue(op_pct)
+        self.img_opacity_slider.blockSignals(False)
+        self.img_opacity_spin.blockSignals(False)
+
+        self.img_rot_spin.blockSignals(True)
+        self.img_rot_spin.setValue(int(round(float(d.get("rotation", 0.0) or 0.0))))
+        self.img_rot_spin.blockSignals(False)
+
+        self.btn_img_flip_h.blockSignals(True)
+        self.btn_img_flip_h.setChecked(bool(d.get("flip_h", False)))
+        self.btn_img_flip_h.blockSignals(False)
+
+        self.btn_img_flip_v.blockSignals(True)
+        self.btn_img_flip_v.setChecked(bool(d.get("flip_v", False)))
+        self.btn_img_flip_v.blockSignals(False)
+
+        self.img_skew_x_spin.blockSignals(True)
+        self.img_skew_x_spin.setValue(int(round(float(d.get("skew_x", 0.0) or 0.0))))
+        self.img_skew_x_spin.blockSignals(False)
+
+        self.img_skew_y_spin.blockSignals(True)
+        self.img_skew_y_spin.setValue(int(round(float(d.get("skew_y", 0.0) or 0.0))))
+        self.img_skew_y_spin.blockSignals(False)
+
+        self.btn_img_perspective.blockSignals(True)
+        self.btn_img_perspective.setChecked(bool(getattr(item, '_perspective_mode', False)))
+        self.btn_img_perspective.blockSignals(False)
+
+        ov = getattr(self, '_active_clip_mask_overlay', None)
+        self.btn_img_clip_mask.blockSignals(True)
+        self.btn_img_clip_mask.setChecked(ov is not None and getattr(ov, 'text_item', None) is item)
+        self.btn_img_clip_mask.blockSignals(False)
+
+        self.btn_img_clip_invert.blockSignals(True)
+        self.btn_img_clip_invert.setChecked(bool(d.get("clip_mask_invert", False)))
+        self.btn_img_clip_invert.blockSignals(False)
+
+    def handle_image_selected(self, item):
+        if item is None:
+            return
+        if self.current_selected_text is not None:
+            try:
+                self.current_selected_text._perspective_mode = False
+                self.current_selected_text.setSelected(False)
+            except RuntimeError:
+                pass
+            self.current_selected_text = None
+        ov = getattr(self, '_active_clip_mask_overlay', None)
+        if ov is not None and getattr(ov, 'text_item', None) is not item:
+            self._close_clip_mask_overlay()
+        self.current_selected_image = item
+        self._sync_image_options_bar(item)
+        if hasattr(self, 'image_options_bar'):
+            self.image_options_bar.setVisible(True)
+
+    def clear_image_selection(self):
+        prev = getattr(self, 'current_selected_image', None)
+        if prev is not None:
+            try:
+                prev._perspective_mode = False
+            except RuntimeError:
+                pass
+            ov = getattr(self, '_active_clip_mask_overlay', None)
+            if ov is not None and getattr(ov, 'text_item', None) is prev:
+                self._close_clip_mask_overlay()
+            self.current_selected_image = None
+        if hasattr(self, 'image_options_bar'):
+            self.image_options_bar.setVisible(False)
+
+    def _apply_selected_image_prop(self, key, value):
+        item = getattr(self, 'current_selected_image', None)
+        if item is None:
+            return
+        before_st = item._snapshot_state()
+        if key == "opacity":
+            op = max(0.05, min(1.0, float(value)))
+            item.setOpacity(op)
+            item.data_dict["opacity"] = op
+        else:
+            item.data_dict[key] = value
+            item.apply_transform()
+        after_st = item._snapshot_state()
+        if before_st != after_st:
+            self.record_overlay_image_transform(item.data_dict, before_st, after_st)
+            self.queue_session_save()
+        self._sync_image_options_bar(item)
+
+    def _rotate_selected_image_by(self, delta_deg):
+        item = getattr(self, 'current_selected_image', None)
+        if item is None:
+            return
+        cur = float(item.data_dict.get("rotation", 0.0) or 0.0)
+        new_rot = ((int(round(cur + delta_deg)) + 180) % 360) - 180
+        self._apply_selected_image_prop("rotation", float(new_rot))
+
+    def toggle_image_perspective_mode(self, checked):
+        item = getattr(self, 'current_selected_image', None)
+        if item is None:
+            if checked and hasattr(self, 'btn_img_perspective'):
+                self.btn_img_perspective.blockSignals(True)
+                self.btn_img_perspective.setChecked(False)
+                self.btn_img_perspective.blockSignals(False)
+            return
+        item._perspective_mode = bool(checked)
+        item.update()
+        self._sync_image_options_bar(item)
+
+    def toggle_image_clip_mask_editor(self, checked):
+        item = getattr(self, 'current_selected_image', None)
+        if not checked:
+            ov = getattr(self, '_active_clip_mask_overlay', None)
+            if ov is not None and getattr(ov, 'text_item', None) is item:
+                self._close_clip_mask_overlay()
+            return
+        if item is None or self.scene is None:
+            if hasattr(self, 'btn_img_clip_mask'):
+                self.btn_img_clip_mask.blockSignals(True)
+                self.btn_img_clip_mask.setChecked(False)
+                self.btn_img_clip_mask.blockSignals(False)
+            return
+        self._close_clip_mask_overlay()
+        d = item.data_dict
+        pts = d.get("clip_mask")
+        if not isinstance(pts, (list, tuple)) or len(pts) < 3:
+            before_st = item._snapshot_state()
+            sr = item.sceneBoundingRect().adjusted(-6.0, -6.0, 6.0, 6.0)
+            pts = [
+                [round(float(sr.left()), 2), round(float(sr.top()), 2)],
+                [round(float(sr.right()), 2), round(float(sr.top()), 2)],
+                [round(float(sr.right()), 2), round(float(sr.bottom()), 2)],
+                [round(float(sr.left()), 2), round(float(sr.bottom()), 2)],
+            ]
+            d["clip_mask"] = pts
+            d["clip_mask_enabled"] = True
+            self.record_overlay_image_transform(d, before_st, item._snapshot_state())
+            self.queue_session_save()
+        else:
+            d["clip_mask_enabled"] = True
+        poly = QPolygonF([QPointF(float(p[0]), float(p[1])) for p in pts])
+        ov = TextClipMaskOverlayItem(poly, item, app_ref=self)
+        self.scene.addItem(ov)
+        self._active_clip_mask_overlay = ov
+        item.update()
+        self._sync_image_options_bar(item)
+
+    def toggle_image_clip_mask_invert(self, checked):
+        item = getattr(self, 'current_selected_image', None)
+        if item is None:
+            return
+        before_st = item._snapshot_state()
+        item.data_dict["clip_mask_invert"] = bool(checked)
+        item.update()
+        ov = getattr(self, '_active_clip_mask_overlay', None)
+        if ov is not None and getattr(ov, 'text_item', None) is item:
+            ov._refresh_style()
+            ov.update()
+        self.record_overlay_image_transform(item.data_dict, before_st, item._snapshot_state())
+        self.queue_session_save()
+        self._sync_image_options_bar(item)
+
+    def reset_selected_image_transforms(self):
+        item = getattr(self, 'current_selected_image', None)
+        if item is None:
+            return
+        ov = getattr(self, '_active_clip_mask_overlay', None)
+        if ov is not None and getattr(ov, 'text_item', None) is item:
+            self._close_clip_mask_overlay()
+        before_st = item._snapshot_state()
+        d = item.data_dict
+        d["rotation"] = 0.0
+        d["flip_h"] = False
+        d["flip_v"] = False
+        d["skew_x"] = 0.0
+        d["skew_y"] = 0.0
+        d["perspective_offsets"] = None
+        d["clip_mask"] = None
+        d["clip_mask_enabled"] = False
+        d["clip_mask_invert"] = False
+        d["opacity"] = 1.0
+        item._perspective_mode = False
+        item.setOpacity(1.0)
+        item.apply_transform()
+        after_st = item._snapshot_state()
+        if before_st != after_st:
+            self.record_overlay_image_transform(d, before_st, after_st)
+            self.queue_session_save()
+        self._sync_image_options_bar(item)
+
+    def record_overlay_image_transform(self, wm_data, before_state, after_state):
+        if not (0 <= self.current_index < len(self.images_list)) or not isinstance(wm_data, dict):
+            return
+        cur_file = self.images_list[self.current_index]
+        self.record_undo_action(cur_file, 'transform_overlay_image', (wm_data, copy.deepcopy(before_state), copy.deepcopy(after_state)))
+
+    def delete_overlay_image_item(self, item):
+        if item is None or not (0 <= self.current_index < len(self.images_list)):
+            return
+        if getattr(self, 'current_selected_image', None) is item:
+            self.clear_image_selection()
+        cur_file = self.images_list[self.current_index]
+        wm_data = getattr(item, 'data_dict', None)
+        if cur_file in self.watermark_images_history and wm_data in self.watermark_images_history[cur_file]:
+            self.watermark_images_history[cur_file].remove(wm_data)
+        if item.scene():
+            item.scene().removeItem(item)
+        if isinstance(wm_data, dict):
+            wm_data.pop("item", None)
+            self.record_undo_action(cur_file, 'delete_overlay_image', wm_data)
+        self.queue_session_save()
+        self.status_bar.showMessage("حُذفت الصورة (Ctrl+Z للتراجع).", 2500)
 
     def apply_watermark_to_all_pages(self, target_pages=None):
         if isinstance(target_pages, bool):
@@ -30389,7 +32787,6 @@ class CleanMangaApp(QMainWindow):
                             self.cycle_text_alternative(it)
                             return
 
-            gray = cv2.cvtColor(self.current_cv_img, cv2.COLOR_BGR2GRAY) if len(self.current_cv_img.shape) == 3 else self.current_cv_img
             solid_roi = solid_mask[by:by+bh, bx:bx+bw]
             b_shape = classify_bubble_shape(approx=contour, solid=solid_roi, bw=bw, bh=bh)
 
@@ -30672,7 +33069,6 @@ class CleanMangaApp(QMainWindow):
         2. السقف البصري الموزون من معايرة الخطوط وارتفاع الصفحة.
         3. منع تضخم الفقاعات ذات الكلمة أو الكلمتين، ومنع خروج النصوص الكثيفة عن جدران الفقاعة.
         """
-        lines = [l for l in text.split('\n') if l.strip()]
         words = text.split()
         word_count = max(1, len(words))
 
@@ -30987,8 +33383,10 @@ class CleanMangaApp(QMainWindow):
                 self.status_bar.showMessage(f"✓ تم لصق {count} فقاعات بكامل تنسيقها بنجاح.", 3000)
 
     def apply_copied_formatting_to_selected(self):
-        """تطبيق التنسيق المنسوخ (الخط، الحجم، التباعد، التمدد، اللون، الحدود) على الفقاعة المحددة حاليًا (Ctrl+Shift+V)"""
-        if not self.current_selected_text:
+        """تطبيق التنسيق المنسوخ (الخط، الحجم، التباعد، التمدد، اللون، الحدود) على الفقاعة أو الفقاعات المحددة حاليًا (Ctrl+Shift+V)"""
+        sel_items = [x for x in self.scene.selectedItems() if isinstance(x, MangaTextItem)] if hasattr(self, 'scene') and self.scene else []
+        targets = sel_items if sel_items else ([self.current_selected_text] if self.current_selected_text else [])
+        if not targets:
             self.status_bar.showMessage("حدد فقاعة أولًا لتطبيق التنسيق عليها.", 2500)
             return
 
@@ -30998,27 +33396,26 @@ class CleanMangaApp(QMainWindow):
             return
 
         base_d = copied_list[0]
-        before_snap = self._snapshot_text_dict(self.current_selected_text.data_dict)
-        d = self.current_selected_text.data_dict
-
         props = (
             "font_family", "font_pixel_size", "line_spacing", "letter_spacing",
             "stretch", "v_stretch", "skew_x", "skew_y", "warp", "bold", "italic", "color",
             "fill_gradient", "stroke_color", "stroke_width", "stroke_position",
             "stroke2_color", "stroke2_width", "alignment",
         )
-        for k in props:
-            if k in base_d:
-                if isinstance(base_d[k], QColor):
-                    d[k] = QColor(base_d[k])
-                elif isinstance(base_d[k], (dict, list)):
-                    d[k] = copy.deepcopy(base_d[k])
-                else:
-                    d[k] = base_d[k]
-
-        self.current_selected_text.apply_formatting()
-        self.record_text_props_change(self.current_selected_text, before_snap)
-        self.handle_text_selected(self.current_selected_text)
+        for target in targets:
+            before_snap = self._snapshot_text_dict(target.data_dict)
+            d = target.data_dict
+            for k in props:
+                if k in base_d:
+                    if isinstance(base_d[k], QColor):
+                        d[k] = QColor(base_d[k])
+                    elif isinstance(base_d[k], (dict, list)):
+                        d[k] = copy.deepcopy(base_d[k])
+                    else:
+                        d[k] = base_d[k]
+            target.apply_formatting()
+            self.record_text_props_change(target, before_snap)
+        self.handle_text_selected(targets[-1])
         self.status_bar.showMessage("تم تطبيق التنسيق المنسوخ على الفقاعة المحددة بنجاح.", 3000)
 
     # --- التحديد والمحرر الطباعي الحي ---
@@ -31035,25 +33432,28 @@ class CleanMangaApp(QMainWindow):
         self.status_bar.showMessage("✓ تم تحديد شكل التبييض (اسحب نقاط المسار للتعديل مثل Illustrator، أو اضغط Delete لحذفه).", 3500)
 
     def _enforce_text_edit_rtl_right_align(self):
-        """فرض محاذاة اليمين الصارمة والخط الموحد النظيف داخل صندوق تعديل النص الجانبي دائمًا"""
+        """ضبط اتجاه ومحاذاة صندوق تعديل النص تلقائيًّا: LTR فقط إذا كان النص أعجميًّا خالصًا، وإلا RTL لليمين."""
         if not hasattr(self, 'selected_text_edit') or self.selected_text_edit is None:
             return
         ui_ed_font = QFont("Bahij Nassim")
         ui_ed_font.setPixelSize(15)
+        target_dir = _detect_text_direction(self.selected_text_edit.toPlainText())
+        target_align = (Qt.AlignLeft | Qt.AlignAbsolute) if target_dir == Qt.LeftToRight else (Qt.AlignRight | Qt.AlignAbsolute)
+        if self.selected_text_edit.layoutDirection() != target_dir:
+            self.selected_text_edit.setLayoutDirection(target_dir)
         doc = self.selected_text_edit.document()
         doc.setDefaultFont(ui_ed_font)
         doc.setDefaultCursorMoveStyle(Qt.VisualMoveStyle)
         opt_ed = doc.defaultTextOption()
-        opt_ed.setAlignment(Qt.AlignRight | Qt.AlignAbsolute)
-        opt_ed.setTextDirection(Qt.RightToLeft)
+        opt_ed.setAlignment(target_align)
+        opt_ed.setTextDirection(target_dir)
         doc.setDefaultTextOption(opt_ed)
         b = doc.firstBlock()
         while b.isValid():
             bf = b.blockFormat()
-            target_align = Qt.AlignRight | Qt.AlignAbsolute
-            if bf.alignment() != target_align or bf.layoutDirection() != Qt.RightToLeft:
+            if bf.alignment() != target_align or bf.layoutDirection() != target_dir:
                 bf.setAlignment(target_align)
-                bf.setLayoutDirection(Qt.RightToLeft)
+                bf.setLayoutDirection(target_dir)
                 c_b = QTextCursor(b)
                 c_b.setBlockFormat(bf)
             b = b.next()
@@ -31206,6 +33606,8 @@ class CleanMangaApp(QMainWindow):
                 self._sync_controls_to_props(d, line_spacing_val=lsp)
 
     def handle_text_selected(self, item):
+        if hasattr(self, 'clear_image_selection'):
+            self.clear_image_selection()
         self.current_selected_text = item
         d = item.data_dict
 
@@ -31300,7 +33702,7 @@ class CleanMangaApp(QMainWindow):
                 style_color_swatch(self.btn_stroke2_color, s2col)
 
         fg_norm = normalize_fill_gradient(d.get("fill_gradient"))
-        self.current_fill_gradient = dict(fg_norm) if fg_norm else None
+        self.current_fill_gradient = copy.deepcopy(fg_norm) if fg_norm else None
         if hasattr(self, 'btn_text_color'):
             if fg_norm is not None:
                 style_gradient_swatch(self.btn_text_color, fg_norm, text_mode=True)
@@ -32182,10 +34584,12 @@ class CleanMangaApp(QMainWindow):
             target.apply_formatting()
             self.record_text_props_change(target, before_snap, merge_key=merge_key)
 
-        if self.current_selected_text and hasattr(self, 'text_width_spin') and sender != getattr(self, 'text_width_spin', None):
-            self.text_width_spin.blockSignals(True)
-            self.text_width_spin.setValue(int(self.current_selected_text.data_dict.get("width", self.text_width_spin.value())))
-            self.text_width_spin.blockSignals(False)
+        if self.current_selected_text and hasattr(self, 'text_width_spin'):
+            actual_w = int(round(float(self.current_selected_text.data_dict.get("width", self.text_width_spin.value()))))
+            if sender != getattr(self, 'text_width_spin', None) or actual_w > self.text_width_spin.value():
+                self.text_width_spin.blockSignals(True)
+                self.text_width_spin.setValue(actual_w)
+                self.text_width_spin.blockSignals(False)
 
         self.queue_session_save()
 
@@ -32343,6 +34747,8 @@ class CleanMangaApp(QMainWindow):
                     self._on_typeset_preview_selection_changed()
                 except Exception:
                     pass
+        if hasattr(self, 'clear_image_selection'):
+            self.clear_image_selection()
         if self.current_selected_shape:
             self._unhighlight_shape(self.current_selected_shape)
             self.current_selected_shape = None
@@ -32432,8 +34838,8 @@ class CleanMangaApp(QMainWindow):
                 btn.blockSignals(False)
         snap_btn = getattr(self, 'btn_adv_snap_guides', None)
         if snap_btn is not None:
-            snap_btn.setText("خطوط المحاذاة المغناطيسية: مفعّلة" if sn_on else "خطوط المحاذاة المغناطيسية: متوقفة")
-            snap_btn.setIcon(svg_icon("check" if sn_on else "crosshair", "#ffffff" if sn_on else "#94a3b8", 14))
+            snap_btn.setText("محاذاة مغناطيسية: مفعّلة" if sn_on else "محاذاة مغناطيسية: متوقفة")
+            snap_btn.setIcon(svg_icon("check" if sn_on else "crosshair", "#ffffff" if sn_on else "#94a3b8", 13))
 
         # مزامنة حالة أزرار قائمة «متقدم»
         adv_acts = getattr(self, '_advanced_toggle_actions', {}) or {}
@@ -32460,18 +34866,31 @@ class CleanMangaApp(QMainWindow):
                 act.setChecked(bool(adv_map[tid]))
                 act.blockSignals(False)
 
-        if hasattr(self, 'modesty_options_bar') and self.modesty_options_bar is not None:
-            self.modesty_options_bar.setVisible(bool(m_mode))
-            if m_mode:
-                self.sync_modesty_controls()
-
-        show_brush_bar = bool(cl_mode or m_mode in ('brush', 'eraser'))
+        show_modesty_paint = (m_mode in ('brush', 'eyedropper'))
+        show_modesty_any = (m_mode in ('brush', 'eyedropper', 'eraser'))
+        show_brush_bar = bool(cl_mode or show_modesty_any)
         if hasattr(self, 'brush_options_bar') and self.brush_options_bar is not None:
             self.brush_options_bar.setVisible(show_brush_bar)
             if show_brush_bar:
                 self.sync_brush_options_ui()
         if hasattr(self, 'lbl_clone_hint') and self.lbl_clone_hint is not None:
             self.lbl_clone_hint.setVisible(bool(cl_mode))
+        for w_attr in ('modesty_sep', 'btn_modesty_clear'):
+            w_obj = getattr(self, w_attr, None)
+            if w_obj is not None:
+                w_obj.setVisible(show_modesty_any)
+        for w_attr in (
+            'modesty_style_combo', 'btn_modesty_eyedrop', 'btn_modesty_color',
+            'btn_modesty_lock', 'btn_modesty_ink', 'btn_modesty_fill',
+        ):
+            w_obj = getattr(self, w_attr, None)
+            if w_obj is not None:
+                w_obj.setVisible(show_modesty_paint)
+        if show_modesty_any:
+            self.sync_modesty_controls()
+        if hasattr(self, 'brush_options_bar') and self.brush_options_bar is not None and show_brush_bar:
+            if hasattr(self.brush_options_bar, '_sync_flow_height'):
+                self.brush_options_bar._sync_flow_height()
 
         if not hasattr(self, 'status_bar') or self.status_bar is None:
             return
@@ -32527,24 +34946,20 @@ class CleanMangaApp(QMainWindow):
             self.btn_brush_soft.blockSignals(False)
 
     def _rebuild_canvas_toolbar(self, new_cfg=None):
-        """إعادة بناء الشريط العلوي وشريط السهم الإضافي (برموز الأدوات فقط) حسب ترتيب وتفضيل المستخدم."""
+        """إعادة بناء الشريط العلوي مع طيّ الأدوات الإضافية داخل بداية نفس السطر خلف السهم."""
         if new_cfg is not None:
             self._toolbar_config = advanced_tools.normalize_toolbar_config(new_cfg)
         else:
             self._toolbar_config = advanced_tools.normalize_toolbar_config(getattr(self, '_toolbar_config', None))
 
         layout = getattr(self, '_canvas_view_tools_layout', None)
-        more_layout = getattr(self, '_more_tools_layout', None)
         widgets_map = getattr(self, '_toolbar_tool_widgets', {})
         if layout is None:
             return
 
-        # تفريغ الشريط العلوي وشريط السهم الإضافي دون إتلاف الأزرار
+        # تفريغ الشريط العلوي دون إتلاف الأزرار
         while layout.count() > 0:
             layout.takeAt(0)
-        if more_layout is not None:
-            while more_layout.count() > 0:
-                more_layout.takeAt(0)
 
         pinned_ids = []
         extra_ids = []
@@ -32557,50 +34972,58 @@ class CleanMangaApp(QMainWindow):
             else:
                 extra_ids.append(tid)
 
-        # زر سهم البداية يبقى دائمًا في أول الشريط العلوي لفتح الأدوات الإضافية برموزها
+        is_expanded = bool(
+            hasattr(self, 'btn_toggle_basic_tools')
+            and self.btn_toggle_basic_tools is not None
+            and self.btn_toggle_basic_tools.isChecked()
+        )
+        self._toolbar_extra_widgets = []
+
+        # 1. سهم البداية دائمًا أول عنصر في الشريط (يبقى ظاهرًا دائمًا حتى لو كل الأدوات مثبّتة)
         if hasattr(self, 'btn_toggle_basic_tools') and self.btn_toggle_basic_tools is not None:
-            self.btn_toggle_basic_tools.setVisible(True)
             layout.addWidget(self.btn_toggle_basic_tools)
+            self.btn_toggle_basic_tools.setVisible(True)
+            self.btn_toggle_basic_tools.setIcon(
+                svg_icon("chevron-right" if is_expanded else "chevron-left", "#ffe082" if is_expanded else "#ffb74d", 13)
+            )
+            self.btn_toggle_basic_tools.setToolTip(
+                "إظهار أو إخفاء الأدوات الإضافية (التراجع، التكبير، وأي أداة مطوية)"
+                if extra_ids
+                else "كل الأدوات ظاهرة حاليًّا — يمكنك طيّ أي أداة من زر الترس"
+            )
 
-        # الأدوات المثبّتة في الشريط العلوي بالترتيب المخصّص
-        for tid in pinned_ids:
-            if tid == "basic_tools":
-                continue
+        # 2. الأدوات المطوية تُضاف فورًا بعد السهم في نفس السطر
+        for tid in extra_ids:
             w = widgets_map[tid]
-            w.setVisible(True)
             layout.addWidget(w)
+            w.setVisible(is_expanded)
+            self._toolbar_extra_widgets.append(w)
 
+        # 3. الأدوات المثبّتة بالترتيب الذي اختاره المستخدم
+        for tid in pinned_ids:
+            w = widgets_map[tid]
+            layout.addWidget(w)
+            w.setVisible(True)
+
+        # 4. مقاس الفرشاة وزر الترس وأزرار الدعم/الدليل
         if hasattr(self, '_toolbar_size_grp'):
-            self._toolbar_size_grp.setVisible(True)
             layout.addWidget(self._toolbar_size_grp)
+            self._toolbar_size_grp.setVisible(True)
         if hasattr(self, 'btn_customize_toolbar') and self.btn_customize_toolbar is not None:
-            self.btn_customize_toolbar.setVisible(True)
             layout.addWidget(self.btn_customize_toolbar)
+            self.btn_customize_toolbar.setVisible(True)
         if hasattr(self, '_toolbar_meta_grp'):
-            self._toolbar_meta_grp.setVisible(True)
             layout.addWidget(self._toolbar_meta_grp)
+            self._toolbar_meta_grp.setVisible(True)
 
-        # وضع أزرار التراجع/التكبير + الأدوات غير المثبّتة كأيقونات واضحة داخل شريط السهم
-        if more_layout is not None:
-            if hasattr(self, 'basic_tools_collapsible') and self.basic_tools_collapsible is not None:
-                self.basic_tools_collapsible.setVisible(True)
-                more_layout.addWidget(self.basic_tools_collapsible)
-            for tid in extra_ids:
-                if tid == "basic_tools":
-                    continue
-                w = widgets_map[tid]
-                w.setVisible(True)
-                more_layout.addWidget(w)
-            if hasattr(self, 'more_tools_bar') and self.more_tools_bar is not None:
-                self.more_tools_bar.updateGeometry()
-                self.more_tools_bar.update()
-        else:
-            for tid in extra_ids:
-                widgets_map[tid].setVisible(False)
-
-        if hasattr(self, '_canvas_toolbar_widget'):
-            self._canvas_toolbar_widget.updateGeometry()
-            self._canvas_toolbar_widget.update()
+        layout.invalidate()
+        layout.activate()
+        tb_w = getattr(self, '_canvas_toolbar_widget', None)
+        if tb_w is not None:
+            if hasattr(tb_w, '_sync_flow_height'):
+                tb_w._sync_flow_height()
+            tb_w.updateGeometry()
+            tb_w.update()
         self.sync_tool_buttons()
 
     def open_toolbar_customizer_dialog(self):
@@ -32796,7 +35219,7 @@ class CleanMangaApp(QMainWindow):
             "stretch": int(self.stretch_spin.value()) if hasattr(self, 'stretch_spin') else 100,
             "v_stretch": int(self.v_stretch_spin.value()) if hasattr(self, 'v_stretch_spin') else 100,
             "color": QColor(self.current_text_color),
-            "fill_gradient": dict(self.current_fill_gradient) if getattr(self, 'current_fill_gradient', None) else None,
+            "fill_gradient": copy.deepcopy(self.current_fill_gradient) if getattr(self, 'current_fill_gradient', None) else None,
             "stroke_width": sw,
             "stroke_color": QColor(self.current_stroke_color),
             "stroke_position": getattr(self, 'current_stroke_position', 'outside'),
@@ -32934,7 +35357,7 @@ class CleanMangaApp(QMainWindow):
         norm = normalize_fill_gradient(grad_dict)
         if norm is None:
             return
-        self.current_fill_gradient = dict(norm)
+        self.current_fill_gradient = copy.deepcopy(norm)
         if hasattr(self, 'btn_text_color'):
             style_gradient_swatch(self.btn_text_color, norm, text_mode=True)
         target_items = self.get_selected_text_items()
@@ -32942,7 +35365,7 @@ class CleanMangaApp(QMainWindow):
             return
         for target in target_items:
             before_snap = self._snapshot_text_dict(target.data_dict)
-            target.data_dict["fill_gradient"] = dict(norm)
+            target.data_dict["fill_gradient"] = copy.deepcopy(norm)
             target.apply_formatting()
             self.record_text_props_change(target, before_snap, merge_key=None)
         self.queue_session_save()
@@ -33094,7 +35517,7 @@ class CleanMangaApp(QMainWindow):
             self.status_bar.showMessage(msg, 3000)
             return
 
-        config_path = os.path.expanduser("~/.config/CleanManga/fonts_config.json")
+        config_path = os.path.expanduser("~/.config/Mutarris/fonts_config.json")
         os.makedirs(os.path.dirname(config_path), exist_ok=True)
 
         current_config = {"fonts": list(self.manga_fonts), "profiles": dict(DEFAULT_FONT_PROFILES)}
@@ -33477,7 +35900,43 @@ class CleanMangaApp(QMainWindow):
 
         action_type, data = actions.pop()
 
-        if action_type == 'modify_text_props':
+        if action_type == 'remove_pages':
+            self.redo_history[file_path].append(('remove_pages', data))
+            entries = sorted(data.get("entries", []), key=lambda e: int(e.get("row", 0)))
+            self.list_widget.blockSignals(True)
+            for entry in entries:
+                fp_r = entry.get("path")
+                if not fp_r:
+                    continue
+                ins_row = max(0, min(int(entry.get("row", len(self.images_list))), len(self.images_list)))
+                if fp_r not in self.images_list:
+                    self.images_list.insert(ins_row, fp_r)
+                    it_r = QListWidgetItem(entry.get("list_text") or os.path.basename(fp_r))
+                    it_r.setToolTip(fp_r)
+                    self.list_widget.insertItem(ins_row, it_r)
+                for d_attr, v_snap in entry.get("dicts", {}).items():
+                    d_obj = getattr(self, d_attr, None)
+                    if isinstance(d_obj, dict):
+                        d_obj[fp_r] = v_snap.copy() if isinstance(v_snap, QImage) else (
+                            list(v_snap) if isinstance(v_snap, list) else (
+                                dict(v_snap) if isinstance(v_snap, dict) else v_snap
+                            )
+                        )
+                if hasattr(self, 'excluded_pages') and isinstance(self.excluded_pages, set):
+                    self.excluded_pages.discard(os.path.basename(fp_r))
+            self.list_widget.blockSignals(False)
+            prev_active = data.get("prev_active_path")
+            target_fp = prev_active if (prev_active in self.images_list) else (entries[0]["path"] if entries else None)
+            if target_fp in self.images_list:
+                t_row = self.images_list.index(target_fp)
+                self.list_widget.setCurrentRow(t_row)
+                self.on_image_selected(t_row)
+            if getattr(self, 'active_chapter_dir', '') and os.path.isdir(self.active_chapter_dir):
+                self.save_current_project(show_msg=False)
+            self.update_preview_buttons_state()
+            self.status_bar.showMessage(f"↩ تراجع: أعدنا {len(entries)} صفحة محذوفة.", 3000)
+
+        elif action_type == 'modify_text_props':
             item, before_snap, after_snap = data
             self.redo_history[file_path].append(('modify_text_props', (item, before_snap, after_snap)))
             self._apply_text_dict_snapshot(item, before_snap, file_path=file_path)
@@ -33583,7 +36042,10 @@ class CleanMangaApp(QMainWindow):
             self.redo_history[file_path].append(('move_text', (item, old_pos, new_pos)))
             live_item = self._resolve_live_text_item(file_path, item)
             if live_item is not None:
+                _dx = old_pos.x() - live_item.pos().x()
+                _dy = old_pos.y() - live_item.pos().y()
                 live_item.setPos(old_pos)
+                _translate_clip_mask_of_item(live_item, _dx, _dy)
                 live_item.data_dict["x"] = old_pos.x()
                 live_item.data_dict["y"] = old_pos.y()
                 min_top, max_bottom = live_item.visual_vertical_bounds()
@@ -33637,6 +36099,41 @@ class CleanMangaApp(QMainWindow):
             self.advance_queue(-1)
             self._update_list_item_status(file_path)
             self.status_bar.showMessage("↩ تم التراجع عن آخر نص منسق.", 2500)
+
+        elif action_type == 'transform_overlay_image':
+            wm_data, before_st, after_st = data
+            self.redo_history[file_path].append(('transform_overlay_image', (wm_data, before_st, after_st)))
+            it_ov = wm_data.get("item") if isinstance(wm_data, dict) else None
+            if it_ov is not None:
+                try:
+                    it_ov.apply_state_snapshot(before_st)
+                except RuntimeError:
+                    wm_data.update(before_st)
+            elif isinstance(wm_data, dict):
+                wm_data.update(before_st)
+            self.status_bar.showMessage("تراجع عن تعديل الصورة.", 2200)
+
+        elif action_type == 'add_overlay_image':
+            wm_data = data
+            self.redo_history[file_path].append(('add_overlay_image', wm_data))
+            if file_path in self.watermark_images_history and wm_data in self.watermark_images_history[file_path]:
+                self.watermark_images_history[file_path].remove(wm_data)
+            it_ov = wm_data.get("item") if isinstance(wm_data, dict) else None
+            if it_ov is not None:
+                try:
+                    if it_ov.scene():
+                        it_ov.scene().removeItem(it_ov)
+                except RuntimeError:
+                    pass
+                wm_data.pop("item", None)
+            self.status_bar.showMessage("تراجع عن إضافة الصورة.", 2200)
+
+        elif action_type == 'delete_overlay_image':
+            wm_data = data
+            self.redo_history[file_path].append(('delete_overlay_image', wm_data))
+            self.watermark_images_history.setdefault(file_path, []).append(wm_data)
+            self._add_watermark_image_to_scene(wm_data)
+            self.status_bar.showMessage("أُعيدت الصورة المحذوفة.", 2200)
 
         elif action_type == 'add_text':
             t_dict = data[0] if isinstance(data, tuple) else data
@@ -34317,7 +36814,47 @@ class CleanMangaApp(QMainWindow):
 
         action_type, data = redos.pop()
 
-        if action_type == 'modify_text_props':
+        if action_type == 'remove_pages':
+            self.actions_history[file_path].append(('remove_pages', data))
+            entries = data.get("entries", [])
+            rm_paths = {e.get("path") for e in entries if e.get("path")}
+            if not hasattr(self, 'excluded_pages') or not isinstance(self.excluded_pages, set):
+                self.excluded_pages = set()
+            self.list_widget.blockSignals(True)
+            for idx in range(len(self.images_list) - 1, -1, -1):
+                fp_r = self.images_list[idx]
+                if fp_r in rm_paths:
+                    self.excluded_pages.add(os.path.basename(fp_r))
+                    del self.images_list[idx]
+                    self.list_widget.takeItem(idx)
+                    for d_attr in (
+                        "bleach_masks", "preview_masks", "inpaint_layers", "modesty_layers",
+                        "inpaint_preview_masks", "inpainted_regions_history", "shapes_history",
+                        "texts_history", "cached_ai_bubbles", "cached_ai_text",
+                        "all_pages_typeset_preview", "all_pages_free_text_preview",
+                        "page_levels_map", "watermark_images_history",
+                    ):
+                        d_obj = getattr(self, d_attr, None)
+                        if isinstance(d_obj, dict):
+                            d_obj.pop(fp_r, None)
+                    if getattr(self, '_loaded_image_path', None) == fp_r:
+                        self._loaded_image_path = None
+            self.list_widget.blockSignals(False)
+            if self.images_list:
+                new_row = min(max(0, int(entries[0].get("row", 0))) if entries else 0, len(self.images_list) - 1)
+                self.list_widget.setCurrentRow(new_row)
+                self.on_image_selected(new_row)
+            else:
+                self.current_index = -1
+                self._loaded_image_path = None
+                self.current_cv_img = None
+                self.scene.clear()
+                self.update_preview_buttons_state()
+            if getattr(self, 'active_chapter_dir', '') and os.path.isdir(self.active_chapter_dir):
+                self.save_current_project(show_msg=False)
+            self.status_bar.showMessage(f"↪ إعادة: أزلنا {len(rm_paths)} صفحة من الفصل.", 3000)
+
+        elif action_type == 'modify_text_props':
             item, before_snap, after_snap = data
             self.actions_history[file_path].append(('modify_text_props', (item, before_snap, after_snap)))
             self._apply_text_dict_snapshot(item, after_snap, file_path=file_path)
@@ -34418,7 +36955,10 @@ class CleanMangaApp(QMainWindow):
             self.actions_history[file_path].append(('move_text', (item, old_pos, new_pos)))
             live_item = self._resolve_live_text_item(file_path, item)
             if live_item is not None:
+                _dx = new_pos.x() - live_item.pos().x()
+                _dy = new_pos.y() - live_item.pos().y()
                 live_item.setPos(new_pos)
+                _translate_clip_mask_of_item(live_item, _dx, _dy)
                 live_item.data_dict["x"] = new_pos.x()
                 live_item.data_dict["y"] = new_pos.y()
                 min_top, max_bottom = live_item.visual_vertical_bounds()
@@ -34468,6 +37008,41 @@ class CleanMangaApp(QMainWindow):
             self.advance_queue(1)
             self._update_list_item_status(file_path)
             self.status_bar.showMessage("↪ تم التقدم (إعادة وضع النص المنسق).", 2500)
+
+        elif action_type == 'transform_overlay_image':
+            wm_data, before_st, after_st = data
+            self.actions_history[file_path].append(('transform_overlay_image', (wm_data, before_st, after_st)))
+            it_ov = wm_data.get("item") if isinstance(wm_data, dict) else None
+            if it_ov is not None:
+                try:
+                    it_ov.apply_state_snapshot(after_st)
+                except RuntimeError:
+                    wm_data.update(after_st)
+            elif isinstance(wm_data, dict):
+                wm_data.update(after_st)
+            self.status_bar.showMessage("أُعيد تعديل الصورة.", 2200)
+
+        elif action_type == 'add_overlay_image':
+            wm_data = data
+            self.actions_history[file_path].append(('add_overlay_image', wm_data))
+            self.watermark_images_history.setdefault(file_path, []).append(wm_data)
+            self._add_watermark_image_to_scene(wm_data)
+            self.status_bar.showMessage("أُعيدت الصورة المضافة.", 2200)
+
+        elif action_type == 'delete_overlay_image':
+            wm_data = data
+            self.actions_history[file_path].append(('delete_overlay_image', wm_data))
+            if file_path in self.watermark_images_history and wm_data in self.watermark_images_history[file_path]:
+                self.watermark_images_history[file_path].remove(wm_data)
+            it_ov = wm_data.get("item") if isinstance(wm_data, dict) else None
+            if it_ov is not None:
+                try:
+                    if it_ov.scene():
+                        it_ov.scene().removeItem(it_ov)
+                except RuntimeError:
+                    pass
+                wm_data.pop("item", None)
+            self.status_bar.showMessage("أُعيد حذف الصورة.", 2200)
 
         elif action_type == 'add_text':
             t_dict = data[0] if isinstance(data, tuple) else data
@@ -35110,7 +37685,14 @@ class CleanMangaApp(QMainWindow):
             self.remove_free_text_preview_items(selected_free)
             return
 
-        # 3. إذا كان هناك نصوص مانغا متعددة محددة:
+        # 3. إذا كان هناك صور مضافة / شعارات مصورة محددة:
+        selected_wm_imgs = [it for it in self.scene.selectedItems() if isinstance(it, MangaWatermarkPixmapItem)]
+        if selected_wm_imgs:
+            for _wi in selected_wm_imgs:
+                self.delete_overlay_image_item(_wi)
+            return
+
+        # 4. إذا كان هناك نصوص مانغا متعددة محددة:
         selected_texts = self.get_selected_text_items()
         if len(selected_texts) > 1:
             self.delete_multiple_text_items(selected_texts)
@@ -35257,17 +37839,6 @@ class CleanMangaApp(QMainWindow):
         has_inp_cur = cur_inp_count > 0
         has_inp_prev_sel = any(self.has_inpaint_preview_mask(fp) for fp in sel_paths)
         has_inp_sel = any(self.has_inpaint_preview_mask(fp) or self._has_inpaint_layer(fp) for fp in sel_paths)
-        if hasattr(self, 'inpaint_count_lbl') and self.inpaint_count_lbl is not None:
-            if cur_inp_count > 0:
-                self.inpaint_count_lbl.setText(f"ترميم: {cur_inp_count}")
-                self.inpaint_count_lbl.setProperty("active", True)
-            else:
-                self.inpaint_count_lbl.setText("ترميم: 0")
-                self.inpaint_count_lbl.setProperty("active", False)
-            st_lbl = self.inpaint_count_lbl.style()
-            if st_lbl is not None:
-                st_lbl.unpolish(self.inpaint_count_lbl)
-                st_lbl.polish(self.inpaint_count_lbl)
 
         if hasattr(self, 'btn_detect_inpaint_page'):
             self.btn_detect_inpaint_page.setToolTip(f"كشف وتحديد النصوص الحرة والمؤثرات في {sel_count} صفحات محددة بالخلفية" if sel_count > 1 else "كشف وتحديد كافة النصوص الحرة والمؤثرات خارج الفقاعات في هذه الصفحة وإظهار معاينتها البنفسجية")
@@ -35805,8 +38376,12 @@ class CleanMangaApp(QMainWindow):
         p.setRenderHint(QPainter.Antialiasing, True)
         p.setBrush(QBrush(QColor(245, 50, 50, 110)))
         p.setPen(Qt.NoPen)
-        for poly_f in detected:
-            p.drawPolygon(poly_f)
+        if ai_bubbles and len(ai_bubbles) == len(detected):
+            for poly_f, b in zip(detected, ai_bubbles):
+                p.drawPath(build_bubble_painter_path(poly_f, b[1], margin_px=margin))
+        else:
+            for poly_f in detected:
+                p.drawPolygon(poly_f)
         p.end()
 
         if file_path:
@@ -35876,12 +38451,17 @@ class CleanMangaApp(QMainWindow):
         prev_img.fill(Qt.transparent)
         self._batch_bleach_scanned_pages.add(file_path)
         if polys:
+            margin = self.margin_spin.value() if hasattr(self, 'margin_spin') else 4
             p = QPainter(prev_img)
             p.setRenderHint(QPainter.Antialiasing, True)
             p.setBrush(QBrush(QColor(245, 50, 50, 110)))
             p.setPen(Qt.NoPen)
-            for poly in polys:
-                p.drawPolygon(poly)
+            if ai_bubbles and len(ai_bubbles) == len(polys):
+                for poly, b in zip(polys, ai_bubbles):
+                    p.drawPath(build_bubble_painter_path(poly, b[1], margin_px=margin))
+            else:
+                for poly in polys:
+                    p.drawPolygon(poly)
             p.end()
             self._pages_with_preview.add(file_path)
             self._cancelled_bleach_preview_pages.discard(file_path)
@@ -36650,9 +39230,6 @@ class CleanMangaApp(QMainWindow):
                 else:
                     y_center = (min_top + max_bottom) / 2.0
 
-                cx = w_t / 2.0
-                cy = y_center
-
                 # مطابقة حساب الموضع تمامًا مع MangaTextItem.apply_formatting()
                 if is_live_item:
                     pos_x = float(t["x"])
@@ -36691,11 +39268,7 @@ class CleanMangaApp(QMainWindow):
                 if wm_path and os.path.exists(wm_path):
                     wm_pix = QPixmap(wm_path)
                     if not wm_pix.isNull():
-                        painter.save()
-                        painter.setOpacity(float(wm.get("opacity", 1.0)))
-                        target_rect = QRectF(float(wm["x"]), float(wm["y"]), float(wm["w"]), float(wm["h"]))
-                        painter.drawPixmap(target_rect, wm_pix, QRectF(wm_pix.rect()))
-                        painter.restore()
+                        draw_transformed_watermark_on_painter(painter, wm, wm_pix, canvas_rect=QRectF(0.0, 0.0, float(w), float(h)))
 
             painter.end()
 
@@ -36811,6 +39384,8 @@ class CleanMangaApp(QMainWindow):
         return False
 
     def save_all_images(self):
+        if hasattr(self, 'clear_image_selection'):
+            self.clear_image_selection()
         if self.current_selected_shape:
             self._unhighlight_shape(self.current_selected_shape)
             self.current_selected_shape = None
@@ -36862,9 +39437,11 @@ class CleanMangaApp(QMainWindow):
                 7500
             )
 
-    def save_current_project(self, show_msg=True):
+    def save_current_project(self, show_msg=True, fallback_dir=None):
         """حفظ كامل طبقات الفصل والنصوص والتبييض في ملف مشروع المُطَرِّس مفتوح (project.mutarris) شامل كاش مطابقة الترجمة"""
-        if not self.images_list:
+        has_excl = bool(getattr(self, 'excluded_pages', None))
+        active_ch_dir = (getattr(self, 'active_chapter_dir', '') or fallback_dir or '')
+        if not self.images_list and not (has_excl and active_ch_dir and os.path.isdir(active_ch_dir)):
             if show_msg:
                 self.status_bar.showMessage("لا توجد صفحات مفتوحة لحفظ المشروع.", 3500)
             return False
@@ -36874,7 +39451,11 @@ class CleanMangaApp(QMainWindow):
                 self.status_bar.showMessage("وحدة إدارة المشاريع (project_manager.py) غير متوفرة.", 3500)
             return False
 
-        first_dir = os.path.dirname(os.path.abspath(self.images_list[0]))
+        first_dir = (
+            os.path.dirname(os.path.abspath(self.images_list[0]))
+            if self.images_list
+            else os.path.abspath(active_ch_dir)
+        )
 
         # 1. حفظ وتثبيت أي تعديل مفتوح في نافذة مطابقة الترجمة والكاش التابع لها
         if getattr(self, 'subtitle_align_dialog', None) is not None:
@@ -36887,8 +39468,22 @@ class CleanMangaApp(QMainWindow):
             except Exception as e:
                 print(f"Warning: could not flush subtitle align dialog: {e}")
 
-        # 2. تضمين بيانات مطابقة الترجمة المحفوظة داخل ملف المشروع نفسه لحمايتها من الضياع
+        # 2. تضمين بيانات مطابقة الترجمة والصفحات المستبعدة داخل ملف المشروع لحمايتها من الضياع
         extra_meta = {}
+        existing_excl = set()
+        if first_dir and project_manager is not None and project_manager.has_chapter_project(first_dir):
+            try:
+                _pf = project_manager.get_project_file_path(first_dir)
+                if os.path.exists(_pf):
+                    with open(_pf, "r", encoding="utf-8") as _ef:
+                        _old_meta = json.load(_ef).get("extra_meta", {}) or {}
+                        existing_excl = {str(x) for x in (_old_meta.get("excluded_pages") or []) if x}
+            except Exception:
+                pass
+        cur_bns = {os.path.basename(p) for p in self.images_list}
+        excl_list = sorted((existing_excl - cur_bns) | (set(getattr(self, 'excluded_pages', set()) or set()) - cur_bns))
+        if excl_list:
+            extra_meta["excluded_pages"] = excl_list
         page_levels_out = {}
         for fp_lvl in self.images_list:
             lc = getattr(self, 'page_levels_map', {}).get(fp_lvl)
@@ -36914,7 +39509,8 @@ class CleanMangaApp(QMainWindow):
             inpaint_layers=self.inpaint_layers,
             modesty_layers=getattr(self, 'modesty_layers', {}),
             watermark_images_history=self.watermark_images_history,
-            extra_meta=extra_meta
+            extra_meta=extra_meta,
+            allow_empty_overwrite=bool(show_msg),
         )
         if show_msg:
             if ok:
@@ -36934,8 +39530,13 @@ class CleanMangaApp(QMainWindow):
         if not data:
             return False
 
-        # استعادة كاش مطابقة الترجمة من ملف المشروع إن كان مفقودًا
+        # استعادة كاش مطابقة الترجمة والصفحات المستبعدة من ملف المشروع
         raw_dict = data.get("raw_data") if isinstance(data.get("raw_data"), dict) else data
+        saved_excl = raw_dict.get("extra_meta", {}).get("excluded_pages") or []
+        if isinstance(saved_excl, (list, tuple, set)) and saved_excl:
+            if not hasattr(self, 'excluded_pages') or not isinstance(self.excluded_pages, set):
+                self.excluded_pages = set()
+            self.excluded_pages.update(str(x) for x in saved_excl if x)
         saved_levels = raw_dict.get("extra_meta", {}).get("page_levels") or {}
         if isinstance(saved_levels, dict) and saved_levels:
             bn_to_fp = {os.path.basename(p): p for p in self.images_list}
@@ -37949,15 +40550,15 @@ def main():
     if sys.platform == "win32":
         try:
             import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("AlMutarris.CleanManga.Studio.1")
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Mutarris.Studio.1")
         except Exception:
             pass
 
     app = QApplication(sys.argv)
     app.setLayoutDirection(Qt.RightToLeft)
-    app.setApplicationName("CleanManga")
+    app.setApplicationName("Mutarris")
     app.setApplicationDisplayName("المُطَرِّس")
-    app.setDesktopFileName("cleanmanga")
+    app.setDesktopFileName("mutarris")
 
     # تطبيق نظام تصميم Studio Dark الموحّد (الخط العربي، الأرقام الغربية، الأيقونات المتجهية)
     apply_app_theme(app)
@@ -37993,7 +40594,7 @@ def main():
         QLocalServer.removeServer(server_name)
         ipc_server.listen(server_name)
 
-    window = CleanMangaApp()
+    window = MutarrisApp()
 
     def handle_incoming_instance():
         client = ipc_server.nextPendingConnection()

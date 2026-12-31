@@ -14,7 +14,6 @@ import sys
 import re
 import json
 import html
-import hashlib
 from difflib import SequenceMatcher
 
 import cv2
@@ -145,13 +144,142 @@ SMALL_TO_BIG = str.maketrans(
 from functools import lru_cache
 
 
+_JP_VOWEL_ROW = {}
+for _v_key, _v_chars in (
+    ('a', 'あかさたなはまやらわがざだばぱゃゎ'),
+    ('i', 'いきしちにひみりぎじぢびぴ'),
+    ('u', 'うくすつぬふむゆるぐずづぶぷゅ'),
+    ('e', 'えけせてねへめれげぜでべぺ'),
+    ('o', 'おこそとのほもよろをごぞどぼぽょ'),
+):
+    for _ch in _v_chars:
+        _JP_VOWEL_ROW[_ch] = _v_key
+
+_JP_DIGIT_TO_KANJI = str.maketrans('0123456789', '〇一二三四五六七八九')
+_SINGLE_KANJI_DIGIT_READ = {
+    '〇': 'ぜろ', '零': 'ぜろ', '一': 'いち', '二': 'に', '三': 'さん',
+    '四': 'よん', '五': 'ご', '六': 'ろく', '七': 'なな', '八': 'はち', '九': 'きゅう',
+}
+_JP_PURE_DOTS_RE = re.compile(r'^[\s\u3000・…\.。、,ー―—～〜~]+$')
+
+
+def _collapse_jp_long_vowels(hira):
+    """توحيد المدّ الصوتي الياباني (しゃー↔しゃあ، どー↔どう، きれー↔きれい، ゆうて↔いうて)."""
+    if not hira:
+        return ''
+    t = hira.replace('いうて', 'ゆて').replace('いうた', 'ゆた')
+    out = []
+    prev_v = ''
+    for ch in t:
+        if (
+            (ch == 'あ' and prev_v == 'a')
+            or (ch == 'い' and prev_v in ('i', 'e'))
+            or (ch == 'う' and prev_v in ('u', 'o'))
+            or (ch == 'え' and prev_v == 'e')
+            or (ch == 'お' and prev_v == 'o')
+        ):
+            continue
+        out.append(ch)
+        prev_v = _JP_VOWEL_ROW.get(ch, '')
+    return ''.join(out)
+
+
+def _collapse_jp_long_vowels_with_map(norm_chars, char_map):
+    """نفس توحيد المدّ الصوتي مع الحفاظ الدقيق على نطاق كل حرف أصلي لإبراز الفوارق."""
+    if not norm_chars:
+        return norm_chars, char_map
+    out_c = []
+    out_m = []
+    prev_v = ''
+    for ch, span in zip(norm_chars, char_map):
+        if out_c and (
+            (ch == 'あ' and prev_v == 'a')
+            or (ch == 'い' and prev_v in ('i', 'e'))
+            or (ch == 'う' and prev_v in ('u', 'o'))
+            or (ch == 'え' and prev_v == 'e')
+            or (ch == 'お' and prev_v == 'o')
+        ):
+            prev_s, prev_e = out_m[-1]
+            out_m[-1] = (min(prev_s, span[0]), max(prev_e, span[1]))
+            continue
+        out_c.append(ch)
+        out_m.append(span)
+        prev_v = _JP_VOWEL_ROW.get(ch, '')
+    return out_c, out_m
+
+
+def _normalize_jp_digits_and_variants(text):
+    """توحيد الأرقام والعدادات وألفاظ القرابة اليابانية الشائعة قبل التحويل الصوتي."""
+    if not text:
+        return ''
+    t = text
+    if jaconv is not None:
+        t = jaconv.z2h(t, kana=False, digit=True, ascii=True)
+    for pat, rep in (
+        (r'1人|一人', 'ひとり'),
+        (r'2人|二人', 'ふたり'),
+        (r'1杯|一杯', 'いっぱい'),
+        (r'1本|一本', 'いっぽん'),
+        (r'2階|二階', 'にかい'),
+        (r'一晩', 'ひとばん'),
+        (r'明日', 'あした'),
+        (r'家中', 'いえじゅう'),
+        (r'早よ', 'はよ'),
+        (r'小っさい', 'ちっさい'),
+        (r'迷た', 'まよた'),
+        (r'迷て', 'まよて'),
+        (r'思て', 'おもて'),
+        (r'って言う', 'っていう'),
+        (r'(?<=[なの])臭い|(?<=いい)臭い|(?<=すごい)臭い|臭い(?=[がをの])', 'におい'),
+        (r'陽(?=[がはをもの])', 'ひ'),
+        (r'お義兄さん|お兄さん', 'おにいさん'),
+        (r'お義姉さん|お姉さん', 'おねえさん'),
+        (r'言うて', 'ゆうて'),
+        (r'言うた', 'ゆうた'),
+        (r'仲良う', 'なかよう'),
+        (r'仲よー', 'なかよう'),
+    ):
+        t = re.sub(pat, rep, t)
+    t = re.sub(r'(?<![0-9])[0-9](?![0-9])', lambda m: m.group(0).translate(_JP_DIGIT_TO_KANJI), t)
+    return t
+
+
 @lru_cache(maxsize=16384)
 def to_hiragana(text):
     if not text:
         return ''
+    t = _normalize_jp_digits_and_variants(text)
+    sudachi_tok, sudachi_mode = _get_sudachi_tokenizer()
+    if sudachi_tok is not None and sudachi_mode is not None:
+        try:
+            compact = re.sub(
+                r'(?<=[\u3040-\u309f])[\s\u3000]+(?=[\u3040-\u30ff\u4e00-\u9fff々〆ヶー])'
+                r'|(?<=[\u3040-\u30ff\u4e00-\u9fff々〆ヶー])[\s\u3000]+(?=[\u3040-\u309f])',
+                '',
+                t,
+            )
+            parts = []
+            for m in sudachi_tok.tokenize(compact, sudachi_mode):
+                surf = m.surface()
+                if not surf:
+                    continue
+                if m.is_oov() or not _KANJI_CHAR_RE.search(surf):
+                    if surf in _SINGLE_KANJI_DIGIT_READ:
+                        parts.append(_SINGLE_KANJI_DIGIT_READ[surf])
+                    else:
+                        parts.append(_kata_to_hira_safe(surf))
+                else:
+                    r = _kata_to_hira_safe(m.reading_form() or surf)
+                    if surf == '私' and m.part_of_speech() and m.part_of_speech()[0] == '代名詞' and r == 'わたくし':
+                        r = 'わたし'
+                    parts.append(r)
+            hira = ''.join(parts)
+            return jaconv.z2h(hira, kana=False, digit=True, ascii=True) if jaconv is not None else hira
+        except Exception:
+            pass
     if _KKS is None or jaconv is None:
-        return text
-    res = _KKS.convert(text)
+        return t
+    res = _KKS.convert(t)
     hira = ''.join(item['hira'] for item in res)
     return jaconv.z2h(hira, kana=False, digit=True, ascii=True)
 
@@ -210,7 +338,7 @@ def normalize_jp_for_match(text):
     t = t.replace('どーした', 'どうした').replace('ホー', 'ほう').replace('ホゥ', 'ほう')
     t = t.replace('開鎖', '閉鎖')
     t = t.translate(str.maketrans('ぁぃぅぇぉ', 'あいうえお'))
-    t = re.sub(r'[\s\n\r\t―ー—～〜…・、。！？!?\.\,♡♥♪♬★☆「」『』“”\"\'`]+', '', t)
+    t = re.sub(r'[\s\n\r\t―ー—～〜~…・、。！？!?\.\,♡♥♪♬★☆「」『』“”\"\'`]+', '', t)
     return t
 
 
@@ -224,9 +352,230 @@ def normalize_jp_kana(text):
     t = normalize_jp_for_match(text)
     hira = to_hiragana(t)
     hira = hira.translate(SMALL_KANA_NORM_TABLE)
-    hira = re.sub(r'([あいうえお])\1+', r'\1', hira)
     hira = hira.replace('っ', '')
+    hira = _collapse_jp_long_vowels(hira)
     return hira
+
+
+_EXTRA_SYN_MAP = {}
+for _syn_gid, _syn_words in (
+    (-101, ('私', 'わたし', 'あたし', 'アタシ', 'わし', 'ワシ')),
+    (-102, ('俺', 'おれ', 'オレ', '僕', 'ぼく', 'ボク')),
+    (-103, ('殺す', '殺さ', '殺し', '殺害')),
+    (-104, ('死ぬ', '死ん', '亡くなる', '亡くなっ')),
+    (-105, ('死体', '遺体')),
+):
+    for _sw in _syn_words:
+        _EXTRA_SYN_MAP.setdefault(_sw, []).append(_syn_gid)
+
+_HARMLESS_PARTICLE_KANA = {
+    'わ', 'わい', 'わよ', 'わね', 'さ', 'ね', 'ねえ', 'な', 'なあ', 'よ', 'よね', 'よな',
+    'ぞ', 'ぜ', 'もん', 'もの', 'の', 'のよ', 'のね', 'や', 'やん', 'やんか', 'やんけ',
+    'けん', 'けえ', 'け', 'かな', 'かしら', 'っけ', 'て', 'って', 'ん', 'ねん', 'ねや',
+    'で', 'だわ', 'だよ', 'だね', 'だな', 'かい', 'かいね', 'かいな', 'だがな', 'ですわ',
+    'ですに', 'すな', 'すか', 'じゃ', 'じゃん',
+}
+_HARMLESS_FILLER_KANA = {
+    'あ', 'ああ', 'ま', 'まあ', 'は', 'はあ', 'ふ', 'ふう', 'う', 'うん', 'え', 'ええ',
+    'お', 'おお', 'おい', 'ねえ', 'ほら', 'あの', 'その', 'いや', 'いやあ', 'うふ',
+    'はは', 'へえ', 'ほう', 'さあ', 'そら',
+}
+_CLAUSE_BOUNDARY_CHARS = set('…・、。！？!?—―　 「」『』“”"\'.(),;:~〜～')
+
+
+@lru_cache(maxsize=16384)
+def _tokenize_with_spans_and_syns(text):
+    """تحليل النص الياباني إلى مقاطع مع حدودها الأصلية ومجموعات المرادفات المدمجة (SudachiPy)."""
+    if not text:
+        return ()
+    sudachi_tok, sudachi_mode = _get_sudachi_tokenizer()
+    if sudachi_tok is None or sudachi_mode is None:
+        return ()
+    try:
+        compact_chars = []
+        idx_map = []
+        t_len = len(text)
+        for ic, ch in enumerate(text):
+            if (
+                ch.isspace()
+                and 0 < ic < t_len - 1
+                and _JP_CHAR_NO_SPACE_RE.match(text[ic - 1])
+                and _JP_CHAR_NO_SPACE_RE.match(text[ic + 1])
+                and ('\u3040' <= text[ic - 1] <= '\u309f' or '\u3040' <= text[ic + 1] <= '\u309f')
+            ):
+                continue
+            compact_chars.append(ch)
+            idx_map.append(ic)
+        if not compact_chars:
+            return ()
+        out = []
+        c_pos = 0
+        for m in sudachi_tok.tokenize(''.join(compact_chars), sudachi_mode):
+            surf = m.surface()
+            if not surf:
+                continue
+            cs, ce = c_pos, c_pos + len(surf)
+            c_pos = ce
+            if ce > len(idx_map):
+                break
+            os_i = idx_map[cs]
+            oe_i = idx_map[ce - 1] + 1
+            pos_info = m.part_of_speech() or ()
+            pos0 = pos_info[0] if len(pos_info) > 0 else ''
+            pos1 = pos_info[1] if len(pos_info) > 1 else ''
+            raw_r = _kata_to_hira_safe(m.reading_form() or surf)
+            if surf == '私' and pos0 == '代名詞' and raw_r == 'わたくし':
+                raw_r = 'わたし'
+            syn_set = set()
+            try:
+                for gid in (m.synonym_group_ids() or ()):
+                    syn_set.add(int(gid))
+            except Exception:
+                pass
+            for key in (surf, m.dictionary_form() or ''):
+                for eg in _EXTRA_SYN_MAP.get(key, ()):
+                    syn_set.add(eg)
+            out.append((os_i, oe_i, surf, raw_r, pos0, pos1, tuple(sorted(syn_set))))
+        return tuple(out)
+    except Exception:
+        return ()
+
+
+def _synonym_boosted_ratio(text_a, text_b):
+    """رفع نسبة التشابه عند احتواء النصين على مرادفات متطابقة في معجم SudachiPy (مثل 死んだ ↔ 亡くなった)."""
+    if not text_a or not text_b:
+        return 0.0
+    if not (_KANJI_CHAR_RE.search(text_a) and _KANJI_CHAR_RE.search(text_b)):
+        return 0.0
+    toks_a = _tokenize_with_spans_and_syns(text_a)
+    toks_b = _tokenize_with_spans_and_syns(text_b)
+    if not toks_a or not toks_b:
+        return 0.0
+    syns_a = {}
+    for _, _, _, rh, _, _, sids in toks_a:
+        for sid in sids:
+            syns_a.setdefault(sid, set()).add(rh)
+    shared_map = {}
+    next_id = 0
+    for _, _, _, rh, _, _, sids in toks_b:
+        for sid in sids:
+            if sid in syns_a and sid not in shared_map:
+                if any(r_a != rh for r_a in syns_a[sid]):
+                    shared_map[sid] = f'◆{chr(0xe000 + (next_id % 4096))}◆'
+                    next_id += 1
+    if not shared_map:
+        return 0.0
+
+    def _canon(toks):
+        parts = []
+        for _, _, surf, rh, _, _, sids in toks:
+            rep = None
+            for sid in sids:
+                if sid in shared_map:
+                    rep = shared_map[sid]
+                    break
+            if rep is not None:
+                parts.append(rep)
+            else:
+                k = normalize_jp_kana(surf)
+                if k:
+                    parts.append(k)
+        return ''.join(parts)
+
+    ca = _canon(toks_a)
+    cb = _canon(toks_b)
+    if not ca or not cb:
+        return 0.0
+    return SequenceMatcher(None, ca, cb).ratio()
+
+
+def has_real_diff(mask):
+    """التحقق من وجود فارق حقيقي (أحمر = 1) في القناع، مع تجاهل المرادفات والحشو (الأخضر = 2)."""
+    return any(v == 1 or v is True for v in (mask or ()))
+
+
+def _downgrade_soft_diffs(manga_jp, anime_jp, m_diff, a_diff):
+    """خفض درجة المرادفات التلقائية وأدوات التذييل/الحشو الشفهي غير المؤثرة من الأحمر (1) إلى الأخضر (2)."""
+    if not (any(v == 1 for v in m_diff) or any(v == 1 for v in a_diff)):
+        return
+    m_toks = _tokenize_with_spans_and_syns(manga_jp)
+    a_toks = _tokenize_with_spans_and_syns(anime_jp)
+    if not m_toks or not a_toks:
+        return
+
+    def _mark_green(diff_arr, s_i, e_i):
+        for p in range(max(0, s_i), min(len(diff_arr), e_i)):
+            if diff_arr[p] == 1:
+                diff_arr[p] = 2
+
+    def _has_red(diff_arr, s_i, e_i):
+        return any(diff_arr[p] == 1 for p in range(max(0, s_i), min(len(diff_arr), e_i)))
+
+    def _downgrade_trailing_aux(toks, idx, diff_arr):
+        cur = idx
+        while cur + 1 < len(toks):
+            ns, ne, nsurf, _, npos0, _, _ = toks[cur + 1]
+            if npos0 == '助動詞' and nsurf in ('だ', 'た', 'て', 'で', 'れ', 'られ', 'ない', 'ん', 'せ', 'させ', 'ず'):
+                _mark_green(diff_arr, ns, ne)
+                cur += 1
+            else:
+                break
+
+    # 1) المرادفات التلقائية عبر SudachiPy + قائمة التخفيفات الشائعة
+    m_red_toks = [(i, t) for i, t in enumerate(m_toks) if t[6] and _has_red(m_diff, t[0], t[1])]
+    a_red_toks = [(i, t) for i, t in enumerate(a_toks) if t[6] and _has_red(a_diff, t[0], t[1])]
+    if m_red_toks and a_red_toks:
+        for mi, mt in m_red_toks:
+            m_syns = set(mt[6])
+            for ai, at in a_red_toks:
+                if m_syns & set(at[6]):
+                    _mark_green(m_diff, mt[0], mt[1])
+                    _mark_green(a_diff, at[0], at[1])
+                    _downgrade_trailing_aux(m_toks, mi, m_diff)
+                    _downgrade_trailing_aux(a_toks, ai, a_diff)
+
+    # زوج التلطيف المركب الشائع في الأنمي: 首を吊 ↔ 自殺
+    for s1, d1, s2, d2 in ((manga_jp, m_diff, anime_jp, a_diff), (anime_jp, a_diff, manga_jp, m_diff)):
+        if '首を吊' in s1 and '自殺' in s2:
+            i1 = s1.find('首を吊')
+            i2 = s2.find('自殺')
+            if _has_red(d1, i1, i1 + 3) and _has_red(d2, i2, i2 + 2):
+                _mark_green(d1, i1, i1 + 3)
+                _mark_green(d2, i2, i2 + 2)
+
+    # 2) أدوات التذييل والحشو الشفهي غير المؤثرة في المعنى (わ / さ / ね / な / ねぇ / ああ / まあ ...)
+    matched_spoken = sum(
+        1 for i, c in enumerate(manga_jp)
+        if m_diff[i] != 1 and c not in _CLAUSE_BOUNDARY_CHARS
+    )
+    if matched_spoken < 2:
+        return
+
+    for text, toks, diff_arr in ((manga_jp, m_toks, m_diff), (anime_jp, a_toks, a_diff)):
+        n_t = len(text)
+        for ti, (ts, te, surf, _, pos0, pos1, _) in enumerate(toks):
+            if not _has_red(diff_arr, ts, te):
+                continue
+            tk = normalize_jp_kana(surf)
+            if not tk:
+                continue
+            prev_is_b = (ts == 0) or (text[ts - 1] in _CLAUSE_BOUNDARY_CHARS) or (diff_arr[ts - 1] == 2)
+            next_is_b = (te >= n_t) or (text[te] in _CLAUSE_BOUNDARY_CHARS)
+            if not next_is_b and ti + 1 < len(toks):
+                npos0, npos1 = toks[ti + 1][4], toks[ti + 1][5]
+                if npos0 == '助詞' and npos1 in ('終助詞', '間投助詞'):
+                    next_is_b = True
+                elif npos0 == '補助記号':
+                    next_is_b = True
+            at_boundary = prev_is_b or next_is_b
+            if pos0 == '助詞' and pos1 in ('終助詞', '間投助詞') and len(surf) <= 3:
+                _mark_green(diff_arr, ts, te)
+            elif tk in _HARMLESS_PARTICLE_KANA and len(surf) <= 3 and at_boundary:
+                _mark_green(diff_arr, ts, te)
+            elif (pos0 == '感動詞' or pos1 == 'フィラー') and len(surf) <= 4 and at_boundary:
+                _mark_green(diff_arr, ts, te)
+            elif tk in _HARMLESS_FILLER_KANA and len(surf) <= 4 and at_boundary and pos0 in ('感動詞', '副詞', '連体詞', '名詞'):
+                _mark_green(diff_arr, ts, te)
 
 
 def jp_similarity(bubble_jp, anime_jp):
@@ -252,6 +601,11 @@ def jp_similarity(bubble_jp, anime_jp):
             part_score = (m.size / max(1, len(b_kana))) * 0.85
             base = max(base, part_score)
 
+    if base < 0.85:
+        r_syn = _synonym_boosted_ratio(bubble_jp, anime_jp)
+        if r_syn > base:
+            base = r_syn
+
     return base
 
 
@@ -264,7 +618,12 @@ def full_span_similarity(bubble_jp, anime_jp):
     a_kana = normalize_jp_kana(anime_jp)
     r_raw = SequenceMatcher(None, b_raw, a_raw).ratio()
     r_kana = SequenceMatcher(None, b_kana, a_kana).ratio() if (b_kana and a_kana) else 0.0
-    return max(r_raw, r_kana)
+    best = max(r_raw, r_kana)
+    if best < 0.85:
+        r_syn = _synonym_boosted_ratio(bubble_jp, anime_jp)
+        if r_syn > best:
+            best = r_syn
+    return best
 
 
 _TXT_PAGE_HEADER_RE = re.compile(
@@ -609,12 +968,14 @@ def sync_jp_ar_subtitles(jp_subs, ar_subs):
     if jp_subs[0].get('is_plain_txt') or ar_subs[0].get('is_plain_txt'):
         return ar_subs, 0
 
+    dlg_indices = [idx for idx, a in enumerate(ar_subs) if not a.get('is_namecard')]
+    dlg_ar = [ar_subs[idx] for idx in dlg_indices]
     jp_intervals = sorted(
         [(int(s['start']), int(s['end'])) for s in jp_subs if normalize_jp_for_match(s.get('text', '')) and s.get('end', 0) > s.get('start', 0)],
         key=lambda x: (x[0], x[1])
     )
     ar_all_intervals = sorted(
-        [(int(a['start']), int(a['end'])) for a in ar_subs if a.get('end', 0) > a.get('start', 0)],
+        [(int(a['start']), int(a['end'])) for a in dlg_ar if a.get('end', 0) > a.get('start', 0)],
         key=lambda x: (x[0], x[1])
     )
     if len(jp_intervals) < 5 or len(ar_all_intervals) < 5:
@@ -629,16 +990,16 @@ def sync_jp_ar_subtitles(jp_subs, ar_subs):
         applied_global = 0
 
     # تقسيم المقاطع عند الصمت الطويل، ثم فحص المقاطع الطويلة بحثًا عن فاصل إعلاني مختلف الإزاحة
-    raw_acts = _split_ar_into_acts(ar_subs, min_gap_ms=20_000)
+    raw_acts = _split_ar_into_acts(dlg_ar, min_gap_ms=20_000)
     acts = []
     for act in raw_acts:
         if len(act) >= 40:
-            t_start = ar_subs[act[0]]['start']
-            t_end = max(ar_subs[i]['end'] for i in act)
+            t_start = dlg_ar[act[0]]['start']
+            t_end = max(dlg_ar[i]['end'] for i in act)
             if t_end - t_start >= 300_000:
                 mid = len(act) // 2
-                iv_1 = [(int(ar_subs[i]['start']), int(ar_subs[i]['end'])) for i in act[:mid]]
-                iv_2 = [(int(ar_subs[i]['start']), int(ar_subs[i]['end'])) for i in act[mid:]]
+                iv_1 = [(int(dlg_ar[i]['start']), int(dlg_ar[i]['end'])) for i in act[:mid]]
+                iv_2 = [(int(dlg_ar[i]['start']), int(dlg_ar[i]['end'])) for i in act[mid:]]
                 s1, _, _, z1 = _fft_best_shift(jp_intervals, iv_1, bin_ms=100, center_shift_ms=applied_global, half_window_ms=30_000)
                 s2, _, _, z2 = _fft_best_shift(jp_intervals, iv_2, bin_ms=100, center_shift_ms=applied_global, half_window_ms=30_000)
                 if z1 >= 4.0 and z2 >= 4.0 and abs(s1 - s2) >= 1500:
@@ -647,7 +1008,7 @@ def sync_jp_ar_subtitles(jp_subs, ar_subs):
                     best_cut = mid
                     best_gap = -1
                     for k in range(max(1, lo), min(len(act), hi)):
-                        gap = ar_subs[act[k]]['start'] - ar_subs[act[k - 1]]['end']
+                        gap = dlg_ar[act[k]]['start'] - dlg_ar[act[k - 1]]['end']
                         if gap > best_gap:
                             best_gap = gap
                             best_cut = k
@@ -662,7 +1023,7 @@ def sync_jp_ar_subtitles(jp_subs, ar_subs):
         act_shift = applied_global
         if len(act) >= 4:
             act_iv = sorted(
-                [(int(ar_subs[i]['start']), int(ar_subs[i]['end'])) for i in act if ar_subs[i].get('end', 0) > ar_subs[i].get('start', 0)],
+                [(int(dlg_ar[i]['start']), int(dlg_ar[i]['end'])) for i in act if dlg_ar[i].get('end', 0) > dlg_ar[i].get('start', 0)],
                 key=lambda x: (x[0], x[1])
             )
             act_dur = (act_iv[-1][1] - act_iv[0][0]) if act_iv else 0
@@ -686,14 +1047,22 @@ def sync_jp_ar_subtitles(jp_subs, ar_subs):
                         best_cand_shift = int(cand_s)
                 act_shift = best_cand_shift
         for i in act:
-            shifts_by_idx[i] = act_shift
+            shifts_by_idx[dlg_indices[i]] = act_shift
 
     if not any(v != 0 for v in shifts_by_idx.values()):
         return ar_subs, 0
 
     synced = []
     for i, a in enumerate(ar_subs):
-        sh = shifts_by_idx.get(i, applied_global)
+        if a.get('is_namecard'):
+            a_mid = (int(a['start']) + int(a['end'])) / 2.0
+            nearest_idx = min(
+                dlg_indices,
+                key=lambda di: abs(((int(ar_subs[di]['start']) + int(ar_subs[di]['end'])) / 2.0) - a_mid),
+            ) if dlg_indices else None
+            sh = shifts_by_idx.get(nearest_idx, applied_global) if nearest_idx is not None else applied_global
+        else:
+            sh = shifts_by_idx.get(i, applied_global)
         na = dict(a)
         if sh != 0:
             ns = max(0, int(a['start']) - sh)
@@ -704,9 +1073,164 @@ def sync_jp_ar_subtitles(jp_subs, ar_subs):
     return synced, applied_global
 
 
+_AR_INDIC_TO_ASCII = str.maketrans('٠١٢٣٤٥٦٧٨٩', '0123456789')
+_OCR_AGE_FIX = str.maketrans('OoIlBbSsZzGg０１２３４５６７８９', '0011885522660123456789')
+
+
+def _extract_ar_card_age(text):
+    """استخراج عمر الشخصية من بطاقات التعريف العربية (مثل (26) أو 26 عامًا)."""
+    if not text:
+        return None
+    t = str(text).translate(_AR_INDIC_TO_ASCII)
+    m = re.search(r'[（\(\[]\s*(\d{1,2})\s*[）\)\]]', t)
+    if not m:
+        m = re.search(r'(?:^|\s)(\d{1,2})\s*(?:عامًا|عاما|عام|سنة|سنوات)(?:\s|$|[،\.])', t)
+    if not m:
+        return None
+    try:
+        age = int(m.group(1))
+        return age if 1 <= age <= 120 else None
+    except ValueError:
+        return None
+
+
+def _extract_manga_card_age(text):
+    """استخراج عمر الشخصية من فقاعات التعريف في المانغا مع تصحيح لبس OCR (مثل (3B) ← 38)."""
+    if not text or len(text.strip()) < 4:
+        return None
+    for m in re.finditer(r'[（\(]\s*([0-9０-９OoIlBbSsZzGg]{1,2})\s*[）\)]', str(text)):
+        raw_g = m.group(1)
+        if not re.search(r'[0-9０-９]', raw_g):
+            continue
+        fixed = raw_g.translate(_OCR_AGE_FIX)
+        if fixed.isdigit():
+            age = int(fixed)
+            if 1 <= age <= 120:
+                return age
+    return None
+
+
+def _fix_ass_visual_rtl_namecard_text(text, visual_rtl):
+    """تصحيح ترتيب بطاقات التعريف العربية (مثال: (26) روبرت تيلر ← روبرت تيلر (26))."""
+    if not text:
+        return text
+    t = fix_ass_visual_rtl_arabic_text(text) if visual_rtl else text
+    if not visual_rtl:
+        return t
+    out_lines = []
+    for ln in t.splitlines():
+        s = ln.strip()
+        m = re.match(r'^[\(（]\s*([0-9٠-٩]{1,2})\s*[\)）]\s+(.+)$', s)
+        if m:
+            out_lines.append(f"{m.group(2).strip()} ({m.group(1)})")
+        else:
+            out_lines.append(ln)
+    return '\n'.join(out_lines)
+
+
+def _card_name_tiebreak(manga_jp, ar_text):
+    """ترجيح تطابق بطاقة الشخصية عند تطابق العمر والزمن (مثل التوأم أو تشابه لفظ الاسم)."""
+    score = 0.0
+    m_elder = any(k in manga_jp for k in ('姉', '長女', '長男', '兄', '一番上'))
+    a_elder = any(k in ar_text for k in ('بكر', 'بِكر', 'الكبرى', 'الأكبر', 'أكبر'))
+    m_young = any(k in manga_jp for k in ('妹', '次女', '次男', '三女', '三男', '弟', '末'))
+    a_young = any(k in ar_text for k in ('عنقود', 'عُنقود', 'الصغرى', 'الأصغر', 'أصغر', 'ثاني', 'ثالث'))
+    if m_elder and a_elder:
+        score += 50.0
+    if m_young and a_young:
+        score += 50.0
+
+    # مقارنة تقريبية بين هيكل الأحرف الساكنة في الاسم الياباني (قبل العمر) والسطر الأول العربي
+    jp_name = re.split(r'[（\(]', manga_jp, maxsplit=1)[0].strip()
+    ar_first = (ar_text.splitlines()[0] if ar_text else '').strip()
+    ar_first = re.sub(r'[\u064b-\u065f\u0670\(\)（）\[\]0-9٠-٩\s・]+', '', ar_first)
+    jp_skel = ''
+    if jp_name:
+        if _KKS is not None:
+            try:
+                jp_rom = ''.join(x.get('hepburn', '') for x in _KKS.convert(jp_name)).lower()
+            except Exception:
+                jp_rom = to_hiragana(jp_name)
+        else:
+            jp_rom = to_hiragana(jp_name)
+        jp_skel = re.sub(r'[aeiou\s・\-_\.]+', '', jp_rom)
+    ar_map = {
+        'ر': 'r', 'ب': 'b', 'ت': 't', 'ط': 't', 'ة': 't', 'ك': 'k', 'ق': 'k', 'د': 'd', 'ض': 'd',
+        'س': 's', 'ص': 's', 'ش': 'sh', 'م': 'm', 'ن': 'n', 'ي': 'y', 'ى': 'y', 'و': 'w',
+        'ه': 'h', 'ح': 'h', 'ف': 'f', 'ل': 'l', 'ج': 'j', 'ز': 'z', 'ذ': 'z', 'ظ': 'z',
+        'پ': 'p', 'غ': 'g', 'ڠ': 'g', 'گ': 'g', 'چ': 'ch',
+    }
+    ar_skel = ''.join(ar_map.get(ch, '') for ch in ar_first)
+    if jp_skel and ar_skel:
+        score += SequenceMatcher(None, jp_skel, ar_skel).ratio() * 30.0
+    return score
+
+
+MULTI_SUB_SEP = " | "
+
+
+def split_subtitle_paths(path_spec):
+    """تفكيك حقل مسار الترجمة إلى قائمة مسارات مرتّبة (يدعم ملفًّا واحدًا أو عدة ملفات مفصولة بـ |)."""
+    if not path_spec:
+        return []
+    if isinstance(path_spec, (list, tuple)):
+        raw_items = [str(p or "").strip() for p in path_spec]
+    else:
+        raw = str(path_spec).strip()
+        if not raw:
+            return []
+        if os.path.exists(raw):
+            return [raw]
+        raw_items = [seg.strip() for seg in re.split(r'\s*\|\s*|\r?\n+', raw)]
+    out = []
+    seen = set()
+    for p in raw_items:
+        if not p:
+            continue
+        key = os.path.normpath(p)
+        if key not in seen:
+            seen.add(key)
+            out.append(p)
+    return out
+
+
+def join_subtitle_paths(paths):
+    """دمج عدة مسارات لملفات ترجمة في سلسلة واحدة مرتّبة بلا تكرار."""
+    return MULTI_SUB_SEP.join(split_subtitle_paths(paths))
+
+
 def parse_subtitle_file(path, lang=None):
     """
-    تحليل ملفات الترجمة بصيغتي SRT و ASS/SSA واستخراج الأسطر الحوارية مع توقيتها بالمللي ثانية
+    تحليل ملف ترجمة واحد أو عدة ملفات متتابعة (SRT / ASS / SSA / TXT) مع دمج التوقيتات بتسلسل زمني واضح
+    وتصفية الملاحظات والتعريفات والشعارات تلقائيًّا.
+    """
+    paths = split_subtitle_paths(path)
+    if not paths:
+        return []
+    if len(paths) == 1:
+        return _parse_single_subtitle_file(paths[0], lang=lang)
+
+    merged = []
+    for ep_idx, single_p in enumerate(paths):
+        part = _parse_single_subtitle_file(single_p, lang=lang)
+        ep_offset_ms = ep_idx * 7_200_000
+        src_name = os.path.basename(single_p)
+        for entry in part:
+            item = dict(entry)
+            if isinstance(item.get('start'), (int, float)):
+                item['start'] = int(item['start']) + ep_offset_ms
+            if isinstance(item.get('end'), (int, float)):
+                item['end'] = int(item['end']) + ep_offset_ms
+            item['idx'] = len(merged)
+            item['episode_idx'] = ep_idx
+            item['source_file'] = src_name
+            merged.append(item)
+    return merged
+
+
+def _parse_single_subtitle_file(path, lang=None):
+    """
+    تحليل ملف ترجمة واحد بصيغتي SRT و ASS/SSA واستخراج الأسطر الحوارية مع توقيتها بالمللي ثانية
     وتصفية الملاحظات والتعريفات والشعارات تلقائيًا.
     """
     if not path or not os.path.exists(path):
@@ -727,10 +1251,21 @@ def parse_subtitle_file(path, lang=None):
             'furigana', 'namecard', 'preview', 'next hint', "don'tmiss", 'eyecatch',
             'caption', 'ملاحظات', 'شعار', 'شارة', 'أغنية', 'كاريوكي',
         )
+        card_styles = (
+            'namecard', 'sign', 'caption', 'card', 'typeset',
+            'بطاقة', 'شخصي', 'تعريف', 'محاكاة',
+        )
+        hard_skip_styles = (
+            'credit', 'note', 'karaoke', 'kara', 'logo', 'romaji',
+            '[rom', 'rom]', '[artr]', '[tr]', 'lyric', 'song', 'insert', 'kanji',
+            'furigana', 'preview', 'next hint', "don'tmiss", 'eyecatch',
+            'ملاحظات', 'شعار', 'شارة', 'أغنية', 'كاريوكي',
+        )
         skip_op_ed_re = re.compile(r'\b(?:op|ed)\b', re.IGNORECASE)
         skip_effect_re = re.compile(r'karaoke|fx|template|text_shake|syl|code|furigana', re.IGNORECASE)
         vector_tag_re = re.compile(r'\{[^}]*\\p[1-9]')
         karaoke_tag_re = re.compile(r'\\(?:k|kf|ko|K)\d')
+        namecards = []
 
         for raw_line in text.splitlines():
             line = raw_line.strip()
@@ -751,16 +1286,44 @@ def parse_subtitle_file(path, lang=None):
                     continue
                 row = dict(zip(format_cols, parts))
                 style_name = row.get('style', '').strip().lower()
-                if any(sk in style_name for sk in skip_styles) or skip_op_ed_re.search(style_name):
-                    continue
                 effect_val = row.get('effect', '').strip()
-                if effect_val and skip_effect_re.search(effect_val):
-                    continue
                 content = row.get('text', '').strip()
                 if vector_tag_re.search(content) or karaoke_tag_re.search(content):
                     continue
-                if re.search(r'\{\\an9|\\fnHacen Casablanca|\\pos\(|\\move\(', content):
+                if effect_val and skip_effect_re.search(effect_val):
                     continue
+                if skip_op_ed_re.search(style_name) or any(sk in style_name for sk in hard_skip_styles):
+                    continue
+
+                is_style_skip = any(sk in style_name for sk in skip_styles)
+                is_pos_skip = bool(re.search(r'\{\\an9|\\fnHacen Casablanca|\\pos\(|\\move\(', content))
+                if is_style_skip or is_pos_skip:
+                    if lang != 'jp' and (any(cs in style_name for cs in card_styles) or is_pos_skip):
+                        nc_clean = re.sub(r'\{[^\}]*\}', '', content)
+                        nc_clean = nc_clean.replace('\\N', '\n').replace('\\n', '\n').replace('\\h', ' ').strip()
+                        card_age = _extract_ar_card_age(nc_clean)
+                        if card_age is not None and _ASS_ARABIC_CHAR_RE.search(nc_clean):
+                            m_s = re.match(r'(\d+):(\d+):(\d+)[\.\,](\d+)', row.get('start', '').strip())
+                            m_e = re.match(r'(\d+):(\d+):(\d+)[\.\,](\d+)', row.get('end', '').strip())
+                            if m_s and m_e:
+                                ms_mul_s = 10 if len(m_s.group(4)) == 2 else (1 if len(m_s.group(4)) == 3 else 100)
+                                ms_mul_e = 10 if len(m_e.group(4)) == 2 else (1 if len(m_e.group(4)) == 3 else 100)
+                                s_ms = int(m_s.group(1))*3600000 + int(m_s.group(2))*60000 + int(m_s.group(3))*1000 + int(m_s.group(4))*ms_mul_s
+                                e_ms = int(m_e.group(1))*3600000 + int(m_e.group(2))*60000 + int(m_e.group(3))*1000 + int(m_e.group(4))*ms_mul_e
+                                m_pos_x = re.search(r'\\pos\(\s*([0-9\.]+)\s*,', content)
+                                namecards.append({
+                                    'idx': 0,
+                                    'num': '0',
+                                    'start': s_ms,
+                                    'end': e_ms,
+                                    'time_str': f"{row.get('start', '')} --> {row.get('end', '')}",
+                                    'text': nc_clean,
+                                    'is_namecard': True,
+                                    'card_age': card_age,
+                                    'card_x': float(m_pos_x.group(1)) if m_pos_x else None,
+                                })
+                    continue
+
                 content_clean = re.sub(r'\{[^\}]*\}', '', content)
                 content_clean = content_clean.replace('\\N', '\n').replace('\\n', '\n').replace('\\h', ' ').strip()
                 if not content_clean:
@@ -780,8 +1343,9 @@ def parse_subtitle_file(path, lang=None):
                         'time_str': f"{row.get('start', '')} --> {row.get('end', '')}",
                         'text': content_clean
                     })
-        if subs:
-            if _detect_ass_visual_rtl_mode([s['text'] for s in subs]):
+        if subs or namecards:
+            visual_rtl = _detect_ass_visual_rtl_mode([s['text'] for s in subs]) if subs else False
+            if visual_rtl:
                 for s in subs:
                     s['text'] = fix_ass_visual_rtl_arabic_text(s['text'])
             subs.sort(key=lambda s: (s['start'], s['end']))
@@ -796,6 +1360,23 @@ def parse_subtitle_file(path, lang=None):
                     merged_subs[-1]['end'] = max(merged_subs[-1]['end'], s['end'])
                 else:
                     merged_subs.append(s)
+
+            if namecards:
+                for nc in namecards:
+                    nc['text'] = _fix_ass_visual_rtl_namecard_text(nc['text'], visual_rtl)
+                namecards.sort(key=lambda nc: (nc['start'], nc['end']))
+                merged_nc = []
+                for nc in namecards:
+                    if (
+                        merged_nc
+                        and merged_nc[-1]['text'] == nc['text']
+                        and nc['start'] <= merged_nc[-1]['end'] + 500
+                    ):
+                        merged_nc[-1]['end'] = max(merged_nc[-1]['end'], nc['end'])
+                    else:
+                        merged_nc.append(nc)
+                merged_subs.extend(merged_nc)
+
             for idx_m, s in enumerate(merged_subs):
                 s['idx'] = idx_m
                 s['num'] = str(idx_m + 1)
@@ -948,7 +1529,25 @@ def build_phonetic_map(text):
     special_patterns = [
         (r'1人|１人|一人', 'ひとり'),
         (r'2人|２人|二人', 'ふたり'),
+        (r'1杯|１杯|一杯', 'いっぱい'),
         (r'1本|１本|一本', 'いっぽん'),
+        (r'2階|２階|二階', 'にかい'),
+        (r'一晩', 'ひとばん'),
+        (r'明日', 'あした'),
+        (r'家中', 'いえじゅう'),
+        (r'早よ', 'はよ'),
+        (r'小っさい', 'ちっさい'),
+        (r'迷た', 'まよた'),
+        (r'迷て', 'まよて'),
+        (r'思て', 'おもて'),
+        (r'って言う', 'っていう'),
+        (r'(?<=[なの])臭い|(?<=いい)臭い|(?<=すごい)臭い|臭い(?=[がをの])', 'におい'),
+        (r'陽(?=[がはをもの])', 'ひ'),
+        (r'お義兄さん|お兄さん', 'おにいさん'),
+        (r'お義姉さん|お姉さん', 'おねえさん'),
+        (r'言うて|ゆうて', 'ゆて'),
+        (r'言うた|ゆうた', 'ゆた'),
+        (r'仲良う|仲よー', 'なかよ'),
         (r'10年|１０年', 'じゅうねん'),
         (r'50年|５０年', 'ごじゅうねん'),
         (r'200円|２００円', 'にひゃくえん'),
@@ -977,16 +1576,6 @@ def build_phonetic_map(text):
         (r'本当に|ホントに', 'ほんとに'),
         (r'伝えた後|伝えたあと', 'つたえたあと'),
         (r'遠の昔|とうの昔', 'とうのむかし'),
-        (r'0|０|〇|零', 'ぜろ'),
-        (r'1|１|一', 'いち'),
-        (r'2|２|二', 'に'),
-        (r'3|３|三', 'さん'),
-        (r'4|４|四', 'よん'),
-        (r'5|５|五', 'ご'),
-        (r'6|６|六', 'ろく'),
-        (r'7|７|七', 'なな'),
-        (r'8|８|八', 'はち'),
-        (r'9|９|九', 'きゅう'),
     ]
     special_map = {}
     for pat, reading in special_patterns:
@@ -1017,13 +1606,86 @@ def build_phonetic_map(text):
         while nxt_spec < n and nxt_spec not in special_map:
             nxt_spec += 1
         chunk = text[pos:nxt_spec]
+        sudachi_tok, sudachi_mode = _get_sudachi_tokenizer()
+        if sudachi_tok is not None and sudachi_mode is not None:
+            try:
+                compact_c = []
+                idx_m = []
+                fw_ascii_digit = str.maketrans('０１２３４５６７８９', '0123456789')
+                for ic, ch_c in enumerate(chunk):
+                    if (
+                        ch_c.isspace()
+                        and 0 < ic < len(chunk) - 1
+                        and _JP_CHAR_NO_SPACE_RE.match(chunk[ic - 1])
+                        and _JP_CHAR_NO_SPACE_RE.match(chunk[ic + 1])
+                        and ('\u3040' <= chunk[ic - 1] <= '\u309f' or '\u3040' <= chunk[ic + 1] <= '\u309f')
+                    ):
+                        continue
+                    out_ch = ch_c
+                    if '0' <= ch_c <= '9' or '０' <= ch_c <= '９':
+                        prev_is_d = ic > 0 and ('0' <= chunk[ic - 1] <= '9' or '０' <= chunk[ic - 1] <= '９')
+                        next_is_d = ic + 1 < len(chunk) and ('0' <= chunk[ic + 1] <= '9' or '０' <= chunk[ic + 1] <= '９')
+                        if not prev_is_d and not next_is_d:
+                            out_ch = ch_c.translate(fw_ascii_digit).translate(_JP_DIGIT_TO_KANJI)
+                    compact_c.append(out_ch)
+                    idx_m.append(ic)
+                c_pos = 0
+                for m in sudachi_tok.tokenize(''.join(compact_c), sudachi_mode):
+                    surf = m.surface()
+                    if not surf:
+                        continue
+                    cs, ce = c_pos, c_pos + len(surf)
+                    c_pos = ce
+                    if ce > len(idx_m):
+                        break
+                    os_i = pos + idx_m[cs]
+                    oe_i = pos + idx_m[ce - 1] + 1
+                    orig = text[os_i:oe_i]
+                    for sub_m in re.finditer(r'[♡♥♪♬★☆]+|[\u4e00-\u9fff\u3005\u3006\u30f6\u3040-\u309f\u30a1-\u30fa\u30fc-\u30ffa-zA-Zａ-ｚＡ-Ｚ0-9０-９]+', orig):
+                        sub_orig = sub_m.group(0)
+                        sub_start = os_i + sub_m.start()
+                        sub_end = os_i + sub_m.end()
+                        if re.match(r'^[♡♥♪♬★☆]+$', sub_orig):
+                            hira = sub_orig
+                        elif len(sub_orig) == 1 and (sub_orig in _SINGLE_KANJI_DIGIT_READ or '0' <= sub_orig <= '9' or '０' <= sub_orig <= '９'):
+                            k_d = sub_orig if sub_orig in _SINGLE_KANJI_DIGIT_READ else sub_orig.translate(fw_ascii_digit).translate(_JP_DIGIT_TO_KANJI)
+                            hira = _SINGLE_KANJI_DIGIT_READ[k_d]
+                        else:
+                            if _KANJI_CHAR_RE.search(sub_orig):
+                                sub_norm_k = sub_orig.translate(fw_ascii_digit)
+                                if not m.is_oov() and (sub_orig == surf or re.sub(r'[\s\u3000]+', '', orig) == surf):
+                                    raw_h = _kata_to_hira_safe(m.reading_form() or sub_orig)
+                                    if surf == '私' and m.part_of_speech() and m.part_of_speech()[0] == '代名詞' and raw_h == 'わたくし':
+                                        raw_h = 'わたし'
+                                elif sub_norm_k in _SINGLE_KANJI_DIGIT_READ:
+                                    raw_h = _SINGLE_KANJI_DIGIT_READ[sub_norm_k]
+                                else:
+                                    raw_h = to_hiragana(sub_orig)
+                            else:
+                                raw_h = _kata_to_hira_safe(sub_orig)
+                            hira = jaconv.z2h(raw_h, kana=False, digit=True, ascii=True).lower()
+                            hira = hira.translate(SMALL_TO_BIG)
+                            hira = re.sub(r'[ー―—〜～~っッ]', '', hira)
+                        if not hira:
+                            continue
+                        seg_len = sub_end - sub_start
+                        h_len = len(hira)
+                        for i, ch in enumerate(hira):
+                            c_start = sub_start + int(i * seg_len / h_len)
+                            c_end = sub_start + max(int((i + 1) * seg_len / h_len), 1)
+                            norm_chars.append(ch)
+                            char_map.append((c_start, sub_end if i == h_len - 1 else min(sub_end, max(c_start + 1, c_end))))
+                pos = nxt_spec
+                continue
+            except Exception:
+                pass
         cur = pos
         for item in _KKS.convert(chunk):
             orig = item['orig']
             o_len = len(orig)
             s_start, s_end = cur, cur + o_len
             cur = s_end
-            for sub_m in re.finditer(r'[♡♥♪♬★☆]+|[\u4e00-\u9fff\u3040-\u309f\u30a1-\u30fa\u30fc-\u30ffa-zA-Z0-9０-９]+', orig):
+            for sub_m in re.finditer(r'[♡♥♪♬★☆]+|[\u4e00-\u9fff\u3005\u3006\u30f6\u3040-\u309f\u30a1-\u30fa\u30fc-\u30ffa-zA-Zａ-ｚＡ-Ｚ0-9０-９]+', orig):
                 sub_orig = sub_m.group(0)
                 sub_start = s_start + sub_m.start()
                 sub_end = s_start + sub_m.end()
@@ -1033,7 +1695,7 @@ def build_phonetic_map(text):
                     raw_h = item['hira'] if sub_orig == orig else ''.join(x['hira'] for x in _KKS.convert(sub_orig))
                     hira = jaconv.z2h(raw_h, kana=False, digit=True, ascii=True).lower()
                     hira = hira.translate(SMALL_TO_BIG)
-                    hira = re.sub(r'[ー―—〜～っッ]', '', hira)
+                    hira = re.sub(r'[ー―—〜～~っッ]', '', hira)
                 if not hira:
                     continue
                 seg_len = sub_end - sub_start
@@ -1045,32 +1707,465 @@ def build_phonetic_map(text):
                     char_map.append((c_start, sub_end if i == h_len - 1 else min(sub_end, max(c_start + 1, c_end))))
         pos = nxt_spec
 
+    norm_chars, char_map = _collapse_jp_long_vowels_with_map(norm_chars, char_map)
     return ''.join(norm_chars), char_map
 
 
 def get_diff_masks(manga_jp, anime_jp):
-    """إرجاع أقنعة الأحرف المختلفة لفظيًا بين نص الفقاعة ونص الحلقة"""
+    """إرجاع أقنعة ثلاثية الحالات (0=متطابق، 1=فارق حقيقي أحمر، 2=مرادف أو حشو أخضر)."""
     if not anime_jp or anime_jp == '—':
-        return [True] * len(manga_jp or ''), []
+        return [1] * len(manga_jp or ''), []
     m_norm, m_map = build_phonetic_map(manga_jp)
     a_norm, a_map = build_phonetic_map(anime_jp)
-    m_diff = [False] * len(manga_jp)
-    a_diff = [False] * len(anime_jp)
+    m_diff = [0] * len(manga_jp)
+    a_diff = [0] * len(anime_jp)
     sm = SequenceMatcher(None, m_norm, a_norm, autojunk=False)
     for tag, i1, i2, j1, j2 in sm.get_opcodes():
         if tag in ('replace', 'delete'):
             for idx in range(i1, i2):
                 for p in range(m_map[idx][0], m_map[idx][1]):
-                    m_diff[p] = True
+                    m_diff[p] = 1
         if tag in ('replace', 'insert'):
             for idx in range(j1, j2):
                 for p in range(a_map[idx][0], a_map[idx][1]):
-                    a_diff[p] = True
+                    a_diff[p] = 1
+    _downgrade_soft_diffs(manga_jp, anime_jp, m_diff, a_diff)
     return m_diff, a_diff
 
 
+_STANDALONE_KANJI_KUNYOMI = {
+    '人': 'ひと',
+    '金': 'かね',
+    '日': 'ひ',
+    '後': 'あと',
+    '名': 'な',
+    '陽': 'ひ',
+    '館': 'やかた',
+}
+_KANJI_CHAR_RE = re.compile(r'[\u4e00-\u9fff々〆ヶ]')
+_PURE_HIRA_RE = re.compile(r'^[\u3040-\u309fー]+$')
+_EP_FURIGANA_PAIR_RE = re.compile(
+    r'([\u4e00-\u9fff々〆ヶ]+)\s*[（\(]\s*([\u3040-\u309f\u30a1-\u30fc\s　ー]+?)\s*[）\)]([\u3040-\u309f]{1,3})?'
+)
+_COMMON_PARTICLES = {'が', 'を', 'に', 'は', 'の', 'で', 'も', 'と', 'へ', 'や', 'か'}
+_DIFF_SPAN_SPLIT_RE = re.compile(
+    r'(<span[^>]*?(?:#ff5252|#81c784)[^>]*>.*?</span>)', re.IGNORECASE | re.DOTALL
+)
+_HTML_TAG_STRIP_RE = re.compile(r'<[^>]+>')
+
+_SUDACHI_TOKENIZER = None
+_SUDACHI_SPLIT_MODE = None
+_SUDACHI_INIT_TRIED = False
+
+
+def _get_sudachi_tokenizer():
+    """تحميل محلّل SudachiPy السياقي مرةً واحدةً فقط دون إنترنت (يعيد (None, None) عند عدم توفره)."""
+    global _SUDACHI_TOKENIZER, _SUDACHI_SPLIT_MODE, _SUDACHI_INIT_TRIED
+    if _SUDACHI_INIT_TRIED:
+        return _SUDACHI_TOKENIZER, _SUDACHI_SPLIT_MODE
+    _SUDACHI_INIT_TRIED = True
+    try:
+        from sudachipy import Dictionary, SplitMode
+        _SUDACHI_TOKENIZER = Dictionary(dict='core').create()
+        _SUDACHI_SPLIT_MODE = SplitMode.C
+    except Exception:
+        _SUDACHI_TOKENIZER = None
+        _SUDACHI_SPLIT_MODE = None
+    return _SUDACHI_TOKENIZER, _SUDACHI_SPLIT_MODE
+
+
+def _kata_to_hira_safe(text):
+    if not text:
+        return ''
+    if jaconv is not None:
+        return jaconv.kata2hira(text)
+    return text
+
+
+def _split_kanji_ruby_segments(orig, reading, base_start, dmask):
+    """
+    تجريد الأوكوريغانا (الهيراغانا المشتركة في البداية والنهاية أو داخل الكلمة إن كانت واضحةً)
+    كي تظهر الفوريغانا فوق حروف الكانجي فقط دون أن تشمل لواحق الهيراغانا.
+    """
+    if not orig:
+        return []
+    r = str(reading or '')
+    if not r or _KANJI_CHAR_RE.search(r) or not _PURE_HIRA_RE.match(r) or r == orig:
+        return [(orig, '', dmask[base_start:base_start + len(orig)])]
+
+    ls = 0
+    while ls < len(orig) and ls < len(r) and orig[ls] == r[ls] and not _KANJI_CHAR_RE.match(orig[ls]):
+        ls += 1
+    rs = 0
+    while (
+        rs < (len(orig) - ls)
+        and rs < (len(r) - ls)
+        and orig[-1 - rs] == r[-1 - rs]
+        and not _KANJI_CHAR_RE.match(orig[-1 - rs])
+    ):
+        rs += 1
+
+    out = []
+    if ls > 0:
+        out.append((orig[:ls], '', dmask[base_start:base_start + ls]))
+
+    core_s = base_start + ls
+    core_e = base_start + len(orig) - rs
+    core_orig = orig[ls:len(orig) - rs if rs > 0 else len(orig)]
+    core_r = r[ls:len(r) - rs if rs > 0 else len(r)]
+
+    if core_orig:
+        # إذا احتوى القلب على مقطع هيراغانا داخلي وحيد (مثل 取り戻/とりもど) نفصله بدقّة
+        m_mid = re.match(r'^([\u4e00-\u9fff々〆ヶ]+)([\u3040-\u309f]+)([\u4e00-\u9fff々〆ヶ]+)$', core_orig)
+        if m_mid:
+            k1, mid_h, k2 = m_mid.group(1), m_mid.group(2), m_mid.group(3)
+            first_hit = core_r.find(mid_h)
+            if first_hit > 0 and core_r.find(mid_h, first_hit + 1) == -1 and first_hit + len(mid_h) < len(core_r):
+                r1 = core_r[:first_hit]
+                r2 = core_r[first_hit + len(mid_h):]
+                k1_e = core_s + len(k1)
+                mid_e = k1_e + len(mid_h)
+                out.append((k1, r1, dmask[core_s:k1_e]))
+                out.append((mid_h, '', dmask[k1_e:mid_e]))
+                out.append((k2, r2, dmask[mid_e:core_e]))
+            else:
+                out.append((core_orig, core_r if (core_r and core_r != core_orig) else '', dmask[core_s:core_e]))
+        else:
+            out.append((core_orig, core_r if (core_r and core_r != core_orig) else '', dmask[core_s:core_e]))
+
+    if rs > 0:
+        out.append((orig[len(orig) - rs:], '', dmask[core_e:base_start + len(orig)]))
+    return out
+
+
+_JP_COMMON_OVERRIDES = {
+    '通ら': 'とおら',
+    '通る': 'とおる',
+    '通って': 'とおって',
+    '通り': 'とおり',
+    '通れ': 'とおれ',
+    '通ろ': 'とおろ',
+    '迷た': 'まよた',
+    '迷て': 'まよて',
+    '思て': 'おもて',
+    '小っさい': 'ちっさい',
+    '早よ': 'はよ',
+}
+_JP_CHAR_NO_SPACE_RE = re.compile(r'[\u3040-\u30ff\u4e00-\u9fff々〆ヶー]')
+
+
+def extract_episode_furigana_map(jp_source):
+    """
+    استخراج خريطة الفوريغانا الصريحة من ملف ترجمة الحلقة الياباني (مثل 絡繰峠(からくりとうげ)).
+    يدعم تمرير قائمة سطور jp_subs أو مسار الملف مباشرةً، ويحمي الأفعال من تعميم قراءة اللهجة.
+    """
+    raw_texts = []
+    if isinstance(jp_source, str):
+        valid_paths = [p for p in split_subtitle_paths(jp_source) if os.path.exists(p)]
+        if valid_paths:
+            try:
+                parsed = parse_subtitle_file(valid_paths, lang='jp')
+                raw_texts = [s.get('text', '') for s in parsed if s.get('text')]
+            except Exception:
+                raw_texts = []
+    elif isinstance(jp_source, (list, tuple)) and jp_source and all(isinstance(x, str) for x in jp_source):
+        valid_paths = [p for p in split_subtitle_paths(jp_source) if os.path.exists(p)]
+        if valid_paths:
+            try:
+                parsed = parse_subtitle_file(valid_paths, lang='jp')
+                raw_texts = [s.get('text', '') for s in parsed if s.get('text')]
+            except Exception:
+                raw_texts = []
+        else:
+            raw_texts = [str(s) for s in jp_source]
+    elif jp_source:
+        raw_texts = [s.get('text', '') if isinstance(s, dict) else str(s) for s in jp_source]
+
+    furi_map = {}
+    for txt in raw_texts:
+        for m in _EP_FURIGANA_PAIR_RE.finditer(txt):
+            kanji = m.group(1).strip()
+            raw_r = m.group(2).strip()
+            okuri = (m.group(3) or '').strip()
+            if not kanji or not raw_r:
+                continue
+            r_parts = [re.sub(r'[\s　]+', '', _kata_to_hira_safe(p)) for p in re.split(r'[\s　]+', raw_r) if p.strip()]
+            r_parts = [p for p in r_parts if p and _PURE_HIRA_RE.match(p)]
+            if not r_parts:
+                continue
+            full_r = ''.join(r_parts)
+
+            if len(r_parts) == 2:
+                # مثال: 服部平次(はっとり へいじ) أو 遠山和葉(とおやま かずは)
+                furi_map.setdefault(kanji, full_r)
+                if len(kanji) == 4:
+                    furi_map.setdefault(kanji[:2], r_parts[0])
+                    furi_map.setdefault(kanji[2:], r_parts[1])
+                continue
+
+            # حماية أفعال اللهجات مثل 買(こ)うて / 使(つこ)うて من تعميمها على 買って / 使って
+            if len(kanji) == 1 and okuri and okuri[0] not in _COMMON_PARTICLES:
+                furi_map.setdefault(kanji + okuri, full_r + okuri)
+                continue
+
+            # قراءة بلا مسافات: الحذر من الفوريغانا الجزئية للأسماء مثل 毛利蘭(らん) أو 武田信一(のぶかず)
+            if len(kanji) >= 3:
+                if len(kanji) == 3 and len(full_r) <= 2:
+                    furi_map.setdefault(kanji[-1], full_r)
+                    continue
+                if len(kanji) >= 4 and len(full_r) <= 4:
+                    prefix_k = kanji[:2]
+                    prefix_h = to_hiragana(prefix_k) if _KKS is not None else ''
+                    if not (prefix_h and full_r.startswith(prefix_h[:2])):
+                        furi_map.setdefault(kanji[2:], full_r)
+                        continue
+                if len(full_r) < len(kanji):
+                    continue
+
+            furi_map.setdefault(kanji, full_r)
+    return furi_map
+
+
+def parse_diff_html_to_text_and_mask(html_str, fallback_text=''):
+    """استعادة النص الصافي وقناع الفوارق ثلاثي الحالات (0=عادي، 1=أحمر، 2=أخضر)."""
+    if not html_str:
+        t = str(fallback_text or '')
+        return t, [0] * len(t)
+    parts = _DIFF_SPAN_SPLIT_RE.split(str(html_str))
+    plain_chunks = []
+    mask = []
+    for part in parts:
+        if not part:
+            continue
+        if _DIFF_SPAN_SPLIT_RE.fullmatch(part):
+            low = part.lower()
+            code = 1 if '#ff5252' in low else (2 if '#81c784' in low else 0)
+        else:
+            code = 0
+        seg_txt = html.unescape(_HTML_TAG_STRIP_RE.sub('', part))
+        if not seg_txt:
+            continue
+        plain_chunks.append(seg_txt)
+        mask.extend([code] * len(seg_txt))
+    plain = ''.join(plain_chunks)
+    if not plain and fallback_text:
+        t = str(fallback_text)
+        return t, [0] * len(t)
+    return plain, mask
+
+
+def build_furigana_runs(text, diff_mask=None, custom_map=None, pair_text=None):
+    """
+    بناء مقاطع (النص_الأساسي، الفوريغانا، قناع_الفوارق) مع تصفية التخمين للكلمات غير المعروفة.
+    الأولوية دائمًا لفوريغانا ملف الحلقة (custom_map) ثم المحلّل السياقي SudachiPy مع الاستفادة من pair_text عند الحاجة.
+    """
+    if not text:
+        return []
+    src = str(text)
+    if diff_mask is not None and len(diff_mask) == len(src):
+        dmask = [int(x) if (isinstance(x, int) and not isinstance(x, bool)) else (1 if x else 0) for x in diff_mask]
+    else:
+        dmask = [0] * len(src)
+
+    if not _KANJI_CHAR_RE.search(src):
+        return [(src, '', dmask)]
+
+    cmap = dict(_JP_COMMON_OVERRIDES)
+    if custom_map:
+        cmap.update(custom_map)
+    c_keys = sorted([k for k in cmap.keys() if k and cmap.get(k) and k in src], key=len, reverse=True)
+
+    # تقسيم أولي وفق تطابقات custom_map مع الاحتفاظ بالمؤشرات الدقيقة داخل dmask
+    chunks = [(0, len(src), None)]
+    for ck in c_keys:
+        ck_len = len(ck)
+        ck_r = str(cmap[ck]).strip()
+        if not ck_r:
+            continue
+        new_chunks = []
+        for s_idx, e_idx, forced in chunks:
+            if forced is not None:
+                new_chunks.append((s_idx, e_idx, forced))
+                continue
+            seg = src[s_idx:e_idx]
+            pos = 0
+            while True:
+                hit = seg.find(ck, pos)
+                if hit == -1:
+                    if pos < len(seg):
+                        new_chunks.append((s_idx + pos, e_idx, None))
+                    break
+                if hit > pos:
+                    new_chunks.append((s_idx + pos, s_idx + hit, None))
+                new_chunks.append((s_idx + hit, s_idx + hit + ck_len, ck_r))
+                pos = hit + ck_len
+        chunks = new_chunks
+
+    runs = []
+    sudachi_tok, sudachi_mode = _get_sudachi_tokenizer()
+
+    for s_idx, e_idx, forced in chunks:
+        if s_idx >= e_idx:
+            continue
+        seg = src[s_idx:e_idx]
+        if forced is not None:
+            runs.extend(_split_kanji_ruby_segments(seg, forced, s_idx, dmask))
+            continue
+        if not _KANJI_CHAR_RE.search(seg):
+            runs.append((seg, '', dmask[s_idx:e_idx]))
+            continue
+
+        # الأولوية الثانية: محلّل SudachiPy السياقي مع تجاهل مسافات ملفات CC بين الأحرف اليابانية فقط
+        if sudachi_tok is not None and sudachi_mode is not None:
+            try:
+                pair_kanji_hints = {}
+                if pair_text and _KANJI_CHAR_RE.search(str(pair_text)):
+                    for pb, pr, _ in build_furigana_runs(str(pair_text), None, custom_map, pair_text=None):
+                        if pb and pr and len(pb) == 1 and _KANJI_CHAR_RE.match(pb):
+                            pair_kanji_hints.setdefault(pb, pr)
+
+                compact_chars = []
+                idx_map = []
+                seg_len = len(seg)
+                for i_ch, ch in enumerate(seg):
+                    if ch.isspace() and 0 < i_ch < seg_len - 1:
+                        prev_c = seg[i_ch - 1]
+                        next_c = seg[i_ch + 1]
+                        if _JP_CHAR_NO_SPACE_RE.match(prev_c) and _JP_CHAR_NO_SPACE_RE.match(next_c) and ('\u3040' <= prev_c <= '\u309f' or '\u3040' <= next_c <= '\u309f'):
+                            continue
+                    compact_chars.append(ch)
+                    idx_map.append(i_ch)
+                compact_seg = ''.join(compact_chars)
+
+                morphemes = list(sudachi_tok.tokenize(compact_seg, sudachi_mode))
+                c_cursor = 0
+                orig_emitted_end = 0
+                for m_i, m in enumerate(morphemes):
+                    surf = m.surface()
+                    if not surf:
+                        continue
+                    c_start = c_cursor
+                    c_end = c_cursor + len(surf)
+                    c_cursor = c_end
+                    if c_end > len(idx_map):
+                        break
+                    o_start = idx_map[c_start]
+                    o_end = idx_map[c_end - 1] + 1
+                    # بثّ أي مسافات متخطاة بين المقاطع للحفاظ التام على محاذاة النص وقناع الفوارق
+                    if o_start > orig_emitted_end:
+                        runs.append((seg[orig_emitted_end:o_start], '', dmask[s_idx + orig_emitted_end:s_idx + o_start]))
+                    t_start = s_idx + o_start
+                    t_end = s_idx + o_end
+                    orig_emitted_end = o_end
+                    actual_surf = seg[o_start:o_end]
+
+                    pos0 = m.part_of_speech()[0] if m.part_of_speech() else ''
+                    if not _KANJI_CHAR_RE.search(actual_surf) or m.is_oov():
+                        runs.append((actual_surf, '', dmask[t_start:t_end]))
+                        continue
+                    hira_r = _kata_to_hira_safe(m.reading_form() or '')
+                    if actual_surf == '私' and pos0 == '代名詞' and hira_r == 'わたくし':
+                        hira_r = 'わたし'
+                    if len(actual_surf) == 1 and _KANJI_CHAR_RE.match(actual_surf):
+                        if pos0 == '動詞' and m_i + 1 < len(morphemes):
+                            next_surf = morphemes[m_i + 1].surface() or ''
+                            if next_surf and len(hira_r) >= 2 and hira_r.endswith(next_surf[0]) and '\u3040' <= next_surf[0] <= '\u309f':
+                                hira_r = hira_r[:-1]
+                        elif pos0 == '名詞' and actual_surf in pair_kanji_hints and pair_kanji_hints[actual_surf] != hira_r:
+                            hira_r = pair_kanji_hints[actual_surf]
+                    if not hira_r or _KANJI_CHAR_RE.search(hira_r) or not _PURE_HIRA_RE.match(hira_r) or hira_r == actual_surf:
+                        runs.append((actual_surf, '', dmask[t_start:t_end]))
+                        continue
+                    runs.extend(_split_kanji_ruby_segments(actual_surf, hira_r, t_start, dmask))
+                if orig_emitted_end < seg_len:
+                    runs.append((seg[orig_emitted_end:], '', dmask[s_idx + orig_emitted_end:e_idx]))
+                continue
+            except Exception:
+                pass
+
+        # بديل احتياطي: pykakasi عند عدم توفر SudachiPy
+        if _KKS is None:
+            runs.append((seg, '', dmask[s_idx:e_idx]))
+            continue
+
+        toks = []  # (s, e, text, ruby, is_kanji, has_okuri)
+        cursor = s_idx
+        for item in _KKS.convert(seg):
+            orig = item.get('orig', '')
+            if not orig:
+                continue
+            o_len = len(orig)
+            t_start = cursor
+            t_end = cursor + o_len
+            cursor = t_end
+
+            if not _KANJI_CHAR_RE.search(orig):
+                toks.append((t_start, t_end, orig, '', False, False))
+                continue
+
+            hira = _kata_to_hira_safe(item.get('hira', ''))
+            if not hira or _KANJI_CHAR_RE.search(hira):
+                toks.append((t_start, t_end, orig, '', True, False))
+                continue
+
+            # تجريد الأوكوريغانا (الهيراغانا المشتركة في البداية والنهاية) كي تظهر الفوريغانا فوق الكانجي فقط
+            ls = 0
+            while ls < len(orig) and ls < len(hira) and orig[ls] == hira[ls] and not _KANJI_CHAR_RE.match(orig[ls]):
+                ls += 1
+            rs = 0
+            while (
+                rs < (len(orig) - ls)
+                and rs < (len(hira) - ls)
+                and orig[-1 - rs] == hira[-1 - rs]
+                and not _KANJI_CHAR_RE.match(orig[-1 - rs])
+            ):
+                rs += 1
+
+            has_okuri = (ls > 0 or rs > 0)
+            if ls > 0:
+                toks.append((t_start, t_start + ls, orig[:ls], '', False, False))
+            core_s = t_start + ls
+            core_e = t_end - rs
+            core_orig = orig[ls:len(orig) - rs if rs > 0 else len(orig)]
+            core_hira = hira[ls:len(hira) - rs if rs > 0 else len(hira)]
+            if core_orig:
+                valid_ruby = core_hira if (core_hira and _PURE_HIRA_RE.match(core_hira) and core_hira != core_orig) else ''
+                toks.append((core_s, core_e, core_orig, valid_ruby, True, has_okuri))
+            if rs > 0:
+                toks.append((t_end - rs, t_end, orig[len(orig) - rs:], '', False, False))
+
+        # مرشّح منع التخمين: إذا تكوّن تسلسل من كانجيَين فأكثر كلها مفردة، فالكلمة غير موجودة في القاموس
+        i = 0
+        n_t = len(toks)
+        while i < n_t:
+            if toks[i][4]:
+                j = i
+                while j < n_t and toks[j][4]:
+                    j += 1
+                run = toks[i:j]
+                if len(run) >= 2 and all(len(t[2]) == 1 for t in run):
+                    for t_s, t_e, t_txt, _, _, _ in run:
+                        runs.append((t_txt, '', dmask[t_s:t_e]))
+                else:
+                    for t_s, t_e, t_txt, t_ruby, _, t_okuri in run:
+                        if len(run) == 1 and not t_okuri and len(t_txt) == 1 and t_txt in _STANDALONE_KANJI_KUNYOMI:
+                            prev_ch = src[t_s - 1] if t_s > 0 else ''
+                            next_ch = src[t_e] if t_e < len(src) else ''
+                            is_adj_num = prev_ch.isdigit() or next_ch.isdigit()
+                            is_adj_kanji = bool((prev_ch and _KANJI_CHAR_RE.match(prev_ch)) or (next_ch and _KANJI_CHAR_RE.match(next_ch)))
+                            if not is_adj_num and not is_adj_kanji:
+                                t_ruby = _STANDALONE_KANJI_KUNYOMI[t_txt]
+                        runs.append((t_txt, t_ruby, dmask[t_s:t_e]))
+                i = j
+            else:
+                t_s, t_e, t_txt, _, _, _ = toks[i]
+                runs.append((t_txt, '', dmask[t_s:t_e]))
+                i += 1
+    return runs
+
+
 def format_diff_rich_html(text, mask):
-    """تنسيق النص بصيغة HTML لعرض الفوارق باللون الأحمر الغامق داخل جدول البرنامج"""
+    """تنسيق النص بصيغة HTML لعرض الفوارق الحقيقية بالأحمر والمرادفات/الحشو بالأخضر."""
     if not text or text == '—':
         return '<span style="color:#78909c;">—</span>'
     if not mask:
@@ -1079,12 +2174,21 @@ def format_diff_rich_html(text, mask):
     i = 0
     n = len(text)
     while i < n:
-        if mask[i]:
+        raw_v = mask[i]
+        v = int(raw_v) if (isinstance(raw_v, int) and not isinstance(raw_v, bool)) else (1 if raw_v else 0)
+        if v in (1, 2):
             j = i
-            while j < n and mask[j]:
+            while j < n:
+                rv_j = mask[j]
+                vj = int(rv_j) if (isinstance(rv_j, int) and not isinstance(rv_j, bool)) else (1 if rv_j else 0)
+                if vj != v:
+                    break
                 j += 1
             seg = html.escape(text[i:j])
-            out.append(f'<span style="color:#ff5252; font-weight:bold; background-color:rgba(255,82,82,0.16);">{seg}</span>')
+            if v == 1:
+                out.append(f'<span style="color:#ff5252; font-weight:bold; background-color:rgba(255,82,82,0.16);">{seg}</span>')
+            else:
+                out.append(f'<span style="color:#81c784; font-weight:bold; background-color:rgba(102,187,106,0.18);">{seg}</span>')
             i = j
         else:
             out.append(html.escape(text[i]))
@@ -1109,7 +2213,7 @@ class MangaOCROnnx:
                         candidates.append(os.path.join(meipass, "models", "manga_ocr"))
                 base_dir = os.path.dirname(os.path.abspath(__file__))
                 candidates.append(os.path.join(base_dir, "models", "manga_ocr"))
-                candidates.append(os.path.expanduser("~/.cache/CleanManga/models/manga_ocr"))
+                candidates.append(os.path.expanduser("~/.cache/Mutarris/models/manga_ocr"))
                 model_dir = candidates[0]
                 for cand in candidates:
                     if os.path.isdir(cand) and os.path.exists(os.path.join(cand, "vocab.txt")):
@@ -1323,6 +2427,8 @@ def find_overlapping_ar_subs(ar_subs, start_ms, end_ms):
     dur = max(1, end_ms - start_ms)
     matched = []
     for ar in ar_subs:
+        if ar.get('is_namecard'):
+            continue
         ar_dur = max(1, ar['end'] - ar['start'])
         inter = max(0, min(end_ms, ar['end']) - max(start_ms, ar['start']))
         if inter >= 450 or (inter / float(ar_dur)) >= 0.30 or (inter / float(dur)) >= 0.35:
@@ -1332,6 +2438,8 @@ def find_overlapping_ar_subs(ar_subs, start_ms, end_ms):
         best_ar = None
         best_d = 1200.0
         for ar in ar_subs:
+            if ar.get('is_namecard'):
+                continue
             if ar['start'] - 800 <= mid <= ar['end'] + 800:
                 ar_mid = (ar['start'] + ar['end']) / 2.0
                 d = abs(mid - ar_mid)
@@ -1358,7 +2466,7 @@ def inject_manga_expressions(ar_text, manga_jp):
 
 
 _TRANSLATION_CACHE = {}
-_TRANSLATION_CACHE_PATH = os.path.expanduser("~/.config/CleanManga/translation_suggestions_cache.json")
+_TRANSLATION_CACHE_PATH = os.path.expanduser("~/.config/Mutarris/translation_suggestions_cache.json")
 try:
     if os.path.exists(_TRANSLATION_CACHE_PATH):
         with open(_TRANSLATION_CACHE_PATH, "r", encoding="utf-8") as _f_tc:
@@ -1378,6 +2486,54 @@ def _save_translation_cache():
         os.replace(tmp_tc, _TRANSLATION_CACHE_PATH)
     except Exception:
         pass
+
+
+def match_autofill_short_expression(jp_text):
+    """مطابقة التعبيرات القصيرة المتكررة فقط (للصفوف الفارغة عند الضغط على زر «ملء تلقائي»)."""
+    if not jp_text:
+        return None
+    s = str(jp_text).strip().strip('「」『』“”"\' ')
+    if not s or len(s) > 14:
+        return None
+    has_q = ('?' in s or '？' in s)
+    has_e = ('!' in s or '！' in s)
+    has_both = has_q and has_e
+    core = re.sub(r'^[…・\.。、,!?！？~〜～ー―—\s\u3000]+|[…・\.。、,!?！？~〜～ー―—\s\u3000]+$', '', s)
+    if not core:
+        return None
+    core_h = _kata_to_hira_safe(core)
+    core_compact = re.sub(r'[、,…・\.\s\u3000ー―—~〜～]+', '', core_h)
+    if not core_compact:
+        return None
+
+    if core_compact in ('え', 'えっ', 'えぇ', 'ええ') and has_q:
+        return 'ماذا؟!' if has_both else 'ماذا؟'
+    if core_compact in ('なに', '何', 'なっ'):
+        if has_both or has_e:
+            return 'ماذا؟!'
+        if has_q:
+            return 'ماذا؟'
+    if core_compact in ('おい', 'おおい') and not has_q:
+        return 'مهلًا!'
+    if core_compact in ('待って', 'あ待って', 'まって', 'あまって') and not has_q:
+        return 'انتظر!'
+    if core_compact in ('うん', 'うんうん') and not has_q:
+        return 'أجل'
+    if core_compact in ('はい', 'はーい') and not has_q:
+        return 'نعم'
+    if core_compact == 'いえいえ':
+        return 'لا، لا بأس...'
+    if core_compact in ('まさか', 'ままさか'):
+        return 'أيعقل...!'
+    if core_compact in ('くそ', 'くそっ'):
+        return 'تبًا!'
+    if core_compact in ('ん', 'んん', 'んっ') and has_q:
+        return 'همم؟'
+    if core_compact in ('はぁ', 'はあ', 'ははぁ', 'ははあ') and not has_q:
+        return 'لهث'
+    if core_compact in ('は', 'はぁ', 'はあ', 'はっ', 'ふぁ') and has_q:
+        return 'هاه؟'
+    return None
 
 
 def suggest_manga_translation(jp_text):
@@ -1436,7 +2592,7 @@ def suggest_manga_translation(jp_text):
     # المحرك 2: translate.googleapis.com (client=gtx)
     try:
         url2 = f'https://translate.googleapis.com/translate_a/single?client=gtx&sl=ja&tl=ar&dt=t&q={urllib.parse.quote(jp_clean)}'
-        req2 = urllib.request.Request(url2, headers={'User-Agent': 'Mozilla/5.0 (CleanManga AI Translator)'})
+        req2 = urllib.request.Request(url2, headers={'User-Agent': 'Mozilla/5.0 (Mutarris Translator)'})
         with urllib.request.urlopen(req2, timeout=4.0) as resp:
             data = json.loads(resp.read().decode('utf-8'))
             parts = []
@@ -1596,6 +2752,9 @@ def build_manga_only_results(chapter_data):
                 'poly_pts': b.get('poly_pts'),
                 'is_inverted': b.get('is_inverted', False),
                 'needs_bleach': b.get('needs_bleach', True),
+                'needs_inpaint': bool(b.get('needs_inpaint', False)),
+                'is_free_text': bool(b.get('is_free_text', False)),
+                'is_screentone': bool(b.get('is_screentone', False)),
                 'bubble_shape': b.get('bubble_shape', 'oval'),
                 'manga_jp': m_jp_raw,
                 'anime_jp': '—',
@@ -1619,6 +2778,9 @@ def align_chapter_to_episode(chapter_data, jp_subs, ar_subs, page_meta=None):
     all_bubbles = []
     for p_str in sorted(chapter_data.keys(), key=lambda x: int(x) if str(x).isdigit() else 999):
         for b in chapter_data[p_str]:
+            jp_t = (b.get('jp_text') or '').strip()
+            if jp_t and not normalize_jp_for_match(jp_t) and _JP_PURE_DOTS_RE.match(jp_t):
+                continue
             b_copy = dict(b)
             b_copy['page'] = int(p_str) if str(p_str).isdigit() else p_str
             all_bubbles.append(b_copy)
@@ -1667,6 +2829,49 @@ def align_chapter_to_episode(chapter_data, jp_subs, ar_subs, page_meta=None):
         d = k_start - cur_jp_idx
         return 0.004 * d if d <= 2 else (0.008 + 0.012 * (d - 2))
 
+    def _split_part_ok(b_jp_part, a_jp_part, base_min=0.52):
+        bk = normalize_jp_kana(b_jp_part)
+        ak = normalize_jp_kana(a_jp_part)
+        if not bk or not ak:
+            return False
+        sv = jp_similarity(b_jp_part, a_jp_part)
+        if len(bk) <= 1:
+            return (sv >= 0.85) and (bk == ak or (ak.startswith(bk) and len(ak) <= 2))
+        if len(bk) <= 4:
+            return sv >= 0.72
+        return sv >= base_min
+
+    def _merged_span_edges_valid(b_jp_txt, k_start, span_len, cur_bubble_idx):
+        if span_len <= 1:
+            return True
+        span_txt = ' '.join(s['text'] for s in jp_subs[k_start:k_start + span_len])
+        sc_all = full_span_similarity(b_jp_txt, span_txt)
+        trim_tail_txt = ' '.join(s['text'] for s in jp_subs[k_start:k_start + span_len - 1])
+        trim_head_txt = ' '.join(s['text'] for s in jp_subs[k_start + 1:k_start + span_len])
+        if sc_all < full_span_similarity(b_jp_txt, trim_tail_txt) + 0.025:
+            return False
+        if sc_all < full_span_similarity(b_jp_txt, trim_head_txt) + 0.025:
+            return False
+        bk = normalize_jp_kana(b_jp_txt)
+        head_txt = jp_subs[k_start]['text']
+        tail_txt = jp_subs[k_start + span_len - 1]['text']
+        for edge_txt in (head_txt, tail_txt):
+            ek = normalize_jp_kana(edge_txt)
+            lcs = (
+                SequenceMatcher(None, bk, ek).find_longest_match(0, len(bk), 0, len(ek)).size
+                if (bk and ek) else 0
+            )
+            if ek and lcs < min(3, len(ek)) and jp_similarity(edge_txt, b_jp_txt) < 0.48:
+                return False
+        for nxt_b in all_bubbles[cur_bubble_idx + 1 : min(n_b, cur_bubble_idx + 4)]:
+            nb_jp = nxt_b.get('jp_text', '')
+            if not nb_jp:
+                continue
+            nb_sim = full_span_similarity(nb_jp, tail_txt)
+            if nb_sim >= 0.72 and nb_sim > jp_similarity(tail_txt, b_jp_txt) + 0.25:
+                return False
+        return True
+
     while i < n_b:
         b = all_bubbles[i]
         b_jp = b.get('jp_text', '')
@@ -1705,10 +2910,23 @@ def align_chapter_to_episode(chapter_data, jp_subs, ar_subs, page_meta=None):
                             best_pair_span = (k, L)
 
             prefix_pair_match = False
-            if best_pair_span is not None and len(b_kana) <= 5 and len(b_next_kana) >= 3:
+            if best_pair_span is not None and 1 <= len(b_kana) <= 5 and len(b_next_kana) >= 3:
                 pk, pL = best_pair_span
-                span_kana = normalize_jp_kana(' '.join(s['text'] for s in jp_subs[pk:pk+pL]))
-                if (span_kana.startswith(b_kana[:max(2, len(b_kana))]) or (len(b_kana) == 1 and b_next_kana.startswith(b_kana))) and best_pair_sc >= 0.68 and best_single_sc < 0.60:
+                span_raw_p = ' '.join(strip_cc_annotations(s['text']).replace('\n', ' ').strip() for s in jp_subs[pk:pk+pL])
+                span_kana = normalize_jp_kana(span_raw_p)
+                if len(b_kana) == 1:
+                    p_parts_chk = split_jp_by_bubbles(span_raw_p, [b_jp, b_next_jp])
+                    p0_k = normalize_jp_kana(p_parts_chk[0]) if p_parts_chk else ''
+                    if (
+                        len(p0_k) <= 2
+                        and p0_k.startswith(b_kana)
+                        and span_kana.startswith(b_kana)
+                        and b_next_kana.startswith(b_kana)
+                        and best_pair_sc >= 0.68
+                        and best_single_sc < 0.60
+                    ):
+                        prefix_pair_match = True
+                elif span_kana.startswith(b_kana[:max(2, len(b_kana))]) and best_pair_sc >= 0.68 and best_single_sc < 0.60:
                     prefix_pair_match = True
 
             same_ar_target = False
@@ -1759,7 +2977,8 @@ def align_chapter_to_episode(chapter_data, jp_subs, ar_subs, page_meta=None):
                                     best_after_sc = sc_a
                     if (
                         full_p1 >= full_before_1 + 0.08
-                        and sim_p1 >= 0.65
+                        and _split_part_ok(b_jp, parts_1[0], base_min=0.65)
+                        and _split_part_ok(b_next_jp, parts_1[1], base_min=0.38 if lcs_p2 >= 3 else 0.52)
                         and ((sim_p2 >= 0.38 and lcs_p2 >= 3) or sim_p2 >= 0.52)
                         and best_after_sc < max(0.55, sim_p2 + 0.12)
                     ):
@@ -1774,9 +2993,8 @@ def align_chapter_to_episode(chapter_data, jp_subs, ar_subs, page_meta=None):
                 span_subs_tmp = jp_subs[pk:pk+pL]
                 jp_raw_tmp = ' '.join(strip_cc_annotations(s['text']).replace('\n', ' ').strip() for s in span_subs_tmp)
                 jp_parts_tmp = split_jp_by_bubbles(jp_raw_tmp, [b_jp, b_next_jp])
-                sim1 = jp_similarity(b_jp, jp_parts_tmp[0])
-                sim2 = jp_similarity(b_next_jp, jp_parts_tmp[1] if len(jp_parts_tmp) > 1 else '')
-                if ((sim1 >= 0.52 or prefix_pair_match) and sim2 >= 0.52) or leftover_pair_match:
+                p2_tmp = jp_parts_tmp[1] if len(jp_parts_tmp) > 1 else ''
+                if ((_split_part_ok(b_jp, jp_parts_tmp[0], base_min=0.52) or prefix_pair_match) and _split_part_ok(b_next_jp, p2_tmp, base_min=0.52)) or leftover_pair_match:
                     pair_parts_valid = True
 
             # لا تدمج سطرين مستقلين تمامًا بترجمتين عربيتين منفصلتين في SPLIT_1/SPLIT_2
@@ -1833,6 +3051,9 @@ def align_chapter_to_episode(chapter_data, jp_subs, ar_subs, page_meta=None):
                     'poly_pts': b.get('poly_pts'),
                     'is_inverted': b.get('is_inverted', False),
                     'needs_bleach': b.get('needs_bleach', True),
+                    'needs_inpaint': bool(b.get('needs_inpaint', False)),
+                    'is_free_text': bool(b.get('is_free_text', False)),
+                    'is_screentone': bool(b.get('is_screentone', False)),
                     'bubble_shape': b.get('bubble_shape', 'oval'),
                     'manga_jp': b_jp,
                     'anime_jp': jp_parts[0],
@@ -1851,6 +3072,9 @@ def align_chapter_to_episode(chapter_data, jp_subs, ar_subs, page_meta=None):
                     'poly_pts': b_next.get('poly_pts'),
                     'is_inverted': b_next.get('is_inverted', False),
                     'needs_bleach': b_next.get('needs_bleach', True),
+                    'needs_inpaint': bool(b_next.get('needs_inpaint', False)),
+                    'is_free_text': bool(b_next.get('is_free_text', False)),
+                    'is_screentone': bool(b_next.get('is_screentone', False)),
                     'bubble_shape': b_next.get('bubble_shape', 'oval'),
                     'manga_jp': b_next_jp,
                     'anime_jp': jp_parts[1] if len(jp_parts) > 1 else jp_raw_combined,
@@ -1878,25 +3102,78 @@ def align_chapter_to_episode(chapter_data, jp_subs, ar_subs, page_meta=None):
                     best_span = (k, 1)
             min_thresh = 0.68
         else:
+            def _has_lookahead_anchor(k_after):
+                if k_after >= len(jp_subs):
+                    return False
+                for step_la in (1, 2):
+                    if i + step_la >= n_b:
+                        break
+                    la_jp = all_bubbles[i + step_la].get('jp_text', '')
+                    if len(normalize_jp_for_match(la_jp)) < 4:
+                        continue
+                    for ka in range(k_after, min(len(jp_subs), k_after + 6)):
+                        for La in (1, 2):
+                            if ka + La <= len(jp_subs) and _span_edges_spoken(ka, La) and not _span_has_used(ka, La):
+                                la_txt = ' '.join(s['text'] for s in jp_subs[ka:ka+La])
+                                if full_span_similarity(la_jp, la_txt) >= 0.56 or jp_similarity(la_jp, la_txt) >= 0.62:
+                                    return True
+                return False
+
             for k in range(max(0, cur_jp_idx - 2), min(len(jp_subs), cur_jp_idx + 18)):
                 for L in range(1, 6):
                     if k + L <= len(jp_subs) and _span_edges_spoken(k, L) and not _span_has_used(k, L):
+                        if L > 1 and not _merged_span_edges_valid(b_jp, k, L, i):
+                            continue
                         span_txt = ' '.join(s['text'] for s in jp_subs[k:k+L])
                         sc_full = full_span_similarity(b_jp, span_txt)
                         sc_part = jp_similarity(b_jp, span_txt) if L == 1 else sc_full
                         raw_sc = max(sc_full, sc_part * 0.90)
                         dist_fwd = max(0, k - cur_jp_idx)
                         dist_bwd = max(0, cur_jp_idx - k)
+                        anchored = False
                         if dist_bwd > 0 or dist_fwd > 5:
-                            req_raw = 0.68
+                            if 0.52 <= raw_sc < 0.68 and dist_fwd > 5 and _has_lookahead_anchor(k + L):
+                                anchored = True
+                                req_raw = 0.52
+                            else:
+                                req_raw = 0.68
                         elif dist_fwd >= 3:
                             req_raw = 0.58
                         else:
                             req_raw = 0.45
                         if raw_sc < req_raw:
                             continue
+                        if k > cur_jp_idx and raw_sc < 0.68:
+                            blocked_by_upcoming = False
+                            for nb_step in range(1, min(4, n_b - i)):
+                                nb_jp = all_bubbles[i + nb_step].get('jp_text', '')
+                                if not nb_jp:
+                                    continue
+                                if full_span_similarity(nb_jp, span_txt) >= max(0.65, raw_sc + 0.14):
+                                    blocked_by_upcoming = True
+                                    break
+                                cands = [nb_jp]
+                                if i + nb_step + 1 < n_b:
+                                    nb2_jp = all_bubbles[i + nb_step + 1].get('jp_text', '')
+                                    if nb2_jp:
+                                        cands.append(nb_jp + nb2_jp)
+                                for sk in range(cur_jp_idx, k):
+                                    if not _span_edges_spoken(sk, 1) or _span_has_used(sk, 1):
+                                        continue
+                                    sk_txt = jp_subs[sk]['text']
+                                    for cb in cands:
+                                        if full_span_similarity(cb, sk_txt) >= max(0.62, raw_sc + 0.08) or jp_similarity(cb, sk_txt) >= max(0.64, raw_sc + 0.08):
+                                            blocked_by_upcoming = True
+                                            break
+                                    if blocked_by_upcoming:
+                                        break
+                                if blocked_by_upcoming:
+                                    break
+                            if blocked_by_upcoming:
+                                continue
                         sp_cnt = _spoken_sub_count(k, L)
-                        sc = raw_sc - 0.022 * max(0, sp_cnt - 1) - _dist_penalty(k)
+                        d_pen = _dist_penalty(k) * (0.5 if anchored else 1.0)
+                        sc = raw_sc - 0.022 * max(0, sp_cnt - 1) - d_pen
                         if sc > best_sc:
                             best_sc = sc
                             best_span = (k, L)
@@ -1904,10 +3181,12 @@ def align_chapter_to_episode(chapter_data, jp_subs, ar_subs, page_meta=None):
                 for k in range(max(0, cur_jp_idx - 12), min(len(jp_subs), cur_jp_idx + 35)):
                     for L in range(1, 5):
                         if k + L <= len(jp_subs) and _span_edges_spoken(k, L) and not _span_has_used(k, L):
+                            if L > 1 and not _merged_span_edges_valid(b_jp, k, L, i):
+                                continue
                             span_txt = ' '.join(s['text'] for s in jp_subs[k:k+L])
                             sp_cnt = _spoken_sub_count(k, L)
                             sc = full_span_similarity(b_jp, span_txt) - 0.022 * max(0, sp_cnt - 1)
-                            if sc > best_sc and sc >= 0.72:
+                            if sc > best_sc and (sc >= 0.72 or (sc >= 0.60 and _has_lookahead_anchor(k + L))):
                                 best_sc = sc
                                 best_span = (k, L)
             min_thresh = 0.45
@@ -1922,6 +3201,9 @@ def align_chapter_to_episode(chapter_data, jp_subs, ar_subs, page_meta=None):
                 'poly_pts': b.get('poly_pts'),
                 'is_inverted': b.get('is_inverted', False),
                 'needs_bleach': b.get('needs_bleach', True),
+                'needs_inpaint': bool(b.get('needs_inpaint', False)),
+                'is_free_text': bool(b.get('is_free_text', False)),
+                'is_screentone': bool(b.get('is_screentone', False)),
                 'bubble_shape': b.get('bubble_shape', 'oval'),
                 'manga_jp': b_jp,
                 'anime_jp': '—',
@@ -1951,6 +3233,9 @@ def align_chapter_to_episode(chapter_data, jp_subs, ar_subs, page_meta=None):
             'poly_pts': b.get('poly_pts'),
             'is_inverted': b.get('is_inverted', False),
             'needs_bleach': b.get('needs_bleach', True),
+            'needs_inpaint': bool(b.get('needs_inpaint', False)),
+            'is_free_text': bool(b.get('is_free_text', False)),
+            'is_screentone': bool(b.get('is_screentone', False)),
             'bubble_shape': b.get('bubble_shape', 'oval'),
             'manga_jp': b_jp,
             'anime_jp': jp_raw_combined,
@@ -1988,14 +3273,32 @@ def align_chapter_to_episode(chapter_data, jp_subs, ar_subs, page_meta=None):
                 break
         if len(group) >= 3 or (len(group) == 2 and results[group[0]]['anime_ar'] == results[group[1]]['anime_ar']):
             full_ar = '\n'.join(ar_by_num[anum] for anum in union_ar if anum in ar_by_num)
-            weights = [max(1, len(normalize_jp_for_match(results[idx]['manga_jp']))) for idx in group]
+            has_shared_jp = len(union_jp) < sum(len(results[idx]['jp_nums']) for idx in group)
+            jp_monotonic = all(
+                min(results[group[t]]['jp_nums']) <= min(results[group[t + 1]]['jp_nums'])
+                for t in range(len(group) - 1)
+                if results[group[t]]['jp_nums'] and results[group[t + 1]]['jp_nums']
+            )
+            ar_order = group if jp_monotonic else sorted(
+                group,
+                key=lambda idx: (min(results[idx]['jp_nums']) if results[idx]['jp_nums'] else 10**9, idx),
+            )
+            weights = [max(1, len(normalize_jp_for_match(results[idx]['manga_jp']))) for idx in ar_order]
             ar_parts = split_arabic_proportionally(full_ar, weights)
-            full_jp = ' '.join(strip_cc_annotations(jp_subs[j]['text']).replace('\n', ' ').strip() for j in sorted(union_jp))
-            jp_parts = split_jp_by_bubbles(full_jp, [results[idx]['manga_jp'] for idx in group])
-            for k_idx, r_idx in enumerate(group):
-                results[r_idx]['anime_ar'] = inject_manga_expressions(ar_parts[k_idx] if k_idx < len(ar_parts) else '', results[r_idx]['manga_jp'])
-                if k_idx < len(jp_parts) and jp_parts[k_idx]:
-                    results[r_idx]['anime_jp'] = jp_parts[k_idx]
+            for k_idx, r_idx in enumerate(ar_order):
+                results[r_idx]['anime_ar'] = inject_manga_expressions(
+                    ar_parts[k_idx] if k_idx < len(ar_parts) else '',
+                    results[r_idx]['manga_jp']
+                )
+            if has_shared_jp and jp_monotonic:
+                full_jp = ' '.join(strip_cc_annotations(jp_subs[j]['text']).replace('\n', ' ').strip() for j in sorted(union_jp))
+                jp_parts = split_jp_by_bubbles(full_jp, [results[idx]['manga_jp'] for idx in group])
+                if len(jp_parts) == len(group) and all(normalize_jp_for_match(p) for p in jp_parts):
+                    old_sim_sum = sum(jp_similarity(results[idx]['manga_jp'], results[idx]['anime_jp']) for idx in group)
+                    new_sim_sum = sum(jp_similarity(results[idx]['manga_jp'], jp_parts[k_idx]) for k_idx, idx in enumerate(group))
+                    if new_sim_sum >= old_sim_sum - 0.05:
+                        for k_idx, r_idx in enumerate(group):
+                            results[r_idx]['anime_jp'] = jp_parts[k_idx]
         g_start = g_end
 
     # 3.5. تصحيح الكلمات المشتركة على حدود الفقاعات المتتالية (مثل انتقال "うん" بين سطرين متجاورين في CC الأنمي)
@@ -2037,7 +3340,7 @@ def align_chapter_to_episode(chapter_data, jp_subs, ar_subs, page_meta=None):
         if len(re_split) != len(group_indices) or not all(p and p.strip() for p in re_split):
             return False
         sims = [jp_similarity(m_jps[k], re_split[k]) for k in range(len(group_indices))]
-        if not all(sv >= 0.50 for sv in sims):
+        if not all(_split_part_ok(m_jps[k], re_split[k], base_min=0.50) for k in range(len(group_indices))):
             return False
         old_full = full_span_similarity(r_anchor['manga_jp'], anchor_ajp)
         new_full = full_span_similarity(''.join(m_jps), anchor_ajp)
@@ -2094,6 +3397,126 @@ def align_chapter_to_episode(chapter_data, jp_subs, ar_subs, page_meta=None):
             if _try_rescue_group(idx, list(range(idx, idx + run_len + 1))):
                 break
 
+    # 3.7. إنقاذ محلي للفقاعات MANGA_ONLY ضمن النافذة المحصورة بين أقرب فقاعتين متطابقتين قبلها وبعدها
+    used_jp_local = {j for r_u in results for j in (r_u.get('jp_nums') or [])}
+    for idx_r, r_m in enumerate(results):
+        if r_m.get('status') != 'MANGA_ONLY' or r_m.get('is_free_text'):
+            continue
+        m_jp_loc = (r_m.get('manga_jp') or '').strip()
+        if not m_jp_loc or re.search(r'\(\d{1,2}\)', m_jp_loc):
+            continue
+        b_kana_loc = normalize_jp_kana(m_jp_loc)
+        if len(b_kana_loc) < 2:
+            continue
+        lo_jp = None
+        for p_i in range(idx_r - 1, -1, -1):
+            p_jns = results[p_i].get('jp_nums') or []
+            if p_jns:
+                lo_jp = max(p_jns)
+                break
+        hi_jp = None
+        for n_i in range(idx_r + 1, len(results)):
+            n_jns = results[n_i].get('jp_nums') or []
+            if n_jns:
+                hi_jp = min(n_jns)
+                break
+        if lo_jp is None and hi_jp is None:
+            continue
+        w_start = max(0, (lo_jp - 8) if lo_jp is not None else max(0, hi_jp - 18))
+        w_end = min(len(jp_subs), (hi_jp + 8) if hi_jp is not None else (lo_jp + 18))
+        if w_start >= w_end:
+            continue
+        loc_thresh = 0.80 if len(b_kana_loc) <= 4 else (0.64 if len(b_kana_loc) <= 8 else 0.56)
+        best_l_sc = 0.0
+        best_l_span = None
+        for k_l in range(w_start, w_end):
+            for L_l in (1, 2, 3):
+                if k_l + L_l <= len(jp_subs) and _span_edges_spoken(k_l, L_l):
+                    if any((k_l + o_l) in used_jp_local for o_l in range(L_l)):
+                        continue
+                    sp_txt_l = ' '.join(s['text'] for s in jp_subs[k_l:k_l + L_l])
+                    sc_l = max(full_span_similarity(m_jp_loc, sp_txt_l), jp_similarity(m_jp_loc, sp_txt_l) * 0.94)
+                    sp_cnt_l = _spoken_sub_count(k_l, L_l)
+                    sc_adj = sc_l - 0.02 * max(0, sp_cnt_l - 1)
+                    if sc_adj > best_l_sc:
+                        best_l_sc = sc_adj
+                        best_l_span = (k_l, L_l)
+        if best_l_span is not None and best_l_sc >= loc_thresh:
+            bk_l, bL_l = _trim_span_edge_noise(jp_subs, *best_l_span)
+            sp_subs_l = jp_subs[bk_l:bk_l + bL_l]
+            ar_m_l = find_overlapping_ar_subs(ar_subs, sp_subs_l[0]['start'], sp_subs_l[-1]['end'])
+            ar_c_l = ' '.join(a['text'].replace('\n', ' ') for a in ar_m_l)
+            jp_c_l = ' '.join(strip_cc_annotations(s['text']).replace('\n', ' ').strip() for s in sp_subs_l)
+            r_m['anime_jp'] = jp_c_l
+            r_m['anime_ar'] = inject_manga_expressions(ar_c_l, m_jp_loc)
+            r_m['jp_nums'] = [s['idx'] for s in sp_subs_l]
+            r_m['ar_nums'] = [a['num'] for a in ar_m_l]
+            r_m['score'] = round(min(100.0, jp_similarity(m_jp_loc, jp_c_l) * 100.0), 1)
+            r_m['status'] = 'MERGED' if bL_l > 1 else 'MATCHED'
+            used_jp_local.update(range(bk_l, bk_l + bL_l))
+
+    # 3.75. مطابقة بطاقات تعريف الشخصيات المستخرجة من طبقة المحاكاة في ملف ASS
+    ar_cards = [a for a in ar_subs if a.get('is_namecard') and a.get('card_age') is not None]
+    if ar_cards:
+        used_card_nums = set()
+        for idx_r, r_m in enumerate(results):
+            if r_m.get('status') != 'MANGA_ONLY':
+                continue
+            m_jp = (r_m.get('manga_jp') or '').strip()
+            m_age = _extract_manga_card_age(m_jp)
+            if m_age is None:
+                continue
+            lo_t = None
+            for p_i in range(idx_r - 1, -1, -1):
+                if results[p_i].get('status') == 'ANIME_ONLY':
+                    continue
+                p_jns = results[p_i].get('jp_nums') or []
+                if p_jns:
+                    lo_t = int(jp_subs[max(p_jns)]['start'])
+                    break
+            hi_t = None
+            for n_i in range(idx_r + 1, len(results)):
+                if results[n_i].get('status') == 'ANIME_ONLY':
+                    continue
+                n_jns = results[n_i].get('jp_nums') or []
+                if n_jns:
+                    hi_t = int(jp_subs[min(n_jns)]['end'])
+                    break
+            best_card = None
+            best_c_score = -1e9
+            for card in ar_cards:
+                if card['num'] in used_card_nums or card['card_age'] != m_age:
+                    continue
+                cs = int(card['start'])
+                ce = int(card['end'])
+                if lo_t is not None and hi_t is not None:
+                    win_lo, win_hi = min(lo_t, hi_t), max(lo_t, hi_t)
+                    if ce >= win_lo and cs <= win_hi:
+                        dt_ms = 0
+                    else:
+                        dt_ms = min(abs(cs - win_hi), abs(ce - win_lo))
+                elif lo_t is not None or hi_t is not None:
+                    t_anc = lo_t if lo_t is not None else hi_t
+                    dt_ms = 0 if cs <= t_anc <= ce else min(abs(cs - t_anc), abs(ce - t_anc))
+                else:
+                    dt_ms = 0
+                if dt_ms > 90_000:
+                    continue
+                tie = _card_name_tiebreak(m_jp, card['text'])
+                x_tie = 0.0001 * float(card.get('card_x') or 0.0)
+                cand_score = tie - (dt_ms / 2500.0) + x_tie
+                if cand_score > best_c_score:
+                    best_c_score = cand_score
+                    best_card = card
+            if best_card is not None:
+                r_m['anime_jp'] = '— (بطاقة تعريف من المحاكاة)'
+                r_m['anime_ar'] = best_card['text']
+                r_m['score'] = 100.0
+                r_m['status'] = 'MATCHED'
+                r_m['is_namecard_match'] = True
+                r_m['ar_nums'] = [best_card['num']]
+                used_card_nums.add(best_card['num'])
+
     # 3.8. إدراج سطور الحلقة الواقعة في الفجوات بين فقاعتين متطابقتين (مثل نصوص السكرينتون دون حدود فقاعة)
     used_jp_nums = set()
     used_ar_nums = set()
@@ -2124,6 +3547,7 @@ def align_chapter_to_episode(chapter_data, jp_subs, ar_subs, page_meta=None):
                 for a in unseen_ar:
                     gap_ar_nums.add(a['num'])
         used_ar_nums.update(gap_ar_nums)
+        used_jp_nums.update(gap_js)
 
         gap_recs = []
         for grp in pending_groups:
@@ -2238,13 +3662,18 @@ def align_chapter_to_episode(chapter_data, jp_subs, ar_subs, page_meta=None):
             r['manga_jp_html'] = '<span style="color:#78909c;">—</span>'
             r['anime_jp_html'] = format_diff_rich_html(a_jp_raw, [False] * len(a_jp_raw)) if a_jp_raw else '<span style="color:#78909c;">—</span>'
             r['has_diff'] = False
+        elif r.get('is_namecard_match'):
+            r['manga_jp_html'] = format_diff_rich_html(m_jp_raw, [False] * len(m_jp_raw)) if m_jp_raw else '<span style="color:#78909c;">—</span>'
+            r['anime_jp'] = 'بطاقة تعريف (محاكاة)'
+            r['anime_jp_html'] = '<span style="color:#80cbc4;">بطاقة تعريف (محاكاة)</span>'
+            r['has_diff'] = False
         else:
             a_jp_raw = strip_cc_annotations(r.get('anime_jp') or '').replace('\n', ' ').strip()
             r['anime_jp'] = a_jp_raw or '—'
             m_mask, a_mask = get_diff_masks(m_jp_raw, a_jp_raw)
             r['manga_jp_html'] = format_diff_rich_html(m_jp_raw, m_mask)
             r['anime_jp_html'] = format_diff_rich_html(a_jp_raw, a_mask) if a_jp_raw else '<span style="color:#78909c;">—</span>'
-            r['has_diff'] = any(m_mask) or any(a_mask)
+            r['has_diff'] = has_real_diff(m_mask) or has_real_diff(a_mask)
 
     return results
 
@@ -2289,17 +3718,11 @@ def _clip_poly_pts_to_bbox(poly_pts, bbox, pad_left=0, pad_right=0):
         return None, None
 
 
-def detect_compound_bubble_split(img, bx, by, bw, bh, bubble_shape='oval'):
+def detect_compound_bubble_split(img, bx, by, bw, bh, bubble_shape='oval', solid_mask=None):
     """
     كشف وتحديد نقطة فصل الفقاعة المركبة العريضة (فص أيمن + فص أيسر)
-    بناءً على الثلمة الذيلية الصاعدة من الحافة السفلية.
-    الشروط الصارمة لمنع التقسيم الخاطئ:
-    1. ليست صندوقًا مستطيلًا أو مربعًا للراوي (bubble_shape != 'box')
-    2. عريضة بشكل ملحوظ مقارنة بارتفاعها (bw >= 1.20 * bh)
-    3. ذات حجم كبير كافٍ (bw >= 140 و bh >= 80)
-    4. ثلمة ذيلية صاعدة من الأسفل بعمق لا يقل عن 20% من الارتفاع
-    5. موقع الثلمة في النطاق الأوسط (30% إلى 70% من العرض)
-    6. كفاية الفصين بعد الفصل (عرض كل منهما >= 60px)
+    بناءً على الثلمة الذيلية الصاعدة من الحافة السفلية، مع التثبيت التام
+    في منتصف الفجوة البيضاء العمودية الخالية من الحبر كي لا يُقطع أي حرف أبدًا.
     """
     if bubble_shape == 'box':
         return None
@@ -2334,12 +3757,61 @@ def detect_compound_bubble_split(img, bx, by, bw, bh, bubble_shape='oval'):
     if best_depth < 0.20 * bh_i:
         return None
 
-    left_w = best_x
-    right_w = bw_i - best_x
-    if left_w < 60 or right_w < 60:
+    # التثبيت داخل الفجوة البيضاء العمودية الخالية من الحبر قرب موقع الثلمة
+    if solid_mask is not None and solid_mask[y1:y2, x1:x2].shape == gray.shape:
+        inner_mask = cv2.erode(
+            (solid_mask[y1:y2, x1:x2] > 0).astype(np.uint8) * 255,
+            cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)),
+            iterations=1,
+        )
+    else:
+        inner_mask = np.zeros_like(gray)
+        if gray.shape[0] > 8 and gray.shape[1] > 8:
+            inner_mask[4:-4, 4:-4] = 255
+        else:
+            inner_mask[:] = 255
+
+    col_ink = ((gray < 200) & (inner_mask > 0)).sum(axis=0)
+    lo = max(45, int(best_x) - 35)
+    hi = min(int(bw_i) - 45, int(best_x) + 35)
+    if lo >= hi:
         return None
 
-    return int(best_x)
+    gutter_x = None
+    for ink_tol in (0, 2):
+        cand_xs = [x for x in range(lo, hi) if col_ink[x] <= ink_tol]
+        if not cand_xs:
+            continue
+        runs = []
+        cur = [cand_xs[0]]
+        for cx_g in cand_xs[1:]:
+            if cx_g == cur[-1] + 1:
+                cur.append(cx_g)
+            else:
+                runs.append(cur)
+                cur = [cx_g]
+        runs.append(cur)
+        runs.sort(
+            key=lambda r: (
+                1 if len(r) >= 4 else 0,
+                -abs((r[0] + r[-1]) * 0.5 - best_x) + len(r) * 0.8,
+            ),
+            reverse=True,
+        )
+        gutter_x = int(round((runs[0][0] + runs[0][-1]) * 0.5))
+        break
+
+    if gutter_x is None or col_ink[gutter_x] > 2:
+        return None
+
+    left_w = gutter_x
+    right_w = bw_i - gutter_x
+    if left_w < 45 or right_w < 45:
+        return None
+    if int(col_ink[:gutter_x].sum()) < 60 or int(col_ink[gutter_x:].sum()) < 60:
+        return None
+
+    return int(gutter_x)
 
 
 def extract_chapter_bubbles_with_cache(
@@ -2349,7 +3821,8 @@ def extract_chapter_bubbles_with_cache(
     classify_shape_fn,
     progress_cb=None,
     is_cancelled_fn=None,
-    force_reocr=False
+    force_reocr=False,
+    detect_printed_free_texts_fn=None,
 ):
     """
     استخراج فقاعات الفصل وترتيبها وفق الإطارات وقراءة النص الياباني (MangaOCR) مع حفظ واسترجاع الكاش تلقائيًا.
@@ -2391,6 +3864,10 @@ def extract_chapter_bubbles_with_cache(
             and "bubbles" in cached_page
             and "punct_records" in cached_page
             and all("box_rect" in b and "jp_text" in b for b in cached_page["bubbles"])
+            and not (
+                any(b.get("is_compound_lobe") for b in cached_page["bubbles"])
+                and cached_page.get("compound_split_v", 0) < 2
+            )
         ):
             bubbles_list = []
             for b in cached_page["bubbles"]:
@@ -2398,6 +3875,88 @@ def extract_chapter_bubbles_with_cache(
                 b_copy["file_path"] = file_path
                 b_copy["page"] = p_num
                 bubbles_list.append(b_copy)
+
+            # ترقية سريعة للكاش القديم لإضافة النصوص المطبوعة الحرة (دون إعادة قراءة الفقاعات العادية)
+            if detect_printed_free_texts_fn is not None and not cached_page.get("printed_ft_v"):
+                if progress_cb:
+                    progress_cb(idx + 1, total, f"فحص النصوص الحرة المطبوعة في صفحة {fname} ({idx + 1}/{total})...")
+                try:
+                    with open(file_path, "rb") as f_up:
+                        bytes_up = bytearray(f_up.read())
+                    img_up = cv2.imdecode(np.asarray(bytes_up, dtype=np.uint8), cv2.IMREAD_COLOR)
+                except Exception:
+                    img_up = None
+                if img_up is not None:
+                    h_up, w_up = img_up.shape[:2]
+                    try:
+                        printed_regs = detect_printed_free_texts_fn(img_up, None) or []
+                    except Exception:
+                        printed_regs = []
+                    added_ft = False
+                    for pr in printed_regs:
+                        pb = pr.get('bbox') if isinstance(pr, dict) else None
+                        if not pb or len(pb) != 4:
+                            continue
+                        px, py, pw, ph = [int(round(float(v))) for v in pb]
+                        if pw < 16 or ph < 16:
+                            continue
+                        pcx, pcy = px + pw / 2.0, py + ph / 2.0
+                        dup = False
+                        for existing in bubbles_list:
+                            eb = existing.get('bbox')
+                            if not eb or len(eb) != 4:
+                                continue
+                            ex, ey, ew, eh = [float(v) for v in eb]
+                            if ex - 4 <= pcx <= ex + ew + 4 and ey - 4 <= pcy <= ey + eh + 4:
+                                dup = True
+                                break
+                            ix1, iy1 = max(px, ex), max(py, ey)
+                            ix2, iy2 = min(px + pw, ex + ew), min(py + ph, ey + eh)
+                            inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+                            union = float(pw * ph) + (ew * eh) - inter
+                            if union > 0 and (inter / union) > 0.25:
+                                dup = True
+                                break
+                        if dup:
+                            continue
+                        if ocr_engine is None:
+                            ocr_engine = MangaOCROnnx.get_instance()
+                        pad = 6
+                        crop = img_up[max(0, py - pad):min(h_up, py + ph + pad), max(0, px - pad):min(w_up, px + pw + pad)]
+                        txt_ft = (ocr_engine(crop) or "").strip() if crop.size > 0 else ""
+                        cleaned_ft = re.sub(r"[\s\u3000・….,。、!！?？ー─―~～「」『』()（）\[\]【】\"'”’“‘]+", "", txt_ft)
+                        if len(cleaned_ft) < 2:
+                            continue
+                        bubbles_list.append({
+                            'bx': px, 'by': py, 'bw': pw, 'bh': ph,
+                            'bbox': [px, py, pw, ph],
+                            'cx': pcx, 'cy': pcy,
+                            'box_rect': [float(px), float(py), float(pw), float(ph)],
+                            'is_inverted': False,
+                            'needs_bleach': False,
+                            'needs_inpaint': True,
+                            'is_free_text': True,
+                            'is_screentone': True,
+                            'poly_pts': [],
+                            'bubble_shape': 'box',
+                            'bubble_idx': 'نص حر',
+                            'jp_text': txt_ft,
+                            'file_path': file_path,
+                            'page': p_num,
+                        })
+                        added_ft = True
+                    if added_ft:
+                        raw_cache[fname] = {
+                            "p_num": p_num,
+                            "bubbles": [{k: v for k, v in b.items() if k != "file_path"} for b in bubbles_list],
+                            "punct_records": cached_page.get("punct_records", []),
+                            "printed_ft_v": 1,
+                        }
+                    else:
+                        cached_page["printed_ft_v"] = 1
+                        raw_cache[fname] = cached_page
+                    cache_dirty = True
+
             chapter_data[p_key] = bubbles_list
             page_meta[file_path] = {
                 "p_num": p_num,
@@ -2454,7 +4013,7 @@ def extract_chapter_bubbles_with_cache(
                     })
                 continue
 
-            split_x = detect_compound_bubble_split(img, bx_i, by_i, bw_i, bh_i, bubble_shape=bubble_shape)
+            split_x = detect_compound_bubble_split(img, bx_i, by_i, bw_i, bh_i, bubble_shape=bubble_shape, solid_mask=solid)
             if split_x is not None:
                 # تقسيم الفقاعة المركبة إلى فصين مستقلين (أيمن وأيسر) مع قص المضلع لكل فص
                 w_r = max(24, bw_i - split_x)
@@ -2481,6 +4040,7 @@ def extract_chapter_bubbles_with_cache(
                     'poly_pts': poly_r,
                     'bubble_shape': bubble_shape,
                     '_solid': solid,
+                    '_ocr_bbox': raw_bbox_r,
                     'is_compound_lobe': True,
                     'lobe_side': 'right'
                 })
@@ -2509,6 +4069,7 @@ def extract_chapter_bubbles_with_cache(
                     'poly_pts': poly_l,
                     'bubble_shape': bubble_shape,
                     '_solid': solid,
+                    '_ocr_bbox': raw_bbox_l,
                     'is_compound_lobe': True,
                     'lobe_side': 'left'
                 })
@@ -2536,6 +4097,51 @@ def extract_chapter_bubbles_with_cache(
                     '_solid': solid
                 })
 
+        if detect_printed_free_texts_fn is not None:
+            try:
+                printed_regs = detect_printed_free_texts_fn(img, bubbles_from_mask) or []
+            except Exception:
+                printed_regs = []
+            for pr in printed_regs:
+                pb = pr.get('bbox') if isinstance(pr, dict) else None
+                if not pb or len(pb) != 4:
+                    continue
+                px, py, pw, ph = [int(round(float(v))) for v in pb]
+                if pw < 16 or ph < 16:
+                    continue
+                pcx, pcy = px + pw / 2.0, py + ph / 2.0
+                dup = False
+                for existing in bubble_records:
+                    eb = existing.get('bbox')
+                    if not eb or len(eb) != 4:
+                        continue
+                    ex, ey, ew, eh = [float(v) for v in eb]
+                    if ex - 4 <= pcx <= ex + ew + 4 and ey - 4 <= pcy <= ey + eh + 4:
+                        dup = True
+                        break
+                    ix1, iy1 = max(px, ex), max(py, ey)
+                    ix2, iy2 = min(px + pw, ex + ew), min(py + ph, ey + eh)
+                    inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+                    union = float(pw * ph) + (ew * eh) - inter
+                    if union > 0 and (inter / union) > 0.25:
+                        dup = True
+                        break
+                if not dup:
+                    bubble_records.append({
+                        'bx': px, 'by': py, 'bw': pw, 'bh': ph,
+                        'bbox': [px, py, pw, ph],
+                        'cx': pcx, 'cy': pcy,
+                        'box_rect': [float(px), float(py), float(pw), float(ph)],
+                        'is_inverted': False,
+                        'needs_bleach': False,
+                        'needs_inpaint': True,
+                        'is_free_text': True,
+                        'is_screentone': True,
+                        'poly_pts': [],
+                        'bubble_shape': 'box',
+                        '_solid': None,
+                    })
+
         sorted_records = sort_page_bubbles_panel_aware(img, bubble_records)
         legacy_list = legacy_cache.get(p_key, []) if isinstance(legacy_cache, dict) else []
 
@@ -2544,6 +4150,7 @@ def extract_chapter_bubbles_with_cache(
             if is_cancelled_fn and is_cancelled_fn():
                 break
             solid_mask = b_rec.pop('_solid', None)
+            ocr_bbox = b_rec.pop('_ocr_bbox', None) or b_rec['bbox']
             b_rec['bubble_idx'] = b_idx + 1
             b_rec['file_path'] = file_path
             b_rec['page'] = p_num
@@ -2565,10 +4172,22 @@ def extract_chapter_bubbles_with_cache(
                     ocr_engine = MangaOCROnnx.get_instance()
                 if progress_cb:
                     progress_cb(idx + 1, total, f"قراءة فقاعة {b_idx + 1}/{len(sorted_records)} في صفحة {fname}...")
-                crop = crop_bubble_interior(img, solid_mask, bx_i, by_i, bw_i, bh_i)
-                matched_jp = ocr_engine(crop) if crop is not None else ""
+                if b_rec.get('is_free_text'):
+                    ih_ft, iw_ft = img.shape[:2]
+                    pad_ft = 6
+                    crop = img[max(0, by_i - pad_ft):min(ih_ft, by_i + bh_i + pad_ft), max(0, bx_i - pad_ft):min(iw_ft, bx_i + bw_i + pad_ft)]
+                else:
+                    crop = crop_bubble_interior(img, solid_mask, ocr_bbox[0], ocr_bbox[1], ocr_bbox[2], ocr_bbox[3])
+                matched_jp = ocr_engine(crop) if crop is not None and crop.size > 0 else ""
 
             b_rec['jp_text'] = matched_jp or ""
+            if b_rec['jp_text'] and not normalize_jp_for_match(b_rec['jp_text']) and _JP_PURE_DOTS_RE.match(b_rec['jp_text']):
+                continue
+            if b_rec.get('is_free_text'):
+                cleaned_ft = re.sub(r"[\s\u3000・….,。、!！?？ー─―~～「」『』()（）\[\]【】\"'”’“‘]+", "", b_rec['jp_text'])
+                if len(cleaned_ft) < 2:
+                    continue
+                b_rec['bubble_idx'] = 'نص حر'
             final_page_bubbles.append(b_rec)
 
         chapter_data[p_key] = final_page_bubbles
@@ -2580,6 +4199,8 @@ def extract_chapter_bubbles_with_cache(
             "p_num": p_num,
             "bubbles": [{k: v for k, v in b.items() if k != "file_path"} for b in final_page_bubbles],
             "punct_records": punct_records,
+            "printed_ft_v": 1 if detect_printed_free_texts_fn is not None else 0,
+            "compound_split_v": 2,
         }
         cache_dirty = True
 

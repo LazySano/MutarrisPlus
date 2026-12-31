@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-CleanManga Photoshop (PSD) Exporter
+المُطَرِّس — مصدّر ملفات فوتوشوب (PSD)
 تصدير صفحات المانغا إلى ملفات فوتوشوب (PSD) احترافية بطبقات متعددة:
 - طبقة الخلفية الأصلية (Manga Original Background).
 - طبقة التبييض والترميم الذكي المستقلة (Bleach & Inpaint Layer).
@@ -10,7 +10,6 @@ CleanManga Photoshop (PSD) Exporter
 
 import os
 import sys
-import math
 import numpy as np
 from PIL import Image
 
@@ -18,13 +17,13 @@ import packbits
 import pytoshop
 import pytoshop.codecs
 pytoshop.codecs.packbits = packbits
-from pytoshop import layers, tagged_block, enums, core, image_data
+from pytoshop import layers, tagged_block, enums, core, image_data, util as _psd_util
 
 from PyQt5.QtGui import (
     QImage, QPixmap, QPainter, QTextDocument, QTextCursor, QFont,
     QColor, QPen, QBrush, QTextBlockFormat, QTextCharFormat, QTextOption
 )
-from PyQt5.QtCore import Qt, QRectF, QPointF
+from PyQt5.QtCore import Qt, QRectF
 
 
 def _get_cleaner_module():
@@ -180,7 +179,14 @@ def render_single_text_to_rgba(t, w_canvas, h_canvas):
         opt = QTextOption()
         opt.setAlignment(align_val)
         opt.setWrapMode(QTextOption.WordWrap)
-        opt.setTextDirection(Qt.RightToLeft)
+        if cleaner_mod is not None and hasattr(cleaner_mod, "_detect_text_direction"):
+            fb_dir = cleaner_mod._detect_text_direction(raw_txt)
+        else:
+            import re as _re
+            _has_ar = bool(_re.search(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]", raw_txt))
+            _has_for = bool(_re.search(r"[A-Za-z\u00C0-\u024F\u0370-\u052F\u3040-\u30FF\u31F0-\u31FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uFF66-\uFF9F]", raw_txt))
+            fb_dir = Qt.LeftToRight if (_has_for and not _has_ar) else Qt.RightToLeft
+        opt.setTextDirection(fb_dir)
         doc.setDefaultTextOption(opt)
 
         doc.setPlainText(raw_txt)
@@ -189,7 +195,7 @@ def render_single_text_to_rgba(t, w_canvas, h_canvas):
 
         bfmt = QTextBlockFormat()
         bfmt.setAlignment(align_val)
-        bfmt.setLayoutDirection(Qt.RightToLeft)
+        bfmt.setLayoutDirection(fb_dir)
         bfmt.setLineHeight(t.get("line_spacing", 75), QTextBlockFormat.ProportionalHeight)
         cursor.setBlockFormat(bfmt)
 
@@ -280,11 +286,24 @@ def render_single_text_to_rgba(t, w_canvas, h_canvas):
     return cropped, top, bottom, left, right
 
 
+class _NoLayerMask(layers.LayerMask):
+    """كتلة قناع فارغة (طول 0 بايت) لمنع pytoshop من كتابة قناع أسود يخفي الطبقة في فوتوشوب."""
+
+    def length(self, header):
+        return 0
+
+    def total_length(self, header):
+        return 4
+
+    def write(self, fd, header):
+        _psd_util.write_value(fd, 'I', 0)
+
+
 def _create_psd_layer_from_rgba(cropped_rgba, top, bottom, left, right, layer_name):
     """إنشاء LayerRecord متوافق 100% مع فوتوشوب مع دعم كامل للاسم العربي وتطهير المحارف خارج BMP"""
     clean_name = _sanitize_psd_layer_name(layer_name)
     fallback_name = _ascii_fallback_layer_name(clean_name)
-    return layers.LayerRecord(
+    rec = layers.LayerRecord(
         top=top, bottom=bottom, left=left, right=right,
         name=fallback_name,
         channels={
@@ -295,6 +314,8 @@ def _create_psd_layer_from_rgba(cropped_rgba, top, bottom, left, right, layer_na
         },
         blocks=[tagged_block.UnicodeLayerName(name=clean_name)]
     )
+    rec._mask = _NoLayerMask()
+    return rec
 
 
 def _render_watermark_layer_rgba(wm, w_canvas, h_canvas):
@@ -309,9 +330,13 @@ def _render_watermark_layer_rgba(wm, w_canvas, h_canvas):
     p = QPainter(qimg)
     p.setRenderHint(QPainter.Antialiasing, True)
     p.setRenderHint(QPainter.SmoothPixmapTransform, True)
-    p.setOpacity(float(wm.get("opacity", 1.0)))
-    target_rect = QRectF(float(wm.get("x", 0.0)), float(wm.get("y", 0.0)), float(wm.get("w", wm_pix.width())), float(wm.get("h", wm_pix.height())))
-    p.drawPixmap(target_rect, wm_pix, QRectF(wm_pix.rect()))
+    try:
+        from cleaner import draw_transformed_watermark_on_painter
+        draw_transformed_watermark_on_painter(p, wm, wm_pix, canvas_rect=QRectF(0.0, 0.0, float(w_canvas), float(h_canvas)))
+    except Exception:
+        p.setOpacity(float(wm.get("opacity", 1.0)))
+        target_rect = QRectF(float(wm.get("x", 0.0)), float(wm.get("y", 0.0)), float(wm.get("w", wm_pix.width())), float(wm.get("h", wm_pix.height())))
+        p.drawPixmap(target_rect, wm_pix, QRectF(wm_pix.rect()))
     p.end()
 
     rgba = _qimage_to_straight_rgba_np(qimg)
@@ -379,6 +404,7 @@ def export_page_to_psd(image_path, texts_list=None, bleach_qimg=None, inpaint_qi
         },
         blocks=[tagged_block.UnicodeLayerName(name="الخلفية الأصلية")]
     )
+    bg_layer._mask = _NoLayerMask()
     layer_records.append(bg_layer)
 
     # 2. طبقة التبييض والترميم الذكي (إن وُجدت)
@@ -557,24 +583,23 @@ def export_chapter_to_psd(images_list, texts_history=None, bleach_masks=None,
 
 
 from PyQt5.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QRadioButton, QButtonGroup,
+    QDialog, QLayout, QVBoxLayout, QHBoxLayout, QRadioButton,
     QCheckBox, QPushButton, QLabel, QProgressBar, QFileDialog, QMessageBox,
     QLineEdit, QGroupBox
 )
-import subprocess
 
 
 class PSDExportDialog(QDialog):
     """نافذة تصدير صفحات المانغا إلى ملفات فوتوشوب PSD بطبقات حرة ومستقلة"""
     def __init__(self, main_window, parent=None):
-        super().__init__(parent or main_window, Qt.Window)
+        super().__init__(parent or main_window, Qt.Dialog | Qt.WindowCloseButtonHint)
         self.main_window = main_window
         self._exporting = False
         self._cancel_requested = False
         self.setLayoutDirection(Qt.RightToLeft)
         self.setWindowTitle("تصدير إلى فوتوشوب (PSD)")
-        self.resize(560, 360)
-        self.setMinimumSize(480, 320)
+        self.setMinimumWidth(540)
+        self.setSizeGripEnabled(False)
         self._setup_ui()
 
     def _setup_ui(self):
@@ -618,11 +643,13 @@ class PSDExportDialog(QDialog):
         """)
 
         layout = QVBoxLayout(self)
+        layout.setSizeConstraint(QLayout.SetFixedSize)
         layout.setSpacing(12)
         layout.setContentsMargins(16, 16, 16, 16)
 
         # 1. نطاق التصدير
         scope_group = QGroupBox("نطاق التصدير:")
+        scope_group.setMinimumWidth(500)
         scope_layout = QVBoxLayout(scope_group)
         scope_layout.setSpacing(8)
 
@@ -801,8 +828,17 @@ class PSDExportDialog(QDialog):
                     wm["item"] = None
 
     def _browse_dir(self):
-        d = QFileDialog.getExistingDirectory(self, "اختر مجلد حفظ ملفات PSD", self.path_edit.text().strip() or "")
+        start_dir = self.path_edit.text().strip() or ""
+        try:
+            from ui_theme import get_last_dialog_dir, remember_dialog_dir, pick_directory
+            start_dir = get_last_dialog_dir("export", start_dir)
+            d = pick_directory(self, "اختر مجلد حفظ ملفات PSD", start_dir)
+        except Exception:
+            remember_dialog_dir = None
+            d = QFileDialog.getExistingDirectory(self, "اختر مجلد حفظ ملفات PSD", start_dir)
         if d:
+            if remember_dialog_dir is not None:
+                remember_dialog_dir("export", d)
             self.path_edit.setText(d)
 
     def _run_export(self):

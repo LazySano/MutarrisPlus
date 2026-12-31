@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-محرّك اقتراح الترجمة الاحترافية عبر مفتاح API خاص لمحرّر CleanManga.
+محرّك اقتراح الترجمة الاحترافية عبر مفتاح API خاص بمحرّر المُطَرِّس.
 يعتمد كليًّا على مكتبات بايثون القياسية بلا أي تبعيات إضافية.
 
 المزوّدون المدعومون:
@@ -28,7 +28,7 @@ from PyQt5.QtCore import QThread, pyqtSignal
 
 
 API_TRANSLATION_CONFIG_PATH = os.path.expanduser(
-    "~/.config/CleanManga/translation_api_config.json"
+    "~/.config/Mutarris/translation_api_config.json"
 )
 
 
@@ -40,9 +40,11 @@ API_PROVIDERS = {
         "needs_url": False,
         "needs_model": True,
         "models": [
-            ("Gemini 2.5 Pro — الأعلى جودةً وبلاغة", "gemini-2.5-pro"),
-            ("Gemini 2.5 Flash — قوي وسريع (موصى به)", "gemini-2.5-flash"),
-            ("Gemini 2.5 Flash Lite — خفيف جدًّا (أقل دقة)", "gemini-2.5-flash-lite"),
+            ("Gemini 3.6 Flash — سريع ومستقر (موصى به)", "gemini-3.6-flash"),
+            ("Gemini 3.8 Flash — الأحدث والأعلى دقة", "gemini-3.8-flash"),
+            ("Gemini 3.5 Flash Lite — خفيف وسريع", "gemini-3.5-flash-lite"),
+            ("Gemini Flash Latest — أحدث إصدار سريع تلقائيًّا", "gemini-flash-latest"),
+            ("Gemini Pro Latest — الأعلى جودةً وبلاغة", "gemini-pro-latest"),
         ],
     },
     "deepseek": {
@@ -179,8 +181,8 @@ DEFAULT_API_CONFIG = {
     "enabled": False,
     "provider": "gemini",
     "api_key": "",
-    "model": "gemini-2.5-flash",
-    "image_model": "gemini-2.5-flash-image",
+    "model": "gemini-3.6-flash",
+    "image_model": "gemini-3.1-flash-image",
     "base_url": "",
     "target_lang": "ar_natural",
     "custom_lang": "",
@@ -188,6 +190,16 @@ DEFAULT_API_CONFIG = {
     "context_after": 5,
     "custom_prompt": "",
     "fallback_to_free": False,
+}
+
+_RETIRED_GEMINI_MODELS = {
+    "gemini-2.5-flash": "gemini-3.6-flash",
+    "gemini-2.5-pro": "gemini-3.8-flash",
+    "gemini-2.5-flash-lite": "gemini-3.5-flash-lite",
+    "gemini-2.0-flash": "gemini-3.6-flash",
+    "gemini-2.0-flash-lite": "gemini-3.5-flash-lite",
+    "gemini-1.5-flash": "gemini-3.6-flash",
+    "gemini-1.5-pro": "gemini-3.8-flash",
 }
 
 
@@ -223,6 +235,13 @@ def load_api_translation_config():
         cfg["context_after"] = 5
     if cfg.get("provider") not in API_PROVIDERS:
         cfg["provider"] = "gemini"
+    if cfg.get("provider") == "gemini":
+        low_m = str(cfg.get("model") or "").strip().lower()
+        if low_m in _RETIRED_GEMINI_MODELS:
+            cfg["model"] = _RETIRED_GEMINI_MODELS[low_m]
+        low_im = str(cfg.get("image_model") or "").strip().lower()
+        if low_im == "gemini-2.5-flash-image":
+            cfg["image_model"] = "gemini-3.1-flash-image"
     return cfg
 
 
@@ -263,7 +282,7 @@ def _format_http_error(code, err_body, reason):
     if code in (401, 403):
         return f"مفتاح الخدمة غير صالح أو بلا صلاحية ({code})."
     if code == 404:
-        return f"النموذج أو الرابط غير موجود ({code}) — جرّب اختيار نموذج آخر."
+        return f"النموذج المحدّد غير متاح أو أوقفه المزوّد ({code}) — جرّب اختيار نموذج أحدث من القائمة."
     if code == 429:
         return f"تجاوزت حدّ الطلبات المؤقت ({code}) — انتظر قليلًا ثم أعد المحاولة."
     if code in (500, 502, 503, 504):
@@ -567,6 +586,8 @@ def fetch_available_models(provider, api_key="", base_url="", timeout=20):
             low = name.lower()
             if not low.startswith("gemini-"):
                 continue
+            if re.match(r"^gemini-(?:1\.|2\.)", low):
+                continue
             if any(sp in low for sp in skip_parts):
                 continue
             if not re.match(
@@ -588,7 +609,7 @@ def fetch_available_models(provider, api_key="", base_url="", timeout=20):
 
         def _gem_rank(pair):
             lid = pair[1].lower()
-            if lid == "gemini-2.5-flash":
+            if lid == "gemini-3.6-flash":
                 tier = 0
             elif "flash" in lid and "lite" not in lid and "preview" not in lid and "latest" not in lid:
                 tier = 1
@@ -1038,7 +1059,7 @@ def parse_vision_typeset_json(raw_text):
             "stroke_color": stroke_color,
             "stroke_width": stroke_width,
             "outline_weight": outline_weight,
-            "bold": bool(entry.get("bold", False)),
+            "bold": (bool(entry["bold"]) if ("bold" in entry and entry["bold"] is not None) else None),
             "kind": kind_val,
             "align": align_val,
             "skew_x": skew_x,
@@ -1090,7 +1111,7 @@ def analyze_region_vision_via_api(
 
     prov_cfg = API_PROVIDERS.get(provider, {})
     default_models = prov_cfg.get("models") or []
-    mdl = model or (default_models[0][1] if default_models else "gemini-2.5-flash")
+    mdl = model or (default_models[0][1] if default_models else "gemini-3.6-flash")
 
     if provider == "gemini":
         url = (
@@ -1162,7 +1183,7 @@ def build_vision_refine_prompt(current_items, extra_instructions=""):
             "stroke_color": it.get("stroke_color", ""),
             "stroke_width": int(it.get("stroke_width", 0) or 0),
             "outline_weight": it.get("outline_weight", "none"),
-            "bold": bool(it.get("bold", False)),
+            "bold": (bool(it.get("bold")) if it.get("bold") is not None else False),
             "align": it.get("align", "center"),
             "skew_x": float(it.get("skew_x", 0.0) or 0.0),
             "warp_style": it.get("warp_style", "none"),
@@ -1217,7 +1238,7 @@ def refine_region_vision_via_api(
 
     prov_cfg = API_PROVIDERS.get(provider, {})
     default_models = prov_cfg.get("models") or []
-    mdl = model or (default_models[0][1] if default_models else "gemini-2.5-flash")
+    mdl = model or (default_models[0][1] if default_models else "gemini-3.6-flash")
 
     if provider == "gemini":
         url = (
@@ -1308,7 +1329,7 @@ def build_graphic_redraw_prompt(target_arabic_text="", extra_instructions="", mo
 
 def _encode_multipart_form(fields, files):
     """بناء جسم طلب multipart/form-data باستخدام مكتبات بايثون القياسية فقط."""
-    boundary = "----CleanMangaBoundary" + uuid.uuid4().hex
+    boundary = "----MutarrisBoundary" + uuid.uuid4().hex
     body = bytearray()
     for name, value in (fields or {}).items():
         body.extend(f"--{boundary}\r\n".encode("utf-8"))
@@ -1350,7 +1371,7 @@ def redraw_region_graphic_via_api(
     prompt = build_graphic_redraw_prompt(target_arabic_text, extra_instructions, mode=mode)
 
     if provider == "gemini":
-        img_mdl = (image_model or c.get("image_model") or "gemini-2.5-flash-image").strip()
+        img_mdl = (image_model or c.get("image_model") or "gemini-3.1-flash-image").strip()
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
             f"{urllib.parse.quote(img_mdl, safe='')}:generateContent?key={urllib.parse.quote(api_key, safe='')}"
@@ -1424,5 +1445,5 @@ def redraw_region_graphic_via_api(
         return out_bgr
 
     raise RuntimeError(
-        "تعريب الرسوم والشعارات عبر API يتطلب Google Gemini (gemini-2.5-flash-image) أو OpenAI (gpt-image-1). اختر أحدهما في إعدادات API."
+        "تعريب الرسوم والشعارات عبر API يتطلب Google Gemini (gemini-3.1-flash-image) أو OpenAI (gpt-image-1). اختر أحدهما في إعدادات API."
     )

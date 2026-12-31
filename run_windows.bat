@@ -13,4 +13,4 @@ if not exist ".venv_win\Scripts\python.exe" (
     call ".venv_win\Scripts\activate.bat"
 )
 
-start "" pythonw cleaner.py
+start "" pythonw mutarris.py

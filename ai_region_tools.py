@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-أداة التنسيق الذكي لمنطقة في CleanManga (المُطَرِّس).
+أداة التنسيق الذكي لمنطقة في المُطَرِّس.
 
 تنسيق نصوص حيّة فقط — بلا توليد صور مدمجة، وبلا تبييض أو ترميم، وبلا إرسال قوائم خطوط:
 - تحلّل مواضع النصوص وأحجامها الحقيقية لملء الصندوق بدقة (دون سقف الفقاعات الصغير).
@@ -14,7 +14,7 @@ import sys
 
 import cv2
 import numpy as np
-from PyQt5.QtCore import Qt, QRectF, QSize, QThread, pyqtSignal
+from PyQt5.QtCore import Qt, QSize, QThread, pyqtSignal
 from PyQt5.QtGui import (
     QColor,
     QFont,
@@ -59,7 +59,7 @@ except Exception:
     api_translator = None
 
 creator_bridge = None
-if not getattr(sys, "frozen", False) and os.environ.get("MUTARRIS_ENABLE_CREATOR_BRIDGE", "1") != "0":
+if not getattr(sys, "frozen", False) and os.environ.get("MUTARRIS_ENABLE_CREATOR_BRIDGE") == "1":
     try:
         _priv_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_private_creator")
         if os.path.isfile(os.path.join(_priv_dir, "creator_bridge.py")):
@@ -316,13 +316,37 @@ def item_box_to_page_xyxy(region_rect, box_2d, page_w, page_h):
     return x1, y1, x2, y2
 
 
+def resolve_item_bold(it, font_family):
+    """تحديد التغميق التلقائي مع احترام إعداد الخط المعايَر (مثل Bahij Nassim العريض دائمًا)."""
+    fam = str(font_family or "Bahij Nassim").strip()
+    low = fam.lower()
+    if "nafis" in low:
+        return False
+    prof = {}
+    cleaner_mod = _get_cleaner_module()
+    if cleaner_mod is not None and hasattr(cleaner_mod, "get_font_profile"):
+        try:
+            prof = cleaner_mod.get_font_profile(fam) or {}
+        except Exception:
+            prof = {}
+    if prof.get("bold") is True or "bahij nassim" in low:
+        return True
+    raw_b = it.get("bold") if isinstance(it, dict) else None
+    if raw_b is not None:
+        return bool(raw_b)
+    if "bold" in prof:
+        return bool(prof["bold"])
+    style = str((it or {}).get("font_style") or "").strip().lower()
+    return style in ("logo_heavy", "title", "shout", "sfx")
+
+
 def compute_item_resolved_metrics(it, region_rect, page_w, page_h, default_font="Bahij Nassim"):
     """حساب وتحديث الحجم الحقيقي والتمدد وسُمك الحد لعنصر واحد قبل المعاينة أو التطبيق."""
     x1, y1, x2, y2 = item_box_to_page_xyxy(region_rect, it["box_2d"], page_w, page_h)
     tw = max(18.0, float(x2 - x1))
     th = max(16.0, float(y2 - y1))
     fam = str(it.get("font_family") or default_font)
-    bold = False if fam == "A Nafis" else bool(it.get("bold", it.get("font_style") in ("logo_heavy", "title", "shout", "sfx")))
+    bold = resolve_item_bold(it, fam)
     raw_ar = str(it.get("ar") or "").strip()
     base_st = max(60, min(180, int(round(float(it.get("stretch", 100) or 100)))))
     base_vst = max(60, min(180, int(round(float(it.get("v_stretch", 100) or 100)))))
@@ -385,7 +409,7 @@ def render_items_live_preview_bgr(crop_bgr, items, region_rect, page_w=None, pag
         if not raw_ar:
             continue
         m = compute_item_resolved_metrics(it, region_rect, pw, ph, default_font=default_font)
-        tw, th = m["tw"], m["th"]
+        tw, _th = m["tw"], m["th"]
         cx_local = m["cx"] - float(rx1)
         cy_local = m["cy"] - float(ry1)
 
@@ -906,24 +930,36 @@ class AIRegionToolDialog(QDialog):
         top_l.addWidget(info_lbl)
 
         top_l.addSpacing(8)
-        b_lbl = QLabel("المحرك:")
-        b_lbl.setStyleSheet("border: none;")
-        top_l.addWidget(b_lbl)
+        self.backend_lbl = QLabel("المحرك:")
+        self.backend_lbl.setStyleSheet("border: none;")
+        top_l.addWidget(self.backend_lbl)
 
         self.backend_combo = QComboBox()
-        self.backend_combo.setMinimumWidth(190)
+        self.backend_combo.setMinimumWidth(145)
         has_bridge = _bridge_available()
         if has_bridge:
             self.backend_combo.addItem("جسر Gemini المباشر", "bridge")
-        self.backend_combo.addItem("مفتاح API (Gemini / OpenAI)", "api")
+        self.backend_combo.addItem("مفتاح API", "api")
         if has_bridge:
             try:
                 bridge_on = bool(creator_bridge.is_bridge_enabled())
                 self.backend_combo.setCurrentIndex(0 if bridge_on else 1)
             except Exception:
                 self.backend_combo.setCurrentIndex(0)
+        else:
+            self.backend_lbl.setVisible(False)
+            self.backend_combo.setVisible(False)
         top_l.addWidget(self.backend_combo)
         self.backend_combo.currentIndexChanged.connect(lambda _i: self._update_bridge_controls_visibility())
+
+        self.api_provider_lbl = QLabel("المزوّد:")
+        self.api_provider_lbl.setStyleSheet("border: none;")
+        top_l.addWidget(self.api_provider_lbl)
+
+        self.api_provider_combo = QComboBox()
+        self.api_provider_combo.setMinimumWidth(135)
+        self.api_provider_combo.setToolTip("اختر المزوّد الأب ثم اختر أحد نماذجه الفرعية من القائمة التالية")
+        top_l.addWidget(self.api_provider_combo)
 
         self.api_model_lbl = QLabel("النموذج:")
         self.api_model_lbl.setStyleSheet("border: none;")
@@ -931,10 +967,11 @@ class AIRegionToolDialog(QDialog):
 
         self.api_model_combo = QComboBox()
         self.api_model_combo.setEditable(True)
-        self.api_model_combo.setMinimumWidth(210)
-        self.api_model_combo.setToolTip("اختر النموذج البصري للتحليل (يُفضَّل Gemini 2.5 Flash أو Pro بدل النماذج الخفيفة)")
+        self.api_model_combo.setMinimumWidth(220)
+        self.api_model_combo.setToolTip("اختر النموذج البصري للتحليل (يُفضَّل Gemini 3.6 Flash أو أحدث بدل النماذج الخفيفة)")
         top_l.addWidget(self.api_model_combo)
-        self._populate_vision_model_combo()
+        self._populate_vision_provider_combo()
+        self.api_provider_combo.currentIndexChanged.connect(lambda _i: self._populate_vision_model_combo())
 
         top_l.addStretch()
 
@@ -1011,7 +1048,7 @@ class AIRegionToolDialog(QDialog):
         self.btn_vision_analyze.clicked.connect(self._start_vision_analysis)
         act_row.addWidget(self.btn_vision_analyze)
 
-        self.btn_vision_refine = QPushButton("تحسين بالمقارنة مع الأصل")
+        self.btn_vision_refine = QPushButton("تحسين مقارنةً بالأصل")
         self.btn_vision_refine.setEnabled(False)
         if set_widget_variant:
             set_widget_variant(self.btn_vision_refine, "purple")
@@ -1019,7 +1056,7 @@ class AIRegionToolDialog(QDialog):
         self.btn_vision_refine.clicked.connect(self._start_vision_refine)
         act_row.addWidget(self.btn_vision_refine)
 
-        self.btn_clean_region = QPushButton("تبييض وتنظيف القصاصة آليًّا")
+        self.btn_clean_region = QPushButton("تنظيف القصاصة آليًّا")
         if set_widget_variant:
             set_widget_variant(self.btn_clean_region, "secondary")
         self.btn_clean_region.setToolTip("يزيل النص الأصلي ويعيد ترميم الخلفية نظيفةً بدون أي نص عربي مدمج (اختياري)")
@@ -1038,12 +1075,16 @@ class AIRegionToolDialog(QDialog):
         self.btn_vision_cancel.setStyleSheet("background-color: #7f1d1d; color: #fecaca; border: 1px solid #ef4444;")
         self.btn_vision_cancel.clicked.connect(self._cancel_vision_analysis)
         act_row.addWidget(self.btn_vision_cancel)
+        act_row.addStretch()
+        right_l.addLayout(act_row)
 
         self.vision_status_lbl = QLabel("اضغط «تحليل المواضع والتنسيق» لرصد النصوص.")
-        self.vision_status_lbl.setStyleSheet("color: #94a3b8;")
-        self.vision_status_lbl.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
-        act_row.addWidget(self.vision_status_lbl, 1)
-        right_l.addLayout(act_row)
+        self.vision_status_lbl.setWordWrap(True)
+        self.vision_status_lbl.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.vision_status_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.vision_status_lbl.setStyleSheet("color: #94a3b8; padding: 2px 4px;")
+        self.vision_status_lbl.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
+        right_l.addWidget(self.vision_status_lbl)
 
         # جدول النتائج بـ 7 أعمدة مضبوطة العرض لتظهر كلها بلا أي قصّ
         self.vision_table = QTableWidget(0, 7)
@@ -1119,7 +1160,7 @@ class AIRegionToolDialog(QDialog):
         bottom_l.addWidget(btn_del_row)
         bottom_l.addStretch()
 
-        self.btn_apply_clean = QPushButton("تطبيق التبييض على الصفحة (Ctrl+Z)")
+        self.btn_apply_clean = QPushButton("تطبيق التبييض")
         self.btn_apply_clean.setEnabled(False)
         if set_widget_variant:
             set_widget_variant(self.btn_apply_clean, "purple")
@@ -1127,7 +1168,7 @@ class AIRegionToolDialog(QDialog):
         self.btn_apply_clean.clicked.connect(self._apply_clean_region)
         bottom_l.addWidget(self.btn_apply_clean)
 
-        self.btn_vision_apply = QPushButton("تنزيل النصوص على الصفحة (Ctrl+Z)")
+        self.btn_vision_apply = QPushButton("تنزيل النصوص")
         self.btn_vision_apply.setEnabled(False)
         if set_widget_variant:
             set_widget_variant(self.btn_vision_apply, "teal")
@@ -1144,28 +1185,58 @@ class AIRegionToolDialog(QDialog):
             install_rtl_button_icon_fix(self)
         self._update_bridge_controls_visibility()
 
+    def _selected_vision_provider(self):
+        if not hasattr(self, "api_provider_combo") or self.api_provider_combo is None:
+            return "gemini"
+        return str(self.api_provider_combo.currentData() or "gemini").strip()
+
+    def _populate_vision_provider_combo(self):
+        if not hasattr(self, "api_provider_combo") or self.api_provider_combo is None:
+            return
+        self.api_provider_combo.blockSignals(True)
+        self.api_provider_combo.clear()
+        cfg = api_translator.load_api_translation_config() if api_translator else {}
+        saved_prov = (cfg.get("provider") or "gemini").strip()
+        vision_providers = [
+            ("gemini", "Google Gemini"),
+            ("openai", "OpenAI"),
+            ("openai_compat", "خادم مخصّص"),
+        ]
+        for pid, default_label in vision_providers:
+            pinfo = (api_translator.API_PROVIDERS.get(pid, {}) if api_translator else {})
+            label = default_label if pid == "openai_compat" else (pinfo.get("label") or default_label)
+            self.api_provider_combo.addItem(label, pid)
+        target_prov = saved_prov if any(pid == saved_prov for pid, _ in vision_providers) else "gemini"
+        matched_idx = self.api_provider_combo.findData(target_prov)
+        self.api_provider_combo.setCurrentIndex(matched_idx if matched_idx >= 0 else 0)
+        self.api_provider_combo.blockSignals(False)
+        self._populate_vision_model_combo()
+
     def _populate_vision_model_combo(self):
         if not hasattr(self, "api_model_combo") or self.api_model_combo is None:
             return
         self.api_model_combo.blockSignals(True)
         self.api_model_combo.clear()
         cfg = api_translator.load_api_translation_config() if api_translator else {}
-        prov = (cfg.get("provider") or "gemini").strip()
-        saved_m = (cfg.get("model") or "").strip()
+        prov = self._selected_vision_provider()
+        saved_m = (cfg.get("model") or "").strip() if prov == (cfg.get("provider") or "gemini").strip() else ""
         prov_info = (api_translator.API_PROVIDERS.get(prov, {}) if api_translator else {})
         models = list(prov_info.get("models") or [])
         added_ids = set()
-        for label, mid in models:
-            self.api_model_combo.addItem(label, mid)
+        for full_label, mid in models:
+            short_label = full_label.split(" — ", 1)[0].strip() if " — " in str(full_label) else str(full_label)
+            self.api_model_combo.addItem(short_label, mid)
+            idx = self.api_model_combo.count() - 1
+            self.api_model_combo.setItemData(idx, str(full_label), Qt.ToolTipRole)
             added_ids.add(mid)
         if saved_m and saved_m not in added_ids:
             self.api_model_combo.addItem(saved_m, saved_m)
             added_ids.add(saved_m)
 
-        # في التحليل البصري نتجنّب النماذج الخفيفة (lite) افتراضيًّا لضعف دقتها ونختار Gemini 2.5 Flash
+        # في التحليل البصري نتجنّب النماذج الخفيفة (lite) افتراضيًّا لضعف دقتها ونختار Gemini 3.6 Flash
         preferred = saved_m
         if prov == "gemini" and (not preferred or "lite" in preferred.lower()):
-            preferred = "gemini-2.5-flash"
+            preferred = "gemini-3.6-flash"
         matched_idx = -1
         for i in range(self.api_model_combo.count()):
             if (self.api_model_combo.itemData(i) or self.api_model_combo.itemText(i)) == preferred:
@@ -1175,6 +1246,8 @@ class AIRegionToolDialog(QDialog):
             self.api_model_combo.setCurrentIndex(matched_idx)
         elif preferred:
             self.api_model_combo.setEditText(preferred)
+        elif self.api_model_combo.count() > 0:
+            self.api_model_combo.setCurrentIndex(0)
         self.api_model_combo.blockSignals(False)
 
     def _selected_vision_model(self):
@@ -1188,6 +1261,10 @@ class AIRegionToolDialog(QDialog):
 
     def _update_bridge_controls_visibility(self):
         is_api = (self._current_backend() == "api")
+        if hasattr(self, "api_provider_lbl") and self.api_provider_lbl is not None:
+            self.api_provider_lbl.setVisible(is_api)
+        if hasattr(self, "api_provider_combo") and self.api_provider_combo is not None:
+            self.api_provider_combo.setVisible(is_api)
         if hasattr(self, "api_model_lbl") and self.api_model_lbl is not None:
             self.api_model_lbl.setVisible(is_api)
         if hasattr(self, "api_model_combo") and self.api_model_combo is not None:
@@ -1214,7 +1291,7 @@ class AIRegionToolDialog(QDialog):
     def _open_api_settings(self):
         if hasattr(self.main_win, "open_api_translation_settings_dialog"):
             self.main_win.open_api_translation_settings_dialog()
-            self._populate_vision_model_combo()
+            self._populate_vision_provider_combo()
 
     def _render_live_preview_full(self):
         pw, ph = self._page_dims()
@@ -1380,6 +1457,9 @@ class AIRegionToolDialog(QDialog):
     def _on_row_font_changed(self, row, font_name):
         if 0 <= row < len(self.detected_items):
             self.detected_items[row]["font_family"] = font_name
+            self.detected_items[row]["bold"] = resolve_item_bold(
+                {"font_style": self.detected_items[row].get("font_style")}, font_name
+            )
             self._update_vision_preview()
 
     def _pick_row_color(self, row):
@@ -1426,6 +1506,9 @@ class AIRegionToolDialog(QDialog):
             return
         backend = self._current_backend()
         api_cfg = api_translator.load_api_translation_config() if api_translator else {}
+        sel_prov = self._selected_vision_provider()
+        if sel_prov:
+            api_cfg["provider"] = sel_prov
         sel_m = self._selected_vision_model()
         if sel_m:
             api_cfg["model"] = sel_m
@@ -1456,6 +1539,9 @@ class AIRegionToolDialog(QDialog):
             return
         backend = self._current_backend()
         api_cfg = api_translator.load_api_translation_config() if api_translator else {}
+        sel_prov = self._selected_vision_provider()
+        if sel_prov:
+            api_cfg["provider"] = sel_prov
         sel_m = self._selected_vision_model()
         if sel_m:
             api_cfg["model"] = sel_m
@@ -1498,6 +1584,9 @@ class AIRegionToolDialog(QDialog):
             return
         backend = self._current_backend()
         api_cfg = api_translator.load_api_translation_config() if api_translator else {}
+        sel_prov = self._selected_vision_provider()
+        if sel_prov:
+            api_cfg["provider"] = sel_prov
         sel_m = self._selected_vision_model()
         if sel_m:
             api_cfg["model"] = sel_m
@@ -1555,7 +1644,7 @@ class AIRegionToolDialog(QDialog):
             self.btn_apply_clean.setEnabled(True)
         self._update_vision_preview()
         self.vision_status_lbl.setStyleSheet("color: #86efac;")
-        self.vision_status_lbl.setText("جهّزنا القصاصة المبيّضة — اضغط «تطبيق التبييض على الصفحة» لحفظها على طبقة الترميم.")
+        self.vision_status_lbl.setText("جهّزنا القصاصة المبيّضة — اضغط «تطبيق التبييض» لحفظها على طبقة الترميم.")
 
     def _on_clean_error(self, err_msg):
         self.vision_status_lbl.setStyleSheet("color: #fca5a5;")

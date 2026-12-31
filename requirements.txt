@@ -8,3 +8,5 @@ pytoshop>=1.2.1
 packbits>=0.6
 pykakasi>=2.2.1
 jaconv>=0.3.4
+sudachipy>=0.6.8
+sudachidict-core>=20240109

@@ -10,9 +10,8 @@ Mutarris Project Manager (مدير مشروع المُطَرِّس للمانغ�
 import os
 import json
 import time
-import hashlib
 from PyQt5.QtGui import QImage, QColor, QPolygonF
-from PyQt5.QtCore import QPointF, Qt
+from PyQt5.QtCore import QPointF
 
 PROJECT_FILENAME = "project.mutarris"
 LEGACY_PROJECT_FILENAME = "project.cleanmanga"
@@ -92,12 +91,31 @@ def _qimage_has_content(qimg, thresh=1):
     return bool(np.any(arr[:, :, 3] >= thresh))
 
 
+def _pages_have_content(pages_dict):
+    """فحص ما إذا كانت بيانات الصفحات تحتوي على أي نصوص أو أشكال أو أقنعة أو صور مضافة."""
+    if not isinstance(pages_dict, dict):
+        return False
+    for pdata in pages_dict.values():
+        if not isinstance(pdata, dict):
+            continue
+        if (
+            pdata.get("texts")
+            or pdata.get("shapes")
+            or pdata.get("bleach_mask_file")
+            or pdata.get("inpaint_mask_file")
+            or pdata.get("modesty_mask_file")
+            or pdata.get("watermarks")
+        ):
+            return True
+    return False
+
+
 def save_chapter_project(chapter_dir, images_list, texts_history, shapes_history=None,
                          bleach_masks=None, inpaint_layers=None, watermark_images_history=None,
-                         extra_meta=None, modesty_layers=None):
+                         extra_meta=None, modesty_layers=None, allow_empty_overwrite=False):
     """
-    حفظ كامل حالة الفصل في ملف مشروع محلي قابل للتعديل لاحقًا (project.cleanmanga)
-    مع حفظ الأقنعة النقطية في المجلد الخفي (.cleanmanga_masks).
+    حفظ كامل حالة الفصل في ملف مشروع محلي قابل للتعديل لاحقًا (project.mutarris)
+    مع حفظ الأقنعة النقطية في المجلد الخفي (.mutarris_masks).
     """
     if not chapter_dir or not os.path.isdir(chapter_dir):
         return False, "مجلد الفصل غير صالح."
@@ -199,7 +217,7 @@ def save_chapter_project(chapter_dir, images_list, texts_history, shapes_history
         }
 
     project_payload = {
-        "format": "CleanManga_Project",
+        "format": "Mutarris_Project",
         "version": "2.0",
         "chapter_name": os.path.basename(chapter_dir),
         "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
@@ -212,24 +230,46 @@ def save_chapter_project(chapter_dir, images_list, texts_history, shapes_history
     proj_file = os.path.join(chapter_dir, PROJECT_FILENAME)
     bak_file = proj_file + ".bak"
     tmp_file = proj_file + ".tmp"
+    has_new_content = (total_texts > 0) or _pages_have_content(pages_data)
     try:
-        # حماية تلقائية: إنشاء نسخة احتياطية قبل الاستبدال إذا كان الملف السابق يحتوي على نصوص
+        # حماية تلقائية: إنشاء نسخة احتياطية قبل الاستبدال، ومنع مسح تعديلات سابقة بحفظ تلقائي فارغ
         if os.path.exists(proj_file):
+            old_data = None
             try:
                 with open(proj_file, "r", encoding="utf-8") as f_old:
                     old_data = json.load(f_old)
+            except Exception:
+                old_data = None
+            if isinstance(old_data, dict):
                 old_texts = int(old_data.get("total_texts", 0) or 0)
-                if old_texts > 0 and (old_texts >= total_texts or not os.path.exists(bak_file)):
+                old_has_content = (old_texts > 0) or _pages_have_content(old_data.get("pages"))
+                if old_has_content and (old_texts >= total_texts or not os.path.exists(bak_file)):
                     import shutil
                     shutil.copy2(proj_file, bak_file)
-            except Exception:
-                pass
+                if old_has_content and not has_new_content and not allow_empty_overwrite:
+                    merged_meta = dict(old_data.get("extra_meta") or {})
+                    if isinstance(extra_meta, dict):
+                        merged_meta.update(extra_meta)
+                    preserved_payload = {
+                        "format": old_data.get("format", "Mutarris_Project"),
+                        "version": old_data.get("version", "2.0"),
+                        "chapter_name": old_data.get("chapter_name", os.path.basename(chapter_dir)),
+                        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                        "total_pages": old_data.get("total_pages", len(old_data.get("pages") or {})),
+                        "total_texts": old_texts,
+                        "pages": old_data.get("pages") or {},
+                        "extra_meta": merged_meta,
+                    }
+                    with open(tmp_file, "w", encoding="utf-8") as f:
+                        json.dump(_safe_utf8_text(preserved_payload), f, ensure_ascii=False, indent=2)
+                    os.replace(tmp_file, proj_file)
+                    return True, "حُفظت بيانات الفصل مع الإبقاء على التعديلات السابقة."
 
         safe_payload = _safe_utf8_text(project_payload)
         with open(tmp_file, "w", encoding="utf-8") as f:
             json.dump(safe_payload, f, ensure_ascii=False, indent=2)
         os.replace(tmp_file, proj_file)
-        return True, f"تم حفظ مشروع الفصل بنجاح ({total_texts} نص منسق)."
+        return True, f"حُفظ مشروع الفصل ({total_texts} نص منسّق)."
     except Exception as e:
         return False, f"فشل حفظ ملف المشروع: {e}"
 

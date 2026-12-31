@@ -46,3 +46,6 @@ build/
 # OS files
 .DS_Store
 Thumbs.db
+
+# Local QA checklist (personal)
+فحص_المطرس_الشامل.html

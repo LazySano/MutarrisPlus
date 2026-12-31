@@ -15,6 +15,7 @@ mkdir -p "$OUT_DIR/models/manga_ocr" "$OUT_DIR/style_engine" "$OUT_DIR/fonts"
 
 # Core Python source files (no _private_creator, no *.bak)
 PY_FILES=(
+    mutarris.py
     cleaner.py
     advanced_tools.py
     ai_region_tools.py

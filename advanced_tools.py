@@ -8,17 +8,21 @@
 5. ترتيب وتخصيص أدوات الشريط العلوي وقائمة «متقدم».
 """
 
+import difflib
+import html
 import json
 import math
 import os
 import re
 import sys
 import time
+import zipfile
+from xml.sax.saxutils import escape as _xml_escape
 
 import cv2
 import numpy as np
-from PyQt5.QtCore import QPointF, QRectF, QSize, Qt
-from PyQt5.QtGui import QBrush, QColor, QFont, QImage, QPainter, QPen, QPixmap
+from PyQt5.QtCore import QPointF, QRectF, QSize, Qt, QTimer
+from PyQt5.QtGui import QBrush, QColor, QFont, QFontMetrics, QImage, QPainter, QPen, QPixmap, QTextDocument, QTextOption
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -33,15 +37,20 @@ from PyQt5.QtWidgets import (
     QHeaderView,
     QInputDialog,
     QLabel,
+    QLayout,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMenu,
     QMessageBox,
+    QSizePolicy,
     QPushButton,
     QSlider,
     QSpinBox,
     QSplitter,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
     QTableWidget,
     QTableWidgetItem,
     QTabWidget,
@@ -50,14 +59,18 @@ from PyQt5.QtWidgets import (
 )
 
 from ui_theme import (
+    FilterableHeaderView,
     configure_spinbox,
     confirm_ai_first_use,
+    get_last_dialog_dir,
     install_rtl_button_icon_fix,
+    remember_dialog_dir,
     set_widget_variant,
+    show_column_filter_menu,
     svg_icon,
 )
 
-CONFIG_DIR = os.path.expanduser("~/.config/CleanManga")
+CONFIG_DIR = os.path.expanduser("~/.config/Mutarris")
 GLOBAL_GLOSSARY_PATH = os.path.join(CONFIG_DIR, "global_glossary.json")
 GLOSSARIES_STORE_PATH = os.path.join(CONFIG_DIR, "glossaries.json")
 DEFAULT_GLOSSARY_NAME = "عام"
@@ -80,7 +93,7 @@ LEVELS_PRESETS = [
 ]
 
 TOOLBAR_DEFAULT_ITEMS = [
-    {"id": "basic_tools", "label": "أزرار التراجع والتكبير", "shortcut": "Ctrl+Z / + / -", "default_pinned": True},
+    {"id": "basic_tools", "label": "أزرار التراجع والتكبير", "shortcut": "Ctrl+Z / + / -", "default_pinned": False},
     {"id": "select", "label": "أداة التحديد", "shortcut": "V", "default_pinned": True},
     {"id": "pan", "label": "أداة اليد", "shortcut": "H", "default_pinned": True},
     {"id": "compare", "label": "الخط الفاصل قبل / بعد", "shortcut": "C", "default_pinned": True},
@@ -96,7 +109,8 @@ TOOLBAR_DEFAULT_ITEMS = [
     {"id": "ai_region", "label": "أداة المنطقة الذكية", "shortcut": "A", "default_pinned": True},
     {"id": "ai_fullpage", "label": "ضبط آلي للصفحة", "shortcut": "", "default_pinned": True},
     {"id": "free_text_tool", "label": "إضافة نص حر سريع", "shortcut": "T", "default_pinned": True},
-    {"id": "find_replace", "label": "بحث واستبدال في النصوص", "shortcut": "Ctrl+F", "default_pinned": False},
+    {"id": "insert_image", "label": "إضافة صورة على الصفحة", "shortcut": "", "default_pinned": True},
+    {"id": "find_replace", "label": "بحث واستبدال في النصوص", "shortcut": "Ctrl+F", "default_pinned": True},
 ]
 
 _TOOLBAR_ITEMS_MAP = {it["id"]: it for it in TOOLBAR_DEFAULT_ITEMS}
@@ -348,8 +362,9 @@ class RawImageCleanDialog(QDialog):
     def __init__(self, main_window, parent=None):
         super().__init__(parent or main_window)
         self.main_window = main_window
-        self.setWindowTitle("تنظيف الصور وتصحيح التباين — المُطَرِّس")
+        self.setWindowTitle("تنظيف الصور وتصحيح التباين")
         self.setLayoutDirection(Qt.RightToLeft)
+        self.setMinimumSize(720, 500)
         self.resize(820, 560)
 
         self._cur_path = None
@@ -411,7 +426,8 @@ class RawImageCleanDialog(QDialog):
         ctrl_l.addLayout(pre_grid)
 
         form = QFormLayout()
-        form.setLabelAlignment(Qt.AlignRight | Qt.AlignAbsolute)
+        form.setLabelAlignment(Qt.AlignRight | Qt.AlignAbsolute | Qt.AlignVCenter)
+        form.setFormAlignment(Qt.AlignRight | Qt.AlignTop)
         form.setSpacing(8)
 
         # النقطة السوداء
@@ -502,26 +518,26 @@ class RawImageCleanDialog(QDialog):
         btn_apply_page = QPushButton("تطبيق على الصفحة الحالية")
         btn_apply_page.setIcon(svg_icon("check", "#ffffff", 14))
         btn_apply_page.setIconSize(QSize(14, 14))
-        btn_apply_page.setFixedHeight(32)
+        btn_apply_page.setFixedHeight(30)
         set_widget_variant(btn_apply_page, "primary")
         btn_apply_page.clicked.connect(self._apply_current_page)
 
         btn_apply_all = QPushButton("تطبيق على الفصل كاملًا")
         btn_apply_all.setIcon(svg_icon("check-check", "#ffffff", 14))
         btn_apply_all.setIconSize(QSize(14, 14))
-        btn_apply_all.setFixedHeight(32)
+        btn_apply_all.setFixedHeight(30)
         set_widget_variant(btn_apply_all, "teal")
         btn_apply_all.clicked.connect(self._apply_all_pages)
 
         btn_reset = QPushButton("إعادة الأصل للصفحة")
         btn_reset.setIcon(svg_icon("rotate-ccw", "#e2e8f0", 14))
         btn_reset.setIconSize(QSize(14, 14))
-        btn_reset.setFixedHeight(32)
+        btn_reset.setFixedHeight(30)
         set_widget_variant(btn_reset, "secondary")
         btn_reset.clicked.connect(self._reset_current_page)
 
         btn_close = QPushButton("إغلاق")
-        btn_close.setFixedHeight(32)
+        btn_close.setFixedHeight(30)
         set_widget_variant(btn_close, "secondary")
         btn_close.clicked.connect(self.reject)
 
@@ -694,22 +710,149 @@ def _compile_tatweel_tolerant_pattern(term: str):
     return re.compile(r"\u0640*".join(parts))
 
 
-def find_glossary_issues(text: str, entries: list) -> list:
-    """إرجاع قائمة التعارضات [(البديل_الخاطئ, الصيغة_المعتمدة)] الموجودة داخل النص مع تجاهل المطّات."""
+_AR_STOPWORDS = {
+    "هذا", "هذه", "ذلك", "تلك", "الذي", "التي", "لكن", "ولكن", "على", "الى",
+    "عن", "في", "من", "كان", "كانت", "يكون", "ليس", "ماذا", "لماذا", "كيف",
+    "اين", "هنا", "هناك", "الان", "فقط", "نعم", "اجل", "كلا", "حتى", "منذ",
+    "مثل", "غير", "بين", "حول", "قبل", "بعد", "عند", "تحت", "فوق", "امام",
+    "خلف", "مع", "ثم", "او", "ام", "ان", "لا", "لم", "لن", "قد", "لقد", "بل",
+}
+
+
+def _norm_jp_for_glossary(s: str) -> str:
+    """تطبيع النص المصدر للمقارنة (تحويل الكاتاكانا إلى هيراغانا وإزالة علامات الترقيم والمسافات)."""
+    out = []
+    for ch in str(s or "").lower():
+        cp = ord(ch)
+        if 0x30A1 <= cp <= 0x30F6:
+            ch = chr(cp - 0x60)
+        if ch.isspace() or ch in "・。、！？!?…「」『』()（）\"'.,;:ー〜~":
+            continue
+        out.append(ch)
+    return "".join(out)
+
+
+def _norm_ar_for_glossary(s: str) -> str:
+    """تطبيع النص العربي بإزالة المطّات والتشكيل وتوحيد الألف والياء والتاء المربوطة."""
+    t = re.sub(r"[\u0640\u064B-\u065F\u0670]", "", str(s or ""))
+    t = t.replace("أ", "ا").replace("إ", "ا").replace("آ", "ا")
+    t = t.replace("ى", "ي").replace("ة", "ه")
+    return t.strip()
+
+
+def _ar_consonant_skeleton(w: str) -> str:
+    if len(w) <= 1:
+        return w
+    return w[0] + re.sub(r"[اوي]", "", w[1:])
+
+
+def _levenshtein_bounded(a: str, b: str, max_d: int = 2) -> int:
+    if abs(len(a) - len(b)) > max_d:
+        return max_d + 1
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        row_min = i
+        for j, cb in enumerate(b, 1):
+            cost = 0 if ca == cb else 1
+            val = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+            cur.append(val)
+            if val < row_min:
+                row_min = val
+        if row_min > max_d:
+            return max_d + 1
+        prev = cur
+    return prev[-1]
+
+
+def _strip_ar_proclitics(w_norm: str) -> list:
+    cands = [w_norm]
+    for pfx in ("وال", "فال", "بال", "كال", "لال", "ال"):
+        if w_norm.startswith(pfx) and len(w_norm) - len(pfx) >= 3:
+            cands.append(w_norm[len(pfx):])
+            break
+    else:
+        for pfx in ("و", "ف", "ب", "ك", "ل"):
+            if w_norm.startswith(pfx) and len(w_norm) - 1 >= 3:
+                cands.append(w_norm[1:])
+                break
+    return cands
+
+
+def find_glossary_issues(text: str, entries: list, source_text: str = "") -> list:
+    """إرجاع التعارضات [(البديل_الخاطئ_أو_المصدر, الصيغة_المعتمدة)] بدقة عالية: بدائل مسجلة، فحص نص المصدر، والتشابه الإملائي."""
     if not text or not entries:
         return []
     issues = []
     seen = set()
+    flagged_ar = set()
+    text_norm = _norm_ar_for_glossary(text)
+    src_raw = str(source_text or "")
+    src_norm = _norm_jp_for_glossary(src_raw) if src_raw else ""
+    ar_tokens = re.findall(r"[\u0621-\u064A\u0640\u064B-\u065F\u0670]+", text)
+
     for it in entries:
         norm = normalize_glossary_entry(it)
         ar = norm["arabic"]
         if not ar:
             continue
+        ar_norm = _norm_ar_for_glossary(ar)
+        ar_stem = ar_norm[2:] if (ar_norm.startswith("ال") and len(ar_norm) >= 5) else ar_norm
+        entry_flagged = False
+
+        # 1. البدائل الخاطئة المسجّلة صراحةً
         for bad in norm["variants"]:
             rx = _compile_tatweel_tolerant_pattern(bad)
             if rx is not None and rx.search(text) and (bad, ar) not in seen:
                 seen.add((bad, ar))
                 issues.append((bad, ar))
+                entry_flagged = True
+
+        # 2. التحقق من وجود المصطلح المعتمد إذا ظهر أصله في نص المصدر (يكتشف الترجمات المختلفة كليًّا مثل رب بدل حاكم)
+        has_exact_ar = bool(ar_norm and ar_norm in text_norm) or bool(ar_stem and len(ar_stem) >= 3 and ar_stem in text_norm)
+        src_term = norm.get("source", "")
+        if not entry_flagged and src_term and src_norm and not has_exact_ar:
+            st_norm = _norm_jp_for_glossary(src_term)
+            has_kanji = any(0x4E00 <= ord(ch) <= 0x9FFF for ch in src_term)
+            min_len = 1 if has_kanji else 2
+            if (src_term in src_raw and len(src_term) >= min_len) or (len(st_norm) >= min_len and st_norm in src_norm):
+                key = (f"الأصل «{src_term}»", ar)
+                if key not in seen:
+                    seen.add(key)
+                    issues.append(key)
+                    flagged_ar.add(ar)
+                    entry_flagged = True
+
+        # 3. الكشف الذكي عن الأخطاء الإملائية القريبة من الصيغة المعتمدة (مثل كزها بدل كازوها)
+        if not entry_flagged and not has_exact_ar and ar not in flagged_ar and " " not in ar_stem and len(ar_stem) >= 4:
+            ar_skel = _ar_consonant_skeleton(ar_stem)
+            for tok in ar_tokens:
+                tok_clean = re.sub(r"[\u0640\u064B-\u065F\u0670]", "", tok).strip()
+                w_norm = _norm_ar_for_glossary(tok_clean)
+                if len(w_norm) < 3 or w_norm in _AR_STOPWORDS:
+                    continue
+                matched = False
+                for cand in _strip_ar_proclitics(w_norm):
+                    if cand == ar_stem or len(cand) < 3 or cand in _AR_STOPWORDS:
+                        continue
+                    d = _levenshtein_bounded(cand, ar_stem, max_d=2)
+                    if d > 2:
+                        continue
+                    ratio = difflib.SequenceMatcher(None, cand, ar_stem).ratio()
+                    skel_match = (len(ar_stem) >= 5 and _ar_consonant_skeleton(cand) == ar_skel and ratio >= 0.66)
+                    close_match = (
+                        (len(ar_stem) <= 5 and d == 1 and ratio >= 0.72)
+                        or (len(ar_stem) >= 6 and d <= 2 and ratio >= 0.70 and (cand[0] == ar_stem[0] or d == 1))
+                    )
+                    if close_match or skel_match:
+                        key = (tok_clean, ar)
+                        if key not in seen:
+                            seen.add(key)
+                            issues.append(key)
+                        matched = True
+                        break
+                if matched:
+                    break
     return issues
 
 
@@ -809,8 +952,9 @@ class SeriesGlossaryDialog(QDialog):
     def __init__(self, main_window, parent=None):
         super().__init__(parent or main_window)
         self.main_window = main_window
-        self.setWindowTitle("قاموس المصطلحات والأسماء — المُطَرِّس")
+        self.setWindowTitle("قاموس المصطلحات والأسماء")
         self.setLayoutDirection(Qt.RightToLeft)
+        self.setMinimumSize(720, 460)
         self.resize(840, 540)
 
         self._store = load_glossaries_store()
@@ -914,19 +1058,19 @@ class SeriesGlossaryDialog(QDialog):
         btn_scan = QPushButton("فحص وتوحيد الفصل الحالي")
         btn_scan.setIcon(svg_icon("check-square", "#ffffff", 13))
         btn_scan.setIconSize(QSize(13, 13))
-        btn_scan.setFixedHeight(32)
+        btn_scan.setFixedHeight(30)
         set_widget_variant(btn_scan, "teal")
         btn_scan.clicked.connect(self._scan_and_unify_chapter)
 
         btn_save = QPushButton("حفظ وإغلاق")
         btn_save.setIcon(svg_icon("save", "#ffffff", 13))
         btn_save.setIconSize(QSize(13, 13))
-        btn_save.setFixedHeight(32)
+        btn_save.setFixedHeight(30)
         set_widget_variant(btn_save, "primary")
         btn_save.clicked.connect(self._save_and_close)
 
         btn_cancel = QPushButton("إلغاء")
-        btn_cancel.setFixedHeight(32)
+        btn_cancel.setFixedHeight(30)
         set_widget_variant(btn_cancel, "secondary")
         btn_cancel.clicked.connect(self.reject)
 
@@ -1161,13 +1305,417 @@ def _get_cleaner_module():
     return None
 
 
+_SUB_ALIGN_CFG_PATH = os.path.expanduser("~/.config/Mutarris/subtitle_align_config.json")
+_ADV_KANJI_RE = re.compile(r"[\u4e00-\u9fff々〆ヶ]")
+
+
+def _load_furigana_pref():
+    if os.path.exists(_SUB_ALIGN_CFG_PATH):
+        try:
+            with open(_SUB_ALIGN_CFG_PATH, "r", encoding="utf-8") as f:
+                return bool((json.load(f) or {}).get("show_furigana", True))
+        except Exception:
+            pass
+    return True
+
+
+def _save_furigana_pref(val: bool):
+    try:
+        cfg = {}
+        if os.path.exists(_SUB_ALIGN_CFG_PATH):
+            with open(_SUB_ALIGN_CFG_PATH, "r", encoding="utf-8") as f:
+                cfg = json.load(f) or {}
+        cfg["show_furigana"] = bool(val)
+        os.makedirs(os.path.dirname(_SUB_ALIGN_CFG_PATH), exist_ok=True)
+        tmp = _SUB_ALIGN_CFG_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, _SUB_ALIGN_CFG_PATH)
+    except Exception:
+        pass
+
+
+class FuriganaSourceDelegate(QStyledItemDelegate):
+    """رسم نص المصدر الياباني في جدول التدقيق السريع مع الفوريغانا فوق الكانجي بلون واضح."""
+
+    def __init__(self, parent=None, dialog=None):
+        super().__init__(parent)
+        self._dialog = dialog
+
+    def paint(self, painter, option, index):
+        dlg = self._dialog
+        txt = str(index.data(Qt.DisplayRole) or "").strip()
+        if (
+            dlg is None
+            or not getattr(dlg, "show_furigana", False)
+            or not txt
+            or txt == "—"
+            or not _ADV_KANJI_RE.search(txt)
+        ):
+            super().paint(painter, option, index)
+            return
+        try:
+            from subtitle_aligner import build_furigana_runs
+            from ui_theme import paint_furigana_runs
+        except Exception:
+            super().paint(painter, option, index)
+            return
+
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        is_sel = bool(opt.state & QStyle.State_Selected)
+        painter.save()
+        if is_sel:
+            bg = QBrush(QColor("#1e40af"))
+        else:
+            bg_data = index.data(Qt.BackgroundRole)
+            if isinstance(bg_data, QBrush):
+                bg = bg_data
+            elif isinstance(bg_data, QColor):
+                bg = QBrush(bg_data)
+            else:
+                bg = QBrush(QColor("#1b202e" if (index.row() % 2 == 1) else "#141822"))
+        painter.fillRect(opt.rect, bg)
+        ep_furi = getattr(dlg, "_episode_furigana_map", None)
+        runs = build_furigana_runs(txt, None, ep_furi)
+        base_f = QFont("Noto Sans CJK JP")
+        base_f.setPixelSize(13)
+        ruby_f = QFont("Noto Sans CJK JP")
+        ruby_f.setPixelSize(9)
+        ruby_f.setWeight(QFont.DemiBold)
+        text_c = QColor("#ffffff" if is_sel else "#cbd5e1")
+        ruby_c = QColor("#fde047" if is_sel else "#38bdf8")
+        paint_furigana_runs(painter, opt.rect, runs, base_f, ruby_f, text_c, ruby_c, pad_x=8.0)
+        painter.restore()
+
+
+def _compute_diff_segments(orig: str, cur: str) -> list:
+    """إرجاع مقاطع الفارق [(نوع, نص)] بدقة الكلمة والحرف معًا: equal / insert / delete."""
+    orig = orig or ""
+    cur = cur or ""
+    if orig == cur:
+        return [("equal", cur)] if cur else []
+    _tok_re = re.compile(r"[\u0621-\u064A\u064B-\u065F\u0670\u0640A-Za-z0-9]+|\s+|[^\u0621-\u064A\u064B-\u065F\u0670\u0640A-Za-z0-9\s]+")
+    orig_toks = _tok_re.findall(orig)
+    cur_toks = _tok_re.findall(cur)
+    sm = difflib.SequenceMatcher(None, orig_toks, cur_toks)
+    out = []
+
+    def _emit_trimmed(toks, kind):
+        if not toks:
+            return
+        s, e = 0, len(toks)
+        while s < e and toks[s].isspace():
+            s += 1
+        while e > s and toks[e - 1].isspace():
+            e -= 1
+        if s > 0:
+            out.append(("equal", "".join(toks[:s])))
+        if e > s:
+            out.append((kind, "".join(toks[s:e])))
+        if e < len(toks):
+            out.append(("equal", "".join(toks[e:])))
+
+    def _emit_word_pair(w1: str, w2: str):
+        csm = difflib.SequenceMatcher(None, w1, w2)
+        is_same_word_edit = (
+            csm.ratio() >= 0.45
+            or (len(w1) >= 2 and (w2.startswith(w1) or w2.endswith(w1)))
+            or (len(w2) >= 2 and (w1.startswith(w2) or w1.endswith(w2)))
+        )
+        if not is_same_word_edit:
+            out.append(("delete", w1))
+            out.append(("equal", " "))
+            out.append(("insert", w2))
+            return
+        for ctag, ci1, ci2, cj1, cj2 in csm.get_opcodes():
+            if ctag == "equal":
+                out.append(("equal", w2[cj1:cj2]))
+            elif ctag == "delete":
+                out.append(("delete", w1[ci1:ci2]))
+            elif ctag == "insert":
+                out.append(("insert", w2[cj1:cj2]))
+            elif ctag == "replace":
+                out.append(("delete", w1[ci1:ci2]))
+                out.append(("insert", w2[cj1:cj2]))
+
+    for tag, i1, i2, j1, j2 in sm.get_opcodes():
+        if tag == "equal":
+            chunk = "".join(cur_toks[j1:j2])
+            if chunk:
+                out.append(("equal", chunk))
+        elif tag == "delete":
+            _emit_trimmed(orig_toks[i1:i2], "delete")
+        elif tag == "insert":
+            _emit_trimmed(cur_toks[j1:j2], "insert")
+        elif tag == "replace":
+            ot = orig_toks[i1:i2]
+            ct = cur_toks[j1:j2]
+            if len(ot) == 1 and len(ct) == 1 and not ot[0].isspace() and not ct[0].isspace():
+                _emit_word_pair(ot[0], ct[0])
+            else:
+                _emit_trimmed(ot, "delete")
+                if ot and ct and not ot[-1].isspace() and not ct[0].isspace():
+                    out.append(("equal", " "))
+                _emit_trimmed(ct, "insert")
+    return out
+
+
+_AR_DIACRITICS_SET = set("\u064b\u064c\u064d\u064e\u064f\u0650\u0651\u0652\u0653\u0654\u0655\u0656\u0657\u0658\u0659\u065a\u065b\u065c\u065d\u065e\u065f\u0670")
+_AR_NON_LEFT_JOINERS = set("اأإآءدذرزوؤةى")
+
+
+def _ar_base_char(txt: str, from_end: bool) -> str:
+    it = reversed(txt) if from_end else iter(txt)
+    for ch in it:
+        if ch in _AR_DIACRITICS_SET:
+            continue
+        return ch
+    return ""
+
+
+def _is_ar_dual_joiner(ch: str) -> bool:
+    if not ch:
+        return False
+    if ch == "\u0640":
+        return True
+    return ("\u0621" <= ch <= "\u064a") and (ch not in _AR_NON_LEFT_JOINERS)
+
+
+def _is_ar_right_joiner(ch: str) -> bool:
+    if not ch:
+        return False
+    if ch == "\u0640":
+        return True
+    return ("\u0622" <= ch <= "\u064a") and (ch != "\u0621")
+
+
+def _join_arabic_diff_segments(segments: list) -> list:
+    """إدراج رابط ZWJ عند حدود المقاطع داخل الكلمة العربية الواحدة للحفاظ على اتصال الحروف في Qt."""
+    if len(segments) <= 1:
+        return list(segments)
+    out = [[k, t] for k, t in segments if t]
+    for idx in range(len(out) - 1):
+        k1, t1 = out[idx]
+        k2, t2 = out[idx + 1]
+        if k1 == k2:
+            continue
+        c_end = _ar_base_char(t1, from_end=True)
+        c_start = _ar_base_char(t2, from_end=False)
+        if _is_ar_dual_joiner(c_end) and _is_ar_right_joiner(c_start):
+            if not t1.endswith("\u200d"):
+                out[idx][1] = t1 + "\u200d"
+            if not t2.startswith("\u200d"):
+                out[idx + 1][1] = "\u200d" + t2
+    return [(k, t) for k, t in out]
+
+
+class ProofreadTextDiffDelegate(QStyledItemDelegate):
+    """تمييز الكلمات أو الأحرف المعدّلة أو المضافة أو المحذوفة فقط من المدقّق داخل نص الفقاعة."""
+
+    def __init__(self, parent=None, dialog=None):
+        super().__init__(parent)
+        self._dialog = dialog
+
+    @classmethod
+    def _build_diff_html(cls, orig: str, cur: str, is_sel: bool) -> str:
+        base_color = "#ffffff" if is_sel else "#edf2f7"
+        add_style = (
+            "color:#fde047; background-color:#1e3a8a;"
+            if is_sel
+            else "color:#34d399; background-color:#0f3d33;"
+        )
+        del_style = (
+            "color:#fecaca; background-color:#7f1d1d; text-decoration:line-through;"
+            if is_sel
+            else "color:#f87171; background-color:#3b1418; text-decoration:line-through;"
+        )
+        parts = []
+        for kind, txt in _join_arabic_diff_segments(_compute_diff_segments(orig, cur)):
+            if not txt:
+                continue
+            esc = html.escape(txt)
+            if kind == "equal":
+                parts.append(esc)
+            elif kind == "insert":
+                parts.append(f'<span style="{add_style}">{esc}</span>')
+            elif kind == "delete":
+                parts.append(f'<span style="{del_style}">{esc}</span>')
+        body = "".join(parts)
+        return f'<div dir="rtl" style="color:{base_color};">{body}</div>'
+
+    def _make_doc(self, orig: str, cur: str, font: QFont, width: float, is_sel: bool) -> QTextDocument:
+        doc = QTextDocument()
+        doc.setDocumentMargin(0.0)
+        doc.setDefaultFont(font)
+        topt = QTextOption()
+        topt.setTextDirection(Qt.RightToLeft)
+        topt.setAlignment(Qt.AlignRight | Qt.AlignAbsolute)
+        topt.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        doc.setDefaultTextOption(topt)
+        doc.setHtml(self._build_diff_html(orig, cur, is_sel))
+        doc.setTextWidth(max(24.0, width))
+        return doc
+
+    def _get_row_pair(self, index):
+        dlg = self._dialog
+        if dlg is None or not (0 <= index.row() < len(getattr(dlg, "_rows_meta", []))):
+            return "", ""
+        meta = dlg._rows_meta[index.row()]
+        return meta.get("orig_flat_text", "") or "", meta.get("cur_flat_text", "") or ""
+
+    def paint(self, painter, option, index):
+        orig, cur = self._get_row_pair(index)
+        if orig == cur:
+            super().paint(painter, option, index)
+            return
+
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        is_sel = bool(opt.state & QStyle.State_Selected)
+
+        painter.save()
+        bg = QColor("#1e40af") if is_sel else QColor("#1b202e" if (index.row() % 2 == 1) else "#141822")
+        painter.fillRect(opt.rect, bg)
+        if not is_sel:
+            painter.setPen(QPen(QColor("#262e42"), 1))
+            painter.drawLine(opt.rect.bottomLeft(), opt.rect.bottomRight())
+
+        pad_x = 9.0
+        pad_y = 7.0
+        avail_w = max(24.0, opt.rect.width() - pad_x * 2.0)
+        doc = self._make_doc(orig, cur, opt.font, avail_w, is_sel)
+        doc_h = doc.size().height()
+        ty = opt.rect.top() + max(pad_y, (opt.rect.height() - doc_h) * 0.5)
+        painter.setClipRect(opt.rect.adjusted(2, 2, -2, -2))
+        painter.translate(opt.rect.left() + pad_x, ty)
+        doc.drawContents(painter, QRectF(0, 0, avail_w, doc_h + 2.0))
+        painter.restore()
+
+    def sizeHint(self, option, index):
+        orig, cur = self._get_row_pair(index)
+        if orig == cur:
+            return super().sizeHint(option, index)
+        table = self.parent()
+        col_w = table.columnWidth(index.column()) if hasattr(table, "columnWidth") else option.rect.width()
+        avail_w = max(24.0, float(col_w) - 18.0)
+        doc = self._make_doc(orig, cur, option.font, avail_w, False)
+        return QSize(int(math.ceil(avail_w + 18.0)), max(34, int(math.ceil(doc.size().height() + 14.0))))
+
+
+def _docx_run_xml(text: str, *, color: str = "111827", bold: bool = False, strike: bool = False,
+                  fill: str = "", size_half_pt: int = 24, italic: bool = False) -> str:
+    if not text:
+        return ""
+    rpr = [
+        '<w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/>',
+        '<w:rtl/>',
+        f'<w:color w:val="{color}"/>',
+        f'<w:sz w:val="{size_half_pt}"/>',
+        f'<w:szCs w:val="{size_half_pt}"/>',
+    ]
+    if bold:
+        rpr.append("<w:b/><w:bCs/>")
+    if italic:
+        rpr.append("<w:i/><w:iCs/>")
+    if strike:
+        rpr.append("<w:strike/>")
+    if fill:
+        rpr.append(f'<w:shd w:val="clear" w:color="auto" w:fill="{fill}"/>')
+    esc = _xml_escape(text)
+    return f'<w:r><w:rPr>{"".join(rpr)}</w:rPr><w:t xml:space="preserve">{esc}</w:t></w:r>'
+
+
+def _docx_para_xml(runs_xml: str, *, space_before: int = 0, space_after: int = 80,
+                   keep_next: bool = False) -> str:
+    ppr = ['<w:bidi/>', '<w:jc w:val="start"/>', f'<w:spacing w:before="{space_before}" w:after="{space_after}"/>']
+    if keep_next:
+        ppr.append("<w:keepNext/>")
+    return f'<w:p><w:pPr>{"".join(ppr)}</w:pPr>{runs_xml}</w:p>'
+
+
+def _docx_diff_runs(orig: str, cur: str) -> str:
+    parts = []
+    for kind, txt in _compute_diff_segments(orig, cur):
+        if not txt:
+            continue
+        if kind == "equal":
+            parts.append(_docx_run_xml(txt))
+        elif kind == "delete":
+            parts.append(_docx_run_xml(txt, color="DC2626", strike=True, fill="FEE2E2"))
+        elif kind == "insert":
+            parts.append(_docx_run_xml(txt, color="047857", fill="D1FAE5"))
+    return "".join(parts)
+
+
+def export_proofread_to_docx(out_path: str, rows_meta: list, chapter_title: str = "") -> tuple:
+    """تصدير نصوص التدقيق فقط إلى ملف Word (.docx) عربي RTL: عنوان الصفحة ثم نصوص الفقاعات مع إبراز التعديلات."""
+    if not out_path:
+        return False, "مسار الملف غير صالح."
+    if not out_path.lower().endswith(".docx"):
+        out_path = out_path + ".docx"
+
+    paras = []
+    cur_page = None
+    for m in (rows_meta or []):
+        p_num = m.get("page_num")
+        if p_num != cur_page:
+            cur_page = p_num
+            paras.append(_docx_para_xml(
+                _docx_run_xml(f"الصفحة {p_num}", color="111827", bold=True, size_half_pt=28),
+                space_before=(220 if paras else 0), space_after=140, keep_next=True
+            ))
+
+        orig_t = m.get("orig_flat_text", "") or ""
+        cur_t = m.get("cur_flat_text", "") or ""
+        diff_xml = _docx_diff_runs(orig_t, cur_t)
+        paras.append(_docx_para_xml(diff_xml, space_before=0, space_after=80))
+
+    document_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        '<w:body>'
+        + "".join(paras)
+        + '<w:sectPr><w:bidi/></w:sectPr>'
+        '</w:body></w:document>'
+    )
+    content_types_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/word/document.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+        '</Types>'
+    )
+    rels_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" '
+        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
+        'Target="word/document.xml"/>'
+        '</Relationships>'
+    )
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+        tmp_path = out_path + ".tmp"
+        with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("[Content_Types].xml", content_types_xml.encode("utf-8"))
+            zf.writestr("_rels/.rels", rels_xml.encode("utf-8"))
+            zf.writestr("word/document.xml", document_xml.encode("utf-8"))
+        os.replace(tmp_path, out_path)
+        return True, out_path
+    except Exception as e:
+        return False, str(e)
+
+
 class QuickProofreadDialog(QDialog):
     """شاشة التدقيق السريع للفصل مع الإرساء أسفل البرنامج، نص المصدر، سطر متّصل، ملاحظات القاموس، واقتراح الترجمة."""
 
     def __init__(self, main_window, parent=None):
         super().__init__(parent or main_window)
         self.main_window = main_window
-        self.setWindowTitle("التدقيق السريع للفصل — المُطَرِّس")
+        self.setWindowTitle("التدقيق السريع للفصل")
         self.setWindowFlags(
             Qt.Window
             | Qt.WindowMinimizeButtonHint
@@ -1176,12 +1724,15 @@ class QuickProofreadDialog(QDialog):
         )
         self.setSizeGripEnabled(True)
         self.setLayoutDirection(Qt.RightToLeft)
+        self.setMinimumSize(780, 500)
         self.resize(1060, 660)
 
         self._is_docked = False
         self._saved_floating_geo = None
         self._glossary_name = get_active_glossary_name()
         self._glossary = get_active_glossary_entries()
+        self.show_furigana = _load_furigana_pref()
+        self._episode_furigana_map = self._load_episode_furigana_map()
         self._rows_meta = []
         self._page_img_cache = {}
         self._last_preview_pm = None
@@ -1321,6 +1872,8 @@ class QuickProofreadDialog(QDialog):
             for b_idx, t_dict in enumerate(t_list, start=1):
                 raw_txt = str(t_dict.get("text", "") or "")
                 flat_txt = _flatten_single_line(raw_txt)
+                has_saved_orig = ("proofread_orig_text" in t_dict and t_dict.get("proofread_orig_text") is not None)
+                orig_flat = _flatten_single_line(t_dict.get("proofread_orig_text", "")) if has_saved_orig else flat_txt
                 src_txt = self._match_source_text_for_bubble(t_dict, b_idx - 1, page_recs, len(t_list))
                 note_txt = str(t_dict.get("proofread_note", "") or "").strip()
                 self._rows_meta.append({
@@ -1331,7 +1884,9 @@ class QuickProofreadDialog(QDialog):
                     "t_dict": t_dict,
                     "source_text": src_txt,
                     "orig_raw_text": raw_txt,
-                    "orig_flat_text": flat_txt,
+                    "applied_raw_text": raw_txt,
+                    "applied_flat_text": flat_txt,
+                    "orig_flat_text": orig_flat,
                     "cur_flat_text": flat_txt,
                     "orig_note": note_txt,
                     "cur_note": note_txt,
@@ -1349,20 +1904,53 @@ class QuickProofreadDialog(QDialog):
             self._update_bubble_preview(0)
         self._fit_table_columns()
 
-    def _compute_row_warnings(self, text: str) -> str:
+    def _compute_row_warnings(self, text: str, source_text: str = "") -> str:
         warns = []
-        for bad, ar in find_glossary_issues(text, self._glossary):
-            warns.append(f"«{bad}» ← «{ar}»")
+        for bad, ar in find_glossary_issues(text, self._glossary, source_text=source_text):
+            if str(bad).startswith("الأصل "):
+                warns.append(f"{bad} ← «{ar}»")
+            else:
+                warns.append(f"«{bad}» ← «{ar}»")
         return " | ".join(warns)
 
     def _format_note_cell(self, meta):
         user_note = (meta.get("cur_note") or "").strip()
-        w_str = self._compute_row_warnings(meta.get("cur_flat_text", ""))
+        w_str = self._compute_row_warnings(meta.get("cur_flat_text", ""), meta.get("source_text", ""))
         if user_note:
             return user_note, QColor("#67e8f9"), Qt.AlignRight | Qt.AlignAbsolute | Qt.AlignVCenter, bool(w_str)
         if w_str:
             return w_str, QColor("#fbbf24"), Qt.AlignRight | Qt.AlignAbsolute | Qt.AlignVCenter, True
         return "—", QColor("#475569"), Qt.AlignCenter, False
+
+    def _apply_row_edit_highlight(self, r: int):
+        if not (0 <= r < len(self._rows_meta)):
+            return
+        meta = self._rows_meta[r]
+        text_mod = (meta.get("cur_flat_text", "") != meta.get("orig_flat_text", ""))
+        note_mod = (meta.get("cur_note", "") != meta.get("orig_note", ""))
+        it_code = self.table.item(r, 0)
+        it_txt = self.table.item(r, 2)
+        it_note = self.table.item(r, 3)
+        prev_was_new_page = (r == 0) or (self._rows_meta[r - 1].get("page_num") != meta.get("page_num"))
+        self._updating_table = True
+        try:
+            if it_txt is not None:
+                # إبراز الكلمات المعدّلة فقط عبر ProofreadTextDiffDelegate دون تلوين كامل الخلية
+                it_txt.setBackground(QBrush())
+                it_txt.setForeground(QColor("#edf2f7"))
+                f_t = QFont(it_txt.font())
+                f_t.setBold(False)
+                it_txt.setFont(f_t)
+            if it_note is not None:
+                it_note.setBackground(QBrush())
+                if note_mod:
+                    it_note.setForeground(QColor("#67e8f9"))
+            if it_code is not None:
+                it_code.setBackground(QColor("#1e293b") if prev_was_new_page else QBrush())
+                it_code.setForeground(QColor("#34d399") if (text_mod or note_mod) else QColor("#90caf9"))
+        finally:
+            self._updating_table = False
+        self.table.viewport().update()
 
     def _build_ui(self):
         self.root_layout = QVBoxLayout(self.content_widget)
@@ -1378,9 +1966,30 @@ class QuickProofreadDialog(QDialog):
         self.search_edit.textChanged.connect(self._apply_filters)
         top_bar.addWidget(self.search_edit, 1)
 
-        self.only_warn_cb = QCheckBox("التنبيهات والملاحظات فقط")
-        self.only_warn_cb.toggled.connect(self._apply_filters)
-        top_bar.addWidget(self.only_warn_cb)
+        self._col_filters = {}
+        self._col_text_filters = {}
+
+        self.btn_clear_col_filters = QPushButton("مسح الفلاتر")
+        self.btn_clear_col_filters.setFixedHeight(30)
+        self.btn_clear_col_filters.setVisible(False)
+        self.btn_clear_col_filters.setToolTip("إلغاء جميع فلاتر الأعمدة النشطة")
+        self.btn_clear_col_filters.setStyleSheet("""
+            QPushButton {
+                background-color: #0c3547;
+                color: #7dd3fc;
+                font-weight: bold;
+                font-size: 11px;
+                border: 1px solid #38bdf8;
+                border-radius: 5px;
+                padding: 0 9px;
+            }
+            QPushButton:hover {
+                background-color: #0369a1;
+                color: #ffffff;
+            }
+        """)
+        self.btn_clear_col_filters.clicked.connect(self._clear_all_column_filters)
+        top_bar.addWidget(self.btn_clear_col_filters)
 
         self.btn_glossary = QPushButton(f"القاموس: {self._glossary_name}")
         self.btn_glossary.setIcon(svg_icon("book-open", "#d8b4fe", 13))
@@ -1390,6 +1999,21 @@ class QuickProofreadDialog(QDialog):
         self.btn_glossary.setToolTip("فتح القاموس العام أو التبديل إلى قاموس مخصّص وتحديث التنبيهات فورًا")
         self.btn_glossary.clicked.connect(self._open_glossary_shortcut)
         top_bar.addWidget(self.btn_glossary)
+
+        self.btn_furigana = QPushButton("فوريغانا")
+        self.btn_furigana.setIcon(svg_icon("type", "#38bdf8", 13))
+        self.btn_furigana.setIconSize(QSize(13, 13))
+        self.btn_furigana.setCheckable(True)
+        self.btn_furigana.setChecked(bool(self.show_furigana))
+        self.btn_furigana.setFixedHeight(30)
+        self.btn_furigana.setToolTip("إظهار أو إخفاء الفوريغانا (نطق الكانجي) فوق نص المصدر")
+        self.btn_furigana.setStyleSheet("""
+            QPushButton { background-color: #263238; color: #cbd5e1; border: 1px solid #37474f; border-radius: 5px; padding: 0 9px; font-size: 12px; font-weight: bold; }
+            QPushButton:checked { background-color: #0c3547; color: #7dd3fc; border-color: #38bdf8; }
+            QPushButton:hover { background-color: #37474f; border-color: #546e7a; }
+        """)
+        self.btn_furigana.toggled.connect(self._on_furigana_toggled)
+        top_bar.addWidget(self.btn_furigana)
 
         self.lbl_summary = QLabel("")
         self.lbl_summary.setStyleSheet(
@@ -1431,6 +2055,7 @@ class QuickProofreadDialog(QDialog):
         self.root_layout.addLayout(top_bar)
 
         self.splitter = QSplitter(Qt.Horizontal)
+        self.splitter.setChildrenCollapsible(False)
         self.splitter.setHandleWidth(6)
         self.splitter.setStyleSheet("""
             QSplitter::handle {
@@ -1445,6 +2070,7 @@ class QuickProofreadDialog(QDialog):
 
         # جدول التدقيق (4 أعمدة مدمجة ومقيدة داخل عرض الجدول)
         self.table = QTableWidget(0, 4)
+        self.table.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.table.setHorizontalHeaderLabels(["الفقاعة", "نص المصدر", "نص الفقاعة", "الملاحظات والقاموس"])
         self.table.setLayoutDirection(Qt.RightToLeft)
         self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -1484,7 +2110,8 @@ class QuickProofreadDialog(QDialog):
                 border-left: 1px solid #2b3448;
             }
         """)
-        hdr = self.table.horizontalHeader()
+        hdr = FilterableHeaderView([0, 1, 2, 3], self.table)
+        self.table.setHorizontalHeader(hdr)
         hdr.setDefaultAlignment(Qt.AlignCenter)
         hdr.setMinimumSectionSize(44)
         hdr.setSectionResizeMode(0, QHeaderView.Interactive)
@@ -1492,24 +2119,33 @@ class QuickProofreadDialog(QDialog):
         hdr.setSectionResizeMode(2, QHeaderView.Interactive)
         hdr.setSectionResizeMode(3, QHeaderView.Interactive)
         hdr.setStretchLastSection(False)
-        self.table.setColumnWidth(0, 76)
-        self.table.setColumnWidth(1, 175)
-        self.table.setColumnWidth(2, 290)
-        self.table.setColumnWidth(3, 140)
+        _cmins = self._col_min_widths()
+        self.table.setMinimumWidth(self._min_table_width())
+        self.setMinimumWidth(max(780, self._min_table_width() + 216))
+        self.table.setColumnWidth(0, max(_cmins[0], 92))
+        self.table.setColumnWidth(1, max(_cmins[1], 170))
+        self.table.setColumnWidth(2, max(_cmins[2], 275))
+        self.table.setColumnWidth(3, max(_cmins[3], 172))
+        self.table.setItemDelegateForColumn(1, FuriganaSourceDelegate(self.table, dialog=self))
+        self.table.setItemDelegateForColumn(2, ProofreadTextDiffDelegate(self.table, dialog=self))
         hdr.sectionResized.connect(self._on_header_section_resized)
+        hdr.filter_clicked.connect(self._open_column_filter_menu)
         self.table.itemChanged.connect(self._on_cell_edited)
         self.table.currentCellChanged.connect(self._on_row_selected)
         self.splitter.addWidget(self.table)
         self.splitter.splitterMoved.connect(lambda _p, _i: (self._fit_table_columns(), self._rescale_preview()))
 
-        # لوحة المعاينة الجانبية (أوسع لعرض المشهد المحيط بالفقاعة)
+        # لوحة المعاينة الجانبية (قابلة للتوسيع بحرية في المساحة المتاحة دون التغطية على الجدول)
         self.prev_grp = QGroupBox("معاينة اللوحة والفقاعة")
+        self.prev_grp.setMinimumWidth(180)
+        self.prev_grp.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Expanding)
         prev_l = QVBoxLayout(self.prev_grp)
         prev_l.setContentsMargins(8, 12, 8, 8)
         prev_l.setSpacing(8)
         self.preview_lbl = QLabel("اختر صفًّا من الجدول لمعاينة موضعه في اللوحة.")
         self.preview_lbl.setAlignment(Qt.AlignCenter)
-        self.preview_lbl.setMinimumSize(280, 280)
+        self.preview_lbl.setMinimumSize(140, 140)
+        self.preview_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
         self.preview_lbl.setWordWrap(True)
         self.preview_lbl.setStyleSheet(
             "background-color: #0d1119; border: 1px solid #2d364d; border-radius: 7px; "
@@ -1520,7 +2156,7 @@ class QuickProofreadDialog(QDialog):
         btn_jump = QPushButton("فتح الصفحة وتحديد الفقاعة")
         btn_jump.setIcon(svg_icon("external-link", "#e2e8f0", 13))
         btn_jump.setIconSize(QSize(13, 13))
-        btn_jump.setFixedHeight(32)
+        btn_jump.setFixedHeight(30)
         set_widget_variant(btn_jump, "secondary")
         btn_jump.clicked.connect(self._jump_to_selected_bubble)
         prev_l.addWidget(btn_jump)
@@ -1540,18 +2176,27 @@ class QuickProofreadDialog(QDialog):
         bot.addWidget(hint_lbl)
         bot.addStretch()
 
+        self.btn_export_word = QPushButton("تصدير Word")
+        self.btn_export_word.setIcon(svg_icon("file-text", "#93c5fd", 13))
+        self.btn_export_word.setIconSize(QSize(13, 13))
+        self.btn_export_word.setFixedHeight(30)
+        set_widget_variant(self.btn_export_word, "secondary")
+        self.btn_export_word.setToolTip("تصدير جميع الصفحات والفقاعات إلى ملف Word مع إبراز الإضافات والمحذوفات")
+        self.btn_export_word.clicked.connect(self._export_to_word)
+
         self.btn_save = QPushButton("حفظ وتطبيق التعديلات")
         self.btn_save.setIcon(svg_icon("save", "#ffffff", 13))
         self.btn_save.setIconSize(QSize(13, 13))
-        self.btn_save.setFixedHeight(32)
+        self.btn_save.setFixedHeight(30)
         set_widget_variant(self.btn_save, "primary")
         self.btn_save.clicked.connect(self._save_and_apply)
 
         self.btn_close = QPushButton("إغلاق")
-        self.btn_close.setFixedHeight(32)
+        self.btn_close.setFixedHeight(30)
         set_widget_variant(self.btn_close, "secondary")
         self.btn_close.clicked.connect(self._on_close_clicked)
 
+        bot.addWidget(self.btn_export_word)
         bot.addWidget(self.btn_save)
         bot.addWidget(self.btn_close)
         self.root_layout.addWidget(self.bot_bar_widget)
@@ -1641,7 +2286,20 @@ class QuickProofreadDialog(QDialog):
             self.show()
             self.raise_()
             self.activateWindow()
+            QTimer.singleShot(0, self._clamp_splitter_and_fit)
         self._fit_table_columns()
+
+    def _clamp_splitter_and_fit(self):
+        if not hasattr(self, 'splitter') or not self.splitter.isVisible():
+            return
+        min_table = self._min_table_width()
+        total = max(min_table + 180, self.splitter.width())
+        sizes = self.splitter.sizes()
+        if len(sizes) >= 2:
+            if sizes[0] < min_table:
+                self.splitter.setSizes([min_table, max(180, total - min_table)])
+        self._fit_table_columns()
+        self._rescale_preview()
 
     def hide_docked_panel(self):
         dock_host = getattr(self.main_window, "align_dock_host", None)
@@ -1697,16 +2355,32 @@ class QuickProofreadDialog(QDialog):
         self._active_workers.clear()
 
     def _col_min_widths(self):
-        return (72, 120, 180, 130)
+        """الحد الأدنى لكل عمود = عرض اسم العمود الفعلي + مساحة صغيرة لسهم الفلتر والحاشية."""
+        hdr_font = QFont(self.table.horizontalHeader().font())
+        hdr_font.setPixelSize(12)
+        hdr_font.setBold(True)
+        fm = QFontMetrics(hdr_font)
+        arrow_and_pad = 46
+        mins = []
+        for c in range(self.table.columnCount()):
+            it = self.table.horizontalHeaderItem(c)
+            lbl = it.text() if it is not None else ""
+            mins.append(max(54, int(fm.horizontalAdvance(lbl)) + arrow_and_pad))
+        return tuple(mins)
+
+    def _min_table_width(self):
+        """أقل عرض مسموح للجدول = مجموع الحدود الدنيا لرؤوس الأعمدة + هامش الإطار وشريط التمرير."""
+        return sum(self._col_min_widths()) + 22
 
     def _fit_table_columns(self):
         """إبقاء مجموع عروض الأعمدة مطابقًا لعرض الجدول المرئي كي لا يخرج أي عمود من الشاشة."""
         if getattr(self, "_resizing_cols", False):
             return
-        vp_w = self.table.viewport().width()
-        if vp_w < 420:
-            return
         mins = self._col_min_widths()
+        min_sum = sum(mins)
+        vp_w = self.table.viewport().width()
+        if vp_w < min_sum:
+            return
         cur = [max(mins[i], self.table.columnWidth(i)) for i in range(4)]
         total = sum(cur)
         diff = vp_w - total
@@ -1734,10 +2408,10 @@ class QuickProofreadDialog(QDialog):
     def _on_header_section_resized(self, logical_idx, old_sz, new_sz):
         if getattr(self, "_resizing_cols", False):
             return
-        vp_w = self.table.viewport().width()
-        if vp_w < 420:
-            return
         mins = self._col_min_widths()
+        vp_w = self.table.viewport().width()
+        if vp_w < sum(mins):
+            return
         neighbor = logical_idx + 1 if logical_idx < 3 else logical_idx - 1
         delta = new_sz - old_sz
         if delta == 0:
@@ -1772,6 +2446,59 @@ class QuickProofreadDialog(QDialog):
         super().resizeEvent(event)
         self._fit_table_columns()
         self._rescale_preview()
+
+    def _load_episode_furigana_map(self):
+        align_dlg = getattr(self.main_window, "subtitle_align_dialog", None)
+        if align_dlg is not None and getattr(align_dlg, "_episode_furigana_map", None):
+            return dict(align_dlg._episode_furigana_map)
+        try:
+            if os.path.exists(_SUB_ALIGN_CFG_PATH):
+                with open(_SUB_ALIGN_CFG_PATH, "r", encoding="utf-8") as f:
+                    jp_p = str((json.load(f) or {}).get("jp_path") or "").strip()
+                if jp_p and os.path.exists(jp_p):
+                    from subtitle_aligner import extract_episode_furigana_map
+                    return extract_episode_furigana_map(jp_p)
+        except Exception:
+            pass
+        return {}
+
+    def _on_furigana_toggled(self, checked):
+        self.show_furigana = bool(checked)
+        if self.show_furigana and not self._episode_furigana_map:
+            self._episode_furigana_map = self._load_episode_furigana_map()
+        _save_furigana_pref(self.show_furigana)
+        self._refresh_proofread_row_heights()
+        self.table.viewport().update()
+
+    def _refresh_proofread_row_heights(self):
+        if not hasattr(self, "table"):
+            return
+        try:
+            from subtitle_aligner import build_furigana_runs
+            from ui_theme import measure_furigana_height
+        except Exception:
+            build_furigana_runs = None
+            measure_furigana_height = None
+        col1_w = max(80.0, float(self.table.columnWidth(1)) - 16.0)
+        base_f = QFont("Noto Sans CJK JP")
+        base_f.setPixelSize(13)
+        ruby_f = QFont("Noto Sans CJK JP")
+        ruby_f.setPixelSize(9)
+        ruby_f.setWeight(QFont.DemiBold)
+        self.table.resizeRowsToContents()
+        for r in range(self.table.rowCount()):
+            h = max(38, self.table.rowHeight(r) + 12)
+            if (
+                self.show_furigana
+                and build_furigana_runs is not None
+                and measure_furigana_height is not None
+                and 0 <= r < len(self._rows_meta)
+            ):
+                src_t = self._rows_meta[r].get("source_text") or ""
+                if src_t and _ADV_KANJI_RE.search(src_t):
+                    runs = build_furigana_runs(src_t, None, self._episode_furigana_map)
+                    h = max(h, min(220, measure_furigana_height(runs, col1_w, base_f, ruby_f, pad_v=10)))
+            self.table.setRowHeight(r, h)
 
     def _populate_table(self):
         self._updating_table = True
@@ -1815,9 +2542,8 @@ class QuickProofreadDialog(QDialog):
             self.table.setItem(r, 1, it_src)
             self.table.setItem(r, 2, it_t)
             self.table.setItem(r, 3, it_w)
-        self.table.resizeRowsToContents()
-        for r in range(self.table.rowCount()):
-            self.table.setRowHeight(r, max(38, self.table.rowHeight(r) + 12))
+            self._apply_row_edit_highlight(r)
+        self._refresh_proofread_row_heights()
         self._updating_table = False
         self.lbl_summary.setText(f"{len(self._rows_meta)} فقاعة | {warn_count} تنبيه/ملاحظة")
         self._apply_filters()
@@ -1848,7 +2574,7 @@ class QuickProofreadDialog(QDialog):
             if raw_note == "—":
                 raw_note = ""
             # تجنّب تحويل نص التنبيه التلقائي إلى ملاحظة مخصّصة إن لم يتغيّر عن التنبيه
-            auto_w = self._compute_row_warnings(meta.get("cur_flat_text", ""))
+            auto_w = self._compute_row_warnings(meta.get("cur_flat_text", ""), meta.get("source_text", ""))
             meta["cur_note"] = "" if (raw_note == auto_w and not meta.get("cur_note")) else raw_note
             self._updating_table = True
             n_disp, n_fg, n_align, _ = self._format_note_cell(meta)
@@ -1859,26 +2585,182 @@ class QuickProofreadDialog(QDialog):
         else:
             return
 
+        self._apply_row_edit_highlight(r)
         warn_count = sum(
             1 for m in self._rows_meta
-            if self._compute_row_warnings(m["cur_flat_text"]) or (m.get("cur_note") or "").strip()
+            if self._compute_row_warnings(m["cur_flat_text"], m.get("source_text", "")) or (m.get("cur_note") or "").strip()
         )
         self.lbl_summary.setText(f"{len(self._rows_meta)} فقاعة | {warn_count} تنبيه/ملاحظة")
 
+    def _clear_all_column_filters(self):
+        self._col_filters.clear()
+        self._col_text_filters.clear()
+        self._apply_filters()
+
+    def _set_col_filter(self, col_idx, val):
+        if not val or val == "ALL":
+            self._col_filters.pop(col_idx, None)
+        else:
+            self._col_filters[col_idx] = val
+        self._apply_filters()
+
+    def _set_col_text_filter(self, col_idx, text):
+        t = (text or "").strip()
+        if not t:
+            self._col_text_filters.pop(col_idx, None)
+        else:
+            self._col_text_filters[col_idx] = t
+        self._apply_filters()
+
+    def _row_matches_col_filter(self, meta, col_idx, val):
+        if not val or val == "ALL":
+            return True
+        src_t = (meta.get("source_text") or "").strip()
+        cur_t = meta.get("cur_flat_text") or ""
+        orig_t = meta.get("orig_flat_text") or ""
+        note_t = (meta.get("cur_note") or "").strip()
+        w_str = self._compute_row_warnings(cur_t, src_t)
+
+        if col_idx == 0:
+            if val.startswith("PAGE:"):
+                return str(meta.get("page_num")) == val[5:]
+        elif col_idx == 1:
+            if val == "HAS_SRC":
+                return bool(src_t)
+            if val == "NO_SRC":
+                return not src_t
+        elif col_idx == 2:
+            if val == "MODIFIED":
+                return cur_t != orig_t
+            if val == "UNMODIFIED":
+                return cur_t == orig_t
+            if val == "LONG":
+                return len(cur_t) > 60
+        elif col_idx == 3:
+            if val == "ANY_WARN_OR_NOTE":
+                return bool(w_str) or bool(note_t)
+            if val == "GLOSSARY_WARN":
+                return bool(w_str)
+            if val == "USER_NOTE":
+                return bool(note_t)
+            if val == "CLEAN":
+                return (not w_str) and (not note_t)
+        return True
+
+    def _get_col_filter_label(self, col_idx, val):
+        if col_idx == 0 and val.startswith("PAGE:"):
+            return f"صفحة {val[5:]}"
+        labels = {
+            1: {"HAS_SRC": "بها مصدر", "NO_SRC": "بلا مصدر"},
+            2: {"MODIFIED": "معدّلة", "UNMODIFIED": "غير معدّلة", "LONG": "طويلة"},
+            3: {
+                "ANY_WARN_OR_NOTE": "تنبيه/ملاحظة",
+                "GLOSSARY_WARN": "تعارض قاموس",
+                "USER_NOTE": "ملاحظة مدقّق",
+                "CLEAN": "بلا تنبيهات",
+            },
+        }
+        return labels.get(col_idx, {}).get(val, str(val))
+
+    def _open_column_filter_menu(self, col_idx, anchor):
+        cur_val = self._col_filters.get(col_idx, "ALL")
+        cur_txt = self._col_text_filters.get(col_idx, "")
+
+        def _cnt(v):
+            return sum(1 for m in self._rows_meta if self._row_matches_col_filter(m, col_idx, v))
+
+        if col_idx == 0:
+            pages = sorted({m.get("page_num") for m in self._rows_meta if m.get("page_num") is not None})
+            options = [("ALL", "كل الصفحات", len(self._rows_meta))]
+            for pn in pages:
+                key = f"PAGE:{pn}"
+                options.append((key, f"صفحة {pn}", _cnt(key)))
+            title, has_text = "تصفية: الفقاعة / الصفحة", False
+        elif col_idx == 1:
+            options = [
+                ("ALL", "الكل", len(self._rows_meta)),
+                ("HAS_SRC", "يحتوي على نص مصدر", _cnt("HAS_SRC")),
+                ("NO_SRC", "بدون نص مصدر", _cnt("NO_SRC")),
+            ]
+            title, has_text = "تصفية: نص المصدر", True
+        elif col_idx == 2:
+            options = [
+                ("ALL", "الكل", len(self._rows_meta)),
+                ("MODIFIED", "معدّلة في هذه الجلسة", _cnt("MODIFIED")),
+                ("UNMODIFIED", "غير معدّلة", _cnt("UNMODIFIED")),
+                ("LONG", "طويلة (أكثر من 60 حرفًا)", _cnt("LONG")),
+            ]
+            title, has_text = "تصفية: نص الفقاعة", True
+        elif col_idx == 3:
+            options = [
+                ("ALL", "الكل", len(self._rows_meta)),
+                ("ANY_WARN_OR_NOTE", "التنبيهات والملاحظات فقط", _cnt("ANY_WARN_OR_NOTE")),
+                ("GLOSSARY_WARN", "تعارضات القاموس فقط", _cnt("GLOSSARY_WARN")),
+                ("USER_NOTE", "ملاحظات المدقّق فقط", _cnt("USER_NOTE")),
+                ("CLEAN", "بلا تنبيهات أو ملاحظات", _cnt("CLEAN")),
+            ]
+            title, has_text = "تصفية: الملاحظات والقاموس", True
+        else:
+            return
+
+        show_column_filter_menu(
+            self,
+            anchor,
+            title=title,
+            options=options,
+            current_value=cur_val,
+            on_select=lambda v, c=col_idx: self._set_col_filter(c, v),
+            text_filter=cur_txt if has_text else None,
+            on_text_change=(lambda t, c=col_idx: self._set_col_text_filter(c, t)) if has_text else None,
+            show_reset_all=bool(self._col_filters or self._col_text_filters),
+            on_reset_all=self._clear_all_column_filters,
+        )
+
     def _apply_filters(self):
         q = self.search_edit.text().strip().lower()
-        only_w = self.only_warn_cb.isChecked()
+        hdr = self.table.horizontalHeader()
+        active_cnt = 0
+        if isinstance(hdr, FilterableHeaderView):
+            for c_idx in range(4):
+                c_val = self._col_filters.get(c_idx, "ALL")
+                c_txt = self._col_text_filters.get(c_idx, "")
+                parts = []
+                if c_val and c_val != "ALL":
+                    parts.append(self._get_col_filter_label(c_idx, c_val))
+                if c_txt:
+                    parts.append(f"«{c_txt}»")
+                is_act = bool(parts)
+                if is_act:
+                    active_cnt += 1
+                hdr.set_column_filter_active(c_idx, is_act, " + ".join(parts))
+        if hasattr(self, "btn_clear_col_filters"):
+            self.btn_clear_col_filters.setVisible(active_cnt > 0)
+            if active_cnt > 0:
+                self.btn_clear_col_filters.setText(f"مسح الفلاتر ({active_cnt})")
+
         for r, meta in enumerate(self._rows_meta):
             txt_l = meta["cur_flat_text"].lower()
             src_l = (meta.get("source_text") or "").lower()
             note_l = (meta.get("cur_note") or "").lower()
             code_l = meta.get("bubble_code", "").lower()
-            w_str = self._compute_row_warnings(meta["cur_flat_text"])
+            w_str = self._compute_row_warnings(meta["cur_flat_text"], meta.get("source_text", ""))
             hide = False
             if q and q not in txt_l and q not in src_l and q not in note_l and q not in code_l and q not in w_str.lower():
                 hide = True
-            if only_w and not w_str and not note_l:
-                hide = True
+            if not hide and self._col_filters:
+                for c_idx, c_val in self._col_filters.items():
+                    if not self._row_matches_col_filter(meta, c_idx, c_val):
+                        hide = True
+                        break
+            if not hide and self._col_text_filters:
+                for c_idx, c_txt in self._col_text_filters.items():
+                    tl = c_txt.lower()
+                    if c_idx == 1 and tl not in src_l:
+                        hide = True
+                    elif c_idx == 2 and tl not in txt_l:
+                        hide = True
+                    elif c_idx == 3 and tl not in note_l and tl not in w_str.lower():
+                        hide = True
             self.table.setRowHidden(r, hide)
 
     def _show_context_menu(self, pos):
@@ -1898,6 +2780,9 @@ class QuickProofreadDialog(QDialog):
         act_copy_src = None
         if meta.get("source_text"):
             act_copy_src = menu.addAction(svg_icon("copy", "#cbd5e1", 14), "نسخ نص المصدر")
+        act_accept_diff = None
+        if (meta.get("cur_flat_text", "") or "") != (meta.get("orig_flat_text", "") or ""):
+            act_accept_diff = menu.addAction(svg_icon("check", "#34d399", 14), "اعتماد التعديل وإزالة التلوين")
 
         chosen = menu.exec_(self.table.viewport().mapToGlobal(pos))
         if chosen is None:
@@ -1908,6 +2793,14 @@ class QuickProofreadDialog(QDialog):
             self._jump_to_selected_bubble(row_override=row)
         elif act_copy_src is not None and chosen == act_copy_src:
             QApplication.clipboard().setText(meta["source_text"])
+        elif act_accept_diff is not None and chosen == act_accept_diff:
+            meta["orig_flat_text"] = meta["cur_flat_text"]
+            meta["t_dict"].pop("proofread_orig_text", None)
+            self._apply_row_edit_highlight(row)
+            if hasattr(self.main_window, "queue_session_save"):
+                self.main_window.queue_session_save()
+            if hasattr(self.main_window, "save_current_project"):
+                self.main_window.save_current_project(show_msg=False)
 
     def _suggest_translation_for_row(self, row: int):
         if not (0 <= row < len(self._rows_meta)):
@@ -1974,13 +2867,14 @@ class QuickProofreadDialog(QDialog):
         if it_t is not None:
             it_t.setText(flat_tr)
         self._updating_table = False
+        self._apply_row_edit_highlight(row_idx)
         self._refresh_note_warnings()
         if hasattr(self.main_window, "status_bar") and self.main_window.status_bar:
             self.main_window.status_bar.showMessage(f"أُدرج اقتراح الترجمة في {meta['bubble_code']} — راجعه قبل الحفظ.", 4500)
 
     def _rescale_preview(self):
         if self._last_preview_pm is not None and not self._last_preview_pm.isNull():
-            sz = self.preview_lbl.size()
+            sz = self.preview_lbl.contentsRect().adjusted(4, 4, -4, -4).size()
             if sz.width() > 20 and sz.height() > 20:
                 self.preview_lbl.setPixmap(self._last_preview_pm.scaled(sz, Qt.KeepAspectRatio, Qt.SmoothTransformation))
 
@@ -2040,14 +2934,58 @@ class QuickProofreadDialog(QDialog):
             except RuntimeError:
                 pass
 
+    def _export_to_word(self):
+        if not self._rows_meta:
+            QMessageBox.information(self, "تصدير Word", "لا توجد فقاعات لتصديرها.")
+            return
+        ch_dir = ""
+        ch_name = ""
+        imgs = getattr(self.main_window, "images_list", None) or []
+        if imgs:
+            ch_dir = os.path.dirname(os.path.abspath(imgs[0]))
+            ch_name = os.path.basename(ch_dir)
+        default_name = f"تدقيق_{ch_name}.docx" if ch_name else "تدقيق_الفصل.docx"
+        start_dir = ch_dir or get_last_dialog_dir("proofread_export", os.path.expanduser("~"))
+        from ui_theme import pick_save_file
+        out_path = pick_save_file(
+            self,
+            title="تصدير تقرير التدقيق (Word)",
+            start_dir=start_dir,
+            default_name=default_name,
+            extensions=(".docx",),
+            filter_str="ملف Word (*.docx)",
+        )
+        if not out_path:
+            return
+        remember_dialog_dir("proofread_export", out_path)
+        ok, res = export_proofread_to_docx(out_path, self._rows_meta, chapter_title=ch_name)
+        if ok:
+            if hasattr(self.main_window, "status_bar") and self.main_window.status_bar:
+                self.main_window.status_bar.showMessage(f"حُفظ ملف التدقيق: {res}", 5000)
+            QMessageBox.information(self, "تصدير Word", f"حُفظ ملف التدقيق بنجاح في:\n{res}")
+        else:
+            QMessageBox.warning(self, "تصدير Word", f"تعذّر تصدير ملف Word:\n{res}")
+
     def _save_and_apply(self):
         changes = []
         notes_changed = False
+        meta_changed = False
         for m in self._rows_meta:
-            if m["cur_flat_text"] != m["orig_flat_text"]:
-                changes.append((m["fp"], m["t_dict"], m["orig_raw_text"], m["cur_flat_text"]))
-                m["orig_raw_text"] = m["cur_flat_text"]
-                m["orig_flat_text"] = m["cur_flat_text"]
+            cur_flat = m["cur_flat_text"]
+            orig_flat = m["orig_flat_text"]
+            applied_flat = m.get("applied_flat_text", orig_flat)
+            if cur_flat != orig_flat:
+                if m["t_dict"].get("proofread_orig_text") != orig_flat:
+                    m["t_dict"]["proofread_orig_text"] = orig_flat
+                    meta_changed = True
+            else:
+                if "proofread_orig_text" in m["t_dict"]:
+                    m["t_dict"].pop("proofread_orig_text", None)
+                    meta_changed = True
+            if cur_flat != applied_flat:
+                changes.append((m["fp"], m["t_dict"], m.get("applied_raw_text", m["orig_raw_text"]), cur_flat))
+                m["applied_raw_text"] = cur_flat
+                m["applied_flat_text"] = cur_flat
             if m["cur_note"] != m["orig_note"]:
                 if m["cur_note"]:
                     m["t_dict"]["proofread_note"] = m["cur_note"]
@@ -2057,10 +2995,12 @@ class QuickProofreadDialog(QDialog):
                 notes_changed = True
         if changes and hasattr(self.main_window, "apply_bulk_text_replacements"):
             self.main_window.apply_bulk_text_replacements(changes, "تعديلات التدقيق السريع للفصل")
-        elif notes_changed and hasattr(self.main_window, "queue_session_save"):
+        elif (notes_changed or meta_changed) and hasattr(self.main_window, "queue_session_save"):
             self.main_window.queue_session_save()
             if hasattr(self.main_window, "status_bar") and self.main_window.status_bar:
-                self.main_window.status_bar.showMessage("حُفظت ملاحظات التدقيق.", 3000)
+                self.main_window.status_bar.showMessage("حُفظت تعديلات وملاحظات التدقيق.", 3000)
+        if (changes or notes_changed or meta_changed) and hasattr(self.main_window, "save_current_project"):
+            self.main_window.save_current_project(show_msg=False)
         if not self._is_docked:
             self.accept()
 
@@ -2102,15 +3042,17 @@ class TeamPackDialog(QDialog):
     def __init__(self, main_window, parent=None):
         super().__init__(parent or main_window)
         self.main_window = main_window
-        self.setWindowTitle("حزمة إعدادات الفريق — المُطَرِّس")
+        self.setWindowTitle("حزمة إعدادات الفريق")
         self.setLayoutDirection(Qt.RightToLeft)
-        self.resize(560, 420)
+        self.setMinimumWidth(540)
+        self.setSizeGripEnabled(False)
         self._loaded_pack_data = None
         self._build_ui()
         install_rtl_button_icon_fix(self)
 
     def _build_ui(self):
         root = QVBoxLayout(self)
+        root.setSizeConstraint(QLayout.SetFixedSize)
         root.setContentsMargins(12, 12, 12, 12)
         root.setSpacing(10)
 
@@ -2147,7 +3089,7 @@ class TeamPackDialog(QDialog):
         btn_export = QPushButton("تصدير حزمة الفريق...")
         btn_export.setIcon(svg_icon("download", "#ffffff", 14))
         btn_export.setIconSize(QSize(14, 14))
-        btn_export.setFixedHeight(34)
+        btn_export.setFixedHeight(30)
         set_widget_variant(btn_export, "primary")
         btn_export.clicked.connect(self._do_export)
         exp_l.addWidget(btn_export)
@@ -2161,7 +3103,7 @@ class TeamPackDialog(QDialog):
         btn_pick = QPushButton("اختيار ملف حزمة الفريق...")
         btn_pick.setIcon(svg_icon("folder", "#e2e8f0", 14))
         btn_pick.setIconSize(QSize(14, 14))
-        btn_pick.setFixedHeight(32)
+        btn_pick.setFixedHeight(30)
         set_widget_variant(btn_pick, "secondary")
         btn_pick.clicked.connect(self._pick_import_file)
         imp_l.addWidget(btn_pick)
@@ -2175,13 +3117,13 @@ class TeamPackDialog(QDialog):
 
         imp_btns = QHBoxLayout()
         self.btn_imp_merge = QPushButton("دمج مع إعداداتي")
-        self.btn_imp_merge.setFixedHeight(32)
+        self.btn_imp_merge.setFixedHeight(30)
         self.btn_imp_merge.setEnabled(False)
         set_widget_variant(self.btn_imp_merge, "teal")
         self.btn_imp_merge.clicked.connect(lambda: self._do_import(replace=False))
 
         self.btn_imp_replace = QPushButton("استبدال الإعدادات")
-        self.btn_imp_replace.setFixedHeight(32)
+        self.btn_imp_replace.setFixedHeight(30)
         self.btn_imp_replace.setEnabled(False)
         set_widget_variant(self.btn_imp_replace, "primary")
         self.btn_imp_replace.clicked.connect(lambda: self._do_import(replace=True))
@@ -2204,14 +3146,17 @@ class TeamPackDialog(QDialog):
         root.addLayout(close_row)
 
     def _do_export(self):
-        out_path, _ = QFileDialog.getSaveFileName(
+        from ui_theme import pick_save_file
+        out_path = pick_save_file(
             self,
             "حفظ حزمة إعدادات الفريق",
-            os.path.expanduser("~/حزمة_فريق_المطرس.json"),
-            "ملفات حزمة الفريق (*.json)",
+            get_last_dialog_dir("team_pack"),
+            default_name="حزمة_فريق_المطرس.json",
+            extensions=(".json",),
         )
         if not out_path:
             return
+        remember_dialog_dir("team_pack", out_path)
         payload = {}
         if self.cb_exp_presets.isChecked() and hasattr(self.main_window, "presets"):
             payload["presets"] = list(self.main_window.presets)
@@ -2233,14 +3178,17 @@ class TeamPackDialog(QDialog):
             QMessageBox.warning(self, "خطأ", "تعذّر حفظ ملف حزمة إعدادات الفريق.")
 
     def _pick_import_file(self):
-        in_path, _ = QFileDialog.getOpenFileName(
+        from ui_theme import pick_open_file
+        start_dir = get_last_dialog_dir("team_pack")
+        in_path = pick_open_file(
             self,
             "اختيار حزمة إعدادات الفريق",
-            os.path.expanduser("~"),
-            "ملفات حزمة الفريق (*.json)",
+            start_dir,
+            extensions=(".json",),
         )
         if not in_path:
             return
+        remember_dialog_dir("team_pack", in_path)
         data, err = load_team_pack(in_path)
         if err:
             QMessageBox.warning(self, "حزمة غير صالحة", err)
@@ -2332,8 +3280,9 @@ class ToolbarCustomizerDialog(QDialog):
 
     def __init__(self, current_config, on_apply=None, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("ترتيب وتخصيص أدوات الشريط العلوي — المُطَرِّس")
+        self.setWindowTitle("ترتيب وتخصيص أدوات الشريط العلوي")
         self.setLayoutDirection(Qt.RightToLeft)
+        self.setMinimumSize(460, 440)
         self.resize(520, 520)
         self._on_apply = on_apply
         self._cfg = normalize_toolbar_config(current_config)
@@ -2347,7 +3296,7 @@ class ToolbarCustomizerDialog(QDialog):
         root.setSpacing(8)
 
         hint = QLabel(
-            "فعّل المربع لإظهار الأداة مباشرةً في الشريط العلوي، وألغِ التحديد لنقلها إلى قائمة «متقدم». "
+            "فعّل المربع لإظهار الأداة مباشرةً في الشريط العلوي، وألغِ التحديد لطيّها خلف السهم في بداية الشريط. "
             "استخدم زري «تقديم» و«تأخير» لتغيير ترتيب الأدوات."
         )
         hint.setWordWrap(True)
@@ -2359,6 +3308,8 @@ class ToolbarCustomizerDialog(QDialog):
 
         self.list_widget = QListWidget()
         self.list_widget.setLayoutDirection(Qt.RightToLeft)
+        self.list_widget.setDragDropMode(QListWidget.InternalMove)
+        self.list_widget.setDefaultDropAction(Qt.MoveAction)
         body.addWidget(self.list_widget, 1)
 
         order_col = QVBoxLayout()
@@ -2397,12 +3348,12 @@ class ToolbarCustomizerDialog(QDialog):
         btn_save = QPushButton("حفظ وتطبيق")
         btn_save.setIcon(svg_icon("check", "#ffffff", 13))
         btn_save.setIconSize(QSize(13, 13))
-        btn_save.setFixedHeight(32)
+        btn_save.setFixedHeight(30)
         set_widget_variant(btn_save, "primary")
         btn_save.clicked.connect(self._save_and_apply)
 
         btn_cancel = QPushButton("إلغاء")
-        btn_cancel.setFixedHeight(32)
+        btn_cancel.setFixedHeight(30)
         set_widget_variant(btn_cancel, "secondary")
         btn_cancel.clicked.connect(self.reject)
 
@@ -2431,7 +3382,12 @@ class ToolbarCustomizerDialog(QDialog):
         target = row + delta
         if not (0 <= target < self.list_widget.count()):
             return
+        cur = self.list_widget.item(row)
+        chk = cur.checkState()
+        tid = cur.data(Qt.UserRole)
         item = self.list_widget.takeItem(row)
+        item.setData(Qt.UserRole, tid)
+        item.setCheckState(chk)
         self.list_widget.insertItem(target, item)
         self.list_widget.setCurrentRow(target)
 
