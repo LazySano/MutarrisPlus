@@ -6,6 +6,7 @@
 """
 
 import base64
+import re
 import sys
 
 from PyQt5.QtCore import QBuffer, QIODevice, QRectF, QSize, Qt, QUrl
@@ -189,12 +190,42 @@ def _ic(icon_name: str, badge: str = "", color: str = "#93c5fd") -> str:
     return f'<img src="{uri}" width="26" height="18" style="vertical-align:middle; margin:0 2px;"/>'
 
 
+_HL_TAG_SPLIT_RE = re.compile(r'(<[^>]+>)')
+_HL_QUOTE_RE = re.compile(r'(«[^»]+»)')
+_HL_KEY_TERM_RE = re.compile(
+    r'(?<![A-Za-z0-9_])('
+    r'Ctrl\+Shift\+[A-Z]|Ctrl\+[A-Z]|Shift\+[A-Z]|'
+    r'Shift|Ctrl|Alt|Space|Enter|'
+    r'Gemini Pro|Gemini|Lite|Word|API|'
+    r'PSD|SRT|ASS|TXT|IDML|PNG|JPG|WEBP|1–150 px'
+    r')(?![A-Za-z0-9_])'
+)
+_HL_SINGLE_KEY_RE = re.compile(r'\(([A-Z])\)')
+
+
+def _highlight_help_body(body: str) -> str:
+    """تلوين أسماء الأزرار «...» والاختصارات والمصطلحات المميزة داخل الشروحات دون المساس بوسوم HTML."""
+    if not body:
+        return ""
+    parts = _HL_TAG_SPLIT_RE.split(body)
+    out = []
+    for part in parts:
+        if not part or part.startswith('<'):
+            out.append(part)
+            continue
+        p = _HL_QUOTE_RE.sub(r'<b style="color:#fde68a;">\1</b>', part)
+        p = _HL_KEY_TERM_RE.sub(r'<b style="color:#7dd3fc;">\1</b>', p)
+        p = _HL_SINGLE_KEY_RE.sub(r'<b style="color:#fbbf24;">(\1)</b>', p)
+        out.append(p)
+    return "".join(out)
+
+
 def _item(title: str, body: str, dot_color: str = "#38bdf8") -> str:
     return (
-        f'<p dir="rtl" align="justify" style="margin: 6px 0; line-height: 120%; text-align: justify;">'
+        f'<p dir="rtl" align="justify" style="margin: 7px 0; line-height: 118%; text-align: justify;">'
         f'<span style="color:{dot_color}; font-weight:bold;">◆</span> '
-        f'<b style="color:#f8fafc;">{title}:</b> '
-        f'<span style="color:#dbe4f0;">{body}</span></p>'
+        f'<b style="color:{dot_color};">{title}:</b> '
+        f'<span style="color:#dbe4f0;">{_highlight_help_body(body)}</span></p>'
     )
 
 
@@ -269,7 +300,7 @@ class MutarrisHelpDialog(QDialog):
                 new_fmt.setAlignment(Qt.AlignRight | Qt.AlignAbsolute)
                 new_fmt.setLineHeight(115, QTextBlockFormat.ProportionalHeight)
             else:
-                new_fmt.setAlignment(Qt.AlignJustify | Qt.AlignAbsolute)
+                new_fmt.setAlignment(Qt.AlignJustify)
                 new_fmt.setLineHeight(118, QTextBlockFormat.ProportionalHeight)
             cur.setBlockFormat(new_fmt)
             blk = blk.next()
@@ -304,7 +335,7 @@ class MutarrisHelpDialog(QDialog):
             img_td = f'<img src="{uri}" width="40" height="27"/>' if uri else f'<b>{badge}</b>'
             tool_tr.append(
                 '<tr>'
-                f'<td align="right" style="padding:6px 8px; border-bottom:1px solid #263044; color:#dbe4f0; font-size:14px;">{desc}</td>'
+                f'<td align="right" style="padding:6px 8px; border-bottom:1px solid #263044; color:#dbe4f0; font-size:14px;">{_highlight_help_body(desc)}</td>'
                 f'<td align="right" style="padding:6px 8px; border-bottom:1px solid #263044; color:{col}; font-weight:bold; width:155px; font-size:14px;">{title}</td>'
                 f'<td align="center" style="padding:6px 6px; border-bottom:1px solid #263044; width:50px;">{img_td}</td>'
                 '</tr>'
@@ -346,7 +377,7 @@ class MutarrisHelpDialog(QDialog):
         for act, eff in mouse_rows:
             mouse_tr.append(
                 '<tr>'
-                f'<td align="right" style="padding:7px 8px; border-bottom:1px solid #263044; color:#dbe4f0; font-size:14px;">{eff}</td>'
+                f'<td align="right" style="padding:7px 8px; border-bottom:1px solid #263044; color:#dbe4f0; font-size:14px;">{_highlight_help_body(eff)}</td>'
                 f'<td align="right" style="padding:7px 8px; border-bottom:1px solid #263044; color:#93c5fd; font-weight:bold; width:235px; font-size:14px;">{act}</td>'
                 '</tr>'
             )
@@ -399,12 +430,18 @@ class MutarrisHelpDialog(QDialog):
                 self._html_shell(
                     '<h2 dir="rtl" align="right" style="color:#7dd3fc; margin:0 0 8px 0; font-size:18px;">أدوات الشريط العلوي</h2>'
                     + tools_table
-                    + '<p dir="rtl" align="right" style="color:#94a3b8; margin-top:10px; font-size:14px;">'
-                    '<b style="color:#fde047;">ملاحظة:</b> شريط مقاس الفرشاة وحقل الرقم (1–150 px) ظاهران دائمًا؛ أما الأحجام السريعة (15 / 35 / 70 / 130) وأزرار التراجع والتكبير فمطوية خلف السهمين.</p>'
-                    '<p dir="rtl" align="right" style="color:#94a3b8; margin-top:6px; font-size:14px;">'
-                    f'<b style="color:#5eead4;">شريط خصائص الفرشاة:</b> يظهر أسفل الشريط العلوي فقط عند تفعيل فرشاة الاستنساخ {ic_s} أو أدوات الستر {ic_m}{ic_me} (الأدوات التي يفرِق معها التدرّج والشفافية)، لضبط الشفافية (10%–100%) ونوع الفرشاة: <b>مصمتة</b> (حادة الحواف) أو <b>ناعمة الحواف</b> (تتدرّج من بؤرة غامقة إلى أطراف شفافة).</p>'
-                    '<p dir="rtl" align="right" style="color:#94a3b8; margin-top:6px; font-size:14px;">'
-                    '<b style="color:#7dd3fc;">شريط أدوات الصورة:</b> يظهر أسفل الشريط العلوي عند تحديد أي صورة مضافة أو شعار مصوّر للقلب والتدوير والإمالة والمنظور الحر وقناع القصّ وعكسه والشفافية.</p>'
+                    + '<p dir="rtl" align="justify" style="color:#94a3b8; margin-top:10px; font-size:14px;">'
+                    '<b style="color:#fde047;">ملاحظة:</b> '
+                    + _highlight_help_body('شريط مقاس الفرشاة وحقل الرقم (1–150 px) ظاهران دائمًا؛ أما الأحجام السريعة (15 / 35 / 70 / 130) وأزرار التراجع والتكبير فمطوية خلف السهمين.')
+                    + '</p>'
+                    '<p dir="rtl" align="justify" style="color:#94a3b8; margin-top:6px; font-size:14px;">'
+                    f'<b style="color:#5eead4;">شريط خصائص الفرشاة:</b> '
+                    + _highlight_help_body(f'يظهر أسفل الشريط العلوي فقط عند تفعيل فرشاة الاستنساخ {ic_s} أو أدوات الستر {ic_m}{ic_me} (الأدوات التي يفرِق معها التدرّج والشفافية)، لضبط الشفافية (10%–100%) ونوع الفرشاة: <b>مصمتة</b> (حادة الحواف) أو <b>ناعمة الحواف</b> (تتدرّج من بؤرة غامقة إلى أطراف شفافة).')
+                    + '</p>'
+                    '<p dir="rtl" align="justify" style="color:#94a3b8; margin-top:6px; font-size:14px;">'
+                    '<b style="color:#7dd3fc;">شريط أدوات الصورة:</b> '
+                    + _highlight_help_body('يظهر أسفل الشريط العلوي عند تحديد أي صورة مضافة أو شعار مصوّر للقلب والتدوير والإمالة والمنظور الحر وقناع القصّ وعكسه والشفافية.')
+                    + '</p>'
                 ),
             ),
             (
