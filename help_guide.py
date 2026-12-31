@@ -191,7 +191,7 @@ def _ic(icon_name: str, badge: str = "", color: str = "#93c5fd") -> str:
 
 def _item(title: str, body: str, dot_color: str = "#38bdf8") -> str:
     return (
-        f'<p dir="rtl" align="right" style="margin: 7px 0; line-height: 1.75;">'
+        f'<p dir="rtl" align="justify" style="margin: 6px 0; line-height: 120%; text-align: justify;">'
         f'<span style="color:{dot_color}; font-weight:bold;">◆</span> '
         f'<b style="color:#f8fafc;">{title}:</b> '
         f'<span style="color:#dbe4f0;">{body}</span></p>'
@@ -239,7 +239,7 @@ class MutarrisHelpDialog(QDialog):
             '<html dir="rtl">'
             '<body dir="rtl" style="direction:rtl; text-align:right; color:#e2e8f0; '
             "font-family:'Noto Sans Arabic UI','Segoe UI','Cairo','Tajawal','Tahoma',sans-serif; "
-            'font-size:13px; line-height:1.75;">'
+            'font-size:13px; line-height:120%;">'
             f'{inner}'
             '</body></html>'
         )
@@ -255,14 +255,22 @@ class MutarrisHelpDialog(QDialog):
         cur = QTextCursor(doc)
         blk = doc.firstBlock()
         while blk.isValid():
+            cur.setPosition(blk.position())
             bfmt = blk.blockFormat()
             cur_align = bfmt.alignment()
             is_centered = bool(cur_align & Qt.AlignHCenter) and not bool(cur_align & (Qt.AlignLeft | Qt.AlignRight))
+            is_heading = bfmt.headingLevel() > 0 or bool(blk.text().startswith("المُطَرِّس —"))
+            in_table = cur.currentTable() is not None
             new_fmt = QTextBlockFormat(bfmt)
             new_fmt.setLayoutDirection(Qt.RightToLeft)
-            if not is_centered:
+            if is_centered:
+                new_fmt.setLineHeight(115, QTextBlockFormat.ProportionalHeight)
+            elif is_heading or in_table:
                 new_fmt.setAlignment(Qt.AlignRight | Qt.AlignAbsolute)
-            cur.setPosition(blk.position())
+                new_fmt.setLineHeight(115, QTextBlockFormat.ProportionalHeight)
+            else:
+                new_fmt.setAlignment(Qt.AlignJustify | Qt.AlignAbsolute)
+                new_fmt.setLineHeight(118, QTextBlockFormat.ProportionalHeight)
             cur.setBlockFormat(new_fmt)
             blk = blk.next()
 
