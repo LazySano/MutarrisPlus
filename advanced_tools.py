@@ -43,6 +43,7 @@ from PyQt5.QtWidgets import (
     QListWidgetItem,
     QMenu,
     QMessageBox,
+    QRadioButton,
     QSizePolicy,
     QPushButton,
     QSlider,
@@ -3591,3 +3592,433 @@ class ToolbarCustomizerDialog(QDialog):
         if callable(self._on_apply):
             self._on_apply(cfg)
         self.accept()
+
+
+# ==============================================================================
+# مشاركة وتسليم الفصل بين أعضاء الفريق (مبيّض ← مترجم ← منسّق ← مدقّق)
+# ==============================================================================
+
+HANDOFF_META_FILENAME = "handoff_meta.json"
+HANDOFF_PROJECT_FILES = (
+    "project.mutarris",
+    ".cleanmanga_sub_align_cache.json",
+    ".cleanmanga_ocr_cache.json",
+    ".mutarris_glossary.json",
+)
+HANDOFF_MASKS_DIR = ".mutarris_masks"
+HANDOFF_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff")
+
+
+def _is_safe_zip_member(name: str, target_root: str) -> bool:
+    if not name or name.startswith("/") or name.startswith("\\"):
+        return False
+    norm = name.replace("\\", "/")
+    if norm.startswith("../") or "/../" in norm or norm == ".." or ":" in norm.split("/")[0]:
+        return False
+    dest = os.path.realpath(os.path.join(target_root, *norm.split("/")))
+    root_real = os.path.realpath(target_root)
+    return dest == root_real or dest.startswith(root_real + os.sep)
+
+
+def _format_bytes_human(num_bytes: int) -> str:
+    n = float(max(0, num_bytes))
+    for unit in ("بايت", "ك.ب", "م.ب", "ج.ب"):
+        if n < 1024.0 or unit == "ج.ب":
+            return f"{n:.1f} {unit}" if unit != "بايت" else f"{int(n)} {unit}"
+        n /= 1024.0
+    return f"{int(num_bytes)} بايت"
+
+
+def export_chapter_handoff_zip(
+    chapter_dir: str,
+    out_zip_path: str,
+    include_images: bool = True,
+    sender_role: str = "",
+    note: str = "",
+) -> dict:
+    if not chapter_dir or not os.path.isdir(chapter_dir):
+        raise ValueError("مجلد الفصل غير موجود.")
+    out_zip_path = os.path.abspath(out_zip_path)
+    os.makedirs(os.path.dirname(out_zip_path) or ".", exist_ok=True)
+
+    chapter_name = os.path.basename(os.path.abspath(chapter_dir)) or "chapter"
+    files_to_add = []
+    image_count = 0
+
+    for fname in HANDOFF_PROJECT_FILES:
+        fpath = os.path.join(chapter_dir, fname)
+        if os.path.isfile(fpath):
+            files_to_add.append((fpath, fname))
+
+    masks_dir = os.path.join(chapter_dir, HANDOFF_MASKS_DIR)
+    if os.path.isdir(masks_dir):
+        for root, _dirs, fnames in os.walk(masks_dir):
+            for fn in sorted(fnames):
+                fp = os.path.join(root, fn)
+                rel = os.path.relpath(fp, chapter_dir).replace("\\", "/")
+                files_to_add.append((fp, rel))
+
+    if include_images:
+        for fn in sorted(os.listdir(chapter_dir)):
+            fp = os.path.join(chapter_dir, fn)
+            if os.path.isfile(fp) and fn.lower().endswith(HANDOFF_IMAGE_EXTS):
+                files_to_add.append((fp, fn))
+                image_count += 1
+
+    meta = {
+        "format_version": 1,
+        "chapter_name": chapter_name,
+        "include_images": bool(include_images),
+        "sender_role": str(sender_role or "").strip(),
+        "note": str(note or "").strip(),
+        "exported_at": time.strftime("%Y-%m-%d %H:%M"),
+        "image_count": image_count,
+        "files_count": len(files_to_add),
+    }
+
+    with zipfile.ZipFile(out_zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        zf.writestr(HANDOFF_META_FILENAME, json.dumps(meta, ensure_ascii=False, indent=2).encode("utf-8"))
+        for src_path, arc_name in files_to_add:
+            zf.write(src_path, arcname=arc_name)
+
+    return {
+        "files_count": len(files_to_add),
+        "image_count": image_count,
+        "include_images": bool(include_images),
+        "zip_size_bytes": os.path.getsize(out_zip_path),
+        "meta": meta,
+    }
+
+
+def inspect_chapter_handoff_zip(zip_path: str) -> dict:
+    if not zip_path or not os.path.isfile(zip_path):
+        raise ValueError("ملف الحزمة غير موجود.")
+    meta = {}
+    has_project = False
+    has_masks = False
+    image_count = 0
+    members = []
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            name = info.filename.replace("\\", "/")
+            if name.startswith("/") or name.startswith("..") or "/../" in name or ":" in name.split("/")[0]:
+                raise ValueError(f"مسار غير آمن داخل الحزمة: {name}")
+            members.append(name)
+            if name == HANDOFF_META_FILENAME:
+                try:
+                    meta = json.loads(zf.read(info).decode("utf-8"))
+                except Exception:
+                    meta = {}
+            elif name == "project.mutarris":
+                has_project = True
+            elif name.startswith(HANDOFF_MASKS_DIR + "/"):
+                has_masks = True
+            elif "/" not in name and name.lower().endswith(HANDOFF_IMAGE_EXTS):
+                image_count += 1
+    if not (has_project or has_masks or image_count > 0):
+        raise ValueError("هذا الملف لا يبدو كحزمة فصل صالحة للمُطَرِّس.")
+    return {
+        "meta": meta,
+        "has_project": has_project,
+        "has_masks": has_masks,
+        "has_images": image_count > 0,
+        "image_count": image_count,
+        "members_count": len(members),
+    }
+
+
+def import_chapter_handoff_zip(zip_path: str, target_dir: str) -> dict:
+    info = inspect_chapter_handoff_zip(zip_path)
+    target_dir = os.path.abspath(target_dir)
+    os.makedirs(target_dir, exist_ok=True)
+    extracted = 0
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for member in zf.infolist():
+            if member.is_dir():
+                continue
+            norm = member.filename.replace("\\", "/")
+            if norm == HANDOFF_META_FILENAME:
+                continue
+            if not _is_safe_zip_member(norm, target_dir):
+                raise ValueError(f"رُفض مسار غير آمن داخل الحزمة: {member.filename}")
+            dest_path = os.path.join(target_dir, *norm.split("/"))
+            os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+            with zf.open(member, "r") as src, open(dest_path, "wb") as dst:
+                dst.write(src.read())
+            extracted += 1
+    return {
+        "target_dir": target_dir,
+        "meta": info["meta"],
+        "extracted_count": extracted,
+        "has_images": info["has_images"],
+        "image_count": info["image_count"],
+    }
+
+
+class ChapterHandoffDialog(QDialog):
+    """نافذة مشاركة وتسليم الفصل بين أعضاء الفريق بملف واحد."""
+
+    ROLES = ("المبيّض", "المترجم", "المنسّق", "المدقّق", "أخرى")
+
+    def __init__(self, main_window, parent=None):
+        super().__init__(parent or main_window)
+        self._main = main_window
+        self.setWindowTitle("مشاركة وتسليم الفصل")
+        self.setLayoutDirection(Qt.RightToLeft)
+        self.setMinimumWidth(520)
+        self._build_ui()
+
+    def _build_ui(self):
+        root = QVBoxLayout(self)
+        root.setContentsMargins(14, 14, 14, 14)
+        root.setSpacing(10)
+
+        # شريط مسار الفريق
+        flow_box = QWidget()
+        flow_box.setStyleSheet(
+            "background: #0f172a; border: 1px solid #334155; border-radius: 8px;"
+        )
+        flow_l = QHBoxLayout(flow_box)
+        flow_l.setContentsMargins(10, 8, 10, 8)
+        flow_l.setSpacing(6)
+        steps = ("1. المبيّض", "←", "2. المترجم", "←", "3. المنسّق", "←", "4. المدقّق")
+        for s in steps:
+            lbl = QLabel(s)
+            lbl.setAlignment(Qt.AlignCenter)
+            if s == "←":
+                lbl.setStyleSheet("color: #64748b; font-weight: 700; border: none;")
+            else:
+                lbl.setStyleSheet("color: #7dd3fc; font-weight: 700; font-size: 12px; border: none;")
+            flow_l.addWidget(lbl)
+        root.addWidget(flow_box)
+
+        # قسم الإرسال
+        exp_grp = QGroupBox("إرسال الفصل الحالي لزميلك")
+        exp_l = QVBoxLayout(exp_grp)
+        exp_l.setSpacing(8)
+
+        cur_ch = getattr(self._main, "active_chapter_dir", "") or ""
+        if cur_ch and os.path.isdir(cur_ch):
+            ch_txt = f"الفصل المفتوح: {os.path.basename(cur_ch)}"
+            ch_col = "#86efac"
+        else:
+            ch_txt = "لا يوجد مجلد فصل مفتوح حاليًّا (افتح فصلًا لتصديره)."
+            ch_col = "#fca5a5"
+        self.lbl_cur_ch = QLabel(ch_txt)
+        self.lbl_cur_ch.setStyleSheet(f"color: {ch_col}; font-size: 12px; font-weight: 600;")
+        exp_l.addWidget(self.lbl_cur_ch)
+
+        form = QFormLayout()
+        form.setSpacing(6)
+        self.cmb_role = QComboBox()
+        self.cmb_role.addItems(list(self.ROLES))
+        form.addRow("دورك الحالي:", self.cmb_role)
+
+        self.edt_note = QLineEdit()
+        self.edt_note.setPlaceholderText("ملاحظة قصيرة لزميلك (مثال: انتهى التبييض، جاهز للتنسيق)")
+        form.addRow("ملاحظة:", self.edt_note)
+        exp_l.addLayout(form)
+
+        self.rb_full = QRadioButton("حزمة كاملة بالصور — للطرف الذي لا يملك صور الفصل")
+        self.rb_light = QRadioButton("حزمة خفيفة بدون الصور — حجم صغير جدًّا لمن يملك الصور الخام")
+        self.rb_full.setChecked(True)
+        exp_l.addWidget(self.rb_full)
+        exp_l.addWidget(self.rb_light)
+
+        self.btn_export_zip = QPushButton("تصدير حزمة الفصل (.zip)...")
+        self.btn_export_zip.setIcon(svg_icon("export", "#ffffff", 14))
+        self.btn_export_zip.setIconSize(QSize(14, 14))
+        self.btn_export_zip.setFixedHeight(32)
+        set_widget_variant(self.btn_export_zip, "primary")
+        self.btn_export_zip.setEnabled(bool(cur_ch and os.path.isdir(cur_ch)))
+        self.btn_export_zip.clicked.connect(self._do_export)
+        exp_l.addWidget(self.btn_export_zip)
+
+        # أزرار سريعة مساندة
+        extra_row = QHBoxLayout()
+        extra_row.setSpacing(6)
+        btn_team = QPushButton("حزمة إعدادات الفريق (الخطوط والقوالب)")
+        btn_team.setIcon(svg_icon("package", "#fde68a", 13))
+        btn_team.setFixedHeight(28)
+        set_widget_variant(btn_team, "secondary")
+        btn_team.clicked.connect(self._open_team_pack)
+        extra_row.addWidget(btn_team, 1)
+        if hasattr(self._main, "open_quick_proofread_dialog"):
+            btn_pr = QPushButton("فتح التدقيق السريع / تصدير Word")
+            btn_pr.setIcon(svg_icon("file-text", "#86efac", 13))
+            btn_pr.setFixedHeight(28)
+            set_widget_variant(btn_pr, "secondary")
+            btn_pr.clicked.connect(self._open_proofread)
+            extra_row.addWidget(btn_pr, 1)
+        exp_l.addLayout(extra_row)
+        root.addWidget(exp_grp)
+
+        # قسم الاستلام
+        imp_grp = QGroupBox("استلام فصل من زميلك")
+        imp_l = QVBoxLayout(imp_grp)
+        imp_l.setSpacing(8)
+        imp_hint = QLabel("اختر ملف حزمة الفصل (.zip) لاستعادة المشروع وأقنعة التبييض وكاش الترجمة والقاموس مباشرة.")
+        imp_hint.setWordWrap(True)
+        imp_hint.setStyleSheet("color: #cbd5e1; font-size: 12px;")
+        imp_l.addWidget(imp_hint)
+
+        self.btn_import_zip = QPushButton("استيراد حزمة فصل (.zip)...")
+        self.btn_import_zip.setIcon(svg_icon("download", "#7dd3fc", 14))
+        self.btn_import_zip.setIconSize(QSize(14, 14))
+        self.btn_import_zip.setFixedHeight(32)
+        set_widget_variant(self.btn_import_zip, "secondary")
+        self.btn_import_zip.clicked.connect(self._do_import)
+        imp_l.addWidget(self.btn_import_zip)
+        root.addWidget(imp_grp)
+
+        # زر الإغلاق
+        bot = QHBoxLayout()
+        bot.addStretch()
+        btn_close = QPushButton("إغلاق")
+        btn_close.setFixedHeight(30)
+        set_widget_variant(btn_close, "secondary")
+        btn_close.clicked.connect(self.accept)
+        bot.addWidget(btn_close)
+        root.addLayout(bot)
+
+    def _open_team_pack(self):
+        if hasattr(self._main, "open_team_pack_dialog"):
+            self._main.open_team_pack_dialog()
+
+    def _open_proofread(self):
+        self.accept()
+        QTimer.singleShot(60, self._main.open_quick_proofread_dialog)
+
+    def _do_export(self):
+        ch_dir = getattr(self._main, "active_chapter_dir", "") or ""
+        if not ch_dir or not os.path.isdir(ch_dir):
+            QMessageBox.information(self, "مشاركة الفصل", "افتح مجلد فصل أولًا لتصدير حزمته.")
+            return
+        if hasattr(self._main, "save_current_project"):
+            try:
+                self._main.save_current_project(show_msg=False)
+            except Exception:
+                pass
+        ch_name = os.path.basename(os.path.abspath(ch_dir)) or "chapter"
+        suffix = "full" if self.rb_full.isChecked() else "light"
+        default_name = f"{ch_name}_{suffix}.zip"
+        start_dir = os.path.dirname(os.path.abspath(ch_dir))
+        out_path, _ = QFileDialog.getSaveFileName(
+            self,
+            "حفظ حزمة تسليم الفصل",
+            os.path.join(start_dir, default_name),
+            "حزمة فصل (*.zip)",
+        )
+        if not out_path:
+            return
+        if not out_path.lower().endswith(".zip"):
+            out_path += ".zip"
+        try:
+            res = export_chapter_handoff_zip(
+                chapter_dir=ch_dir,
+                out_zip_path=out_path,
+                include_images=self.rb_full.isChecked(),
+                sender_role=self.cmb_role.currentText(),
+                note=self.edt_note.text().strip(),
+            )
+            size_txt = _format_bytes_human(res["zip_size_bytes"])
+            QMessageBox.information(
+                self,
+                "مشاركة الفصل",
+                f"حزمة الفصل جاهزة للإرسال.\nالملفات: {res['files_count']} | الصور: {res['image_count']} | الحجم: {size_txt}",
+            )
+        except Exception as e:
+            QMessageBox.warning(self, "مشاركة الفصل", f"تعذّر تصدير حزمة الفصل:\n{e}")
+
+    def _do_import(self):
+        zip_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "اختيار حزمة الفصل",
+            "",
+            "حزمة فصل (*.zip)",
+        )
+        if not zip_path:
+            return
+        try:
+            info = inspect_chapter_handoff_zip(zip_path)
+        except Exception as e:
+            QMessageBox.warning(self, "استلام الفصل", f"الحزمة غير صالحة:\n{e}")
+            return
+
+        meta = info.get("meta") or {}
+        summary_lines = []
+        if meta.get("chapter_name"):
+            summary_lines.append(f"الفصل: {meta['chapter_name']}")
+        if meta.get("sender_role"):
+            summary_lines.append(f"المُرسِل: {meta['sender_role']}")
+        if meta.get("note"):
+            summary_lines.append(f"الملاحظة: {meta['note']}")
+        summary_lines.append(
+            f"نوع الحزمة: {'كاملة بالصور (' + str(info['image_count']) + ' صورة)' if info['has_images'] else 'خفيفة بدون الصور'}"
+        )
+
+        if info["has_images"]:
+            parent_dir = QFileDialog.getExistingDirectory(
+                self,
+                "اختر المجلد الذي ستُستخرج فيه صور ومشروع الفصل",
+            )
+            if not parent_dir:
+                return
+            ch_folder_name = str(meta.get("chapter_name") or os.path.splitext(os.path.basename(zip_path))[0]).strip()
+            ch_folder_name = re.sub(r'[<>:"/\\|?*]+', "_", ch_folder_name) or "chapter"
+            target_dir = os.path.join(parent_dir, ch_folder_name)
+            try:
+                res = import_chapter_handoff_zip(zip_path, target_dir)
+            except Exception as e:
+                QMessageBox.warning(self, "استلام الفصل", f"تعذّر استخراج الحزمة:\n{e}")
+                return
+            if hasattr(self._main, "open_chapter_from_manga_folder"):
+                self._main.active_chapter_dir = ""
+                if hasattr(self._main, "_reset_chapter_runtime_state"):
+                    self._main._reset_chapter_runtime_state()
+                self._main.open_chapter_from_manga_folder(res["target_dir"])
+            QMessageBox.information(
+                self,
+                "استلام الفصل",
+                "استُورد الفصل وفُتح بنجاح.\n" + "\n".join(summary_lines),
+            )
+            self.accept()
+        else:
+            cur_ch = getattr(self._main, "active_chapter_dir", "") or ""
+            target_dir = ""
+            if cur_ch and os.path.isdir(cur_ch):
+                ans = QMessageBox.question(
+                    self,
+                    "استلام حزمة خفيفة",
+                    "\n".join(summary_lines)
+                    + f"\n\nهل تريد تطبيق هذه الحزمة على الفصل المفتوح حاليًّا؟\n{os.path.basename(cur_ch)}",
+                    QMessageBox.Yes | QMessageBox.No,
+                )
+                if ans == QMessageBox.Yes:
+                    target_dir = cur_ch
+            if not target_dir:
+                target_dir = QFileDialog.getExistingDirectory(
+                    self,
+                    "اختر مجلد الفصل الذي يحتوي على الصور الخام",
+                )
+            if not target_dir:
+                return
+            try:
+                res = import_chapter_handoff_zip(zip_path, target_dir)
+            except Exception as e:
+                QMessageBox.warning(self, "استلام الفصل", f"تعذّر تطبيق الحزمة:\n{e}")
+                return
+            # إعادة تحميل الفصل دون حفظ الحالة القديمة حتى لا تطغى على المشروع المستورد
+            if hasattr(self._main, "open_chapter_from_manga_folder"):
+                self._main.active_chapter_dir = ""
+                if hasattr(self._main, "_reset_chapter_runtime_state"):
+                    self._main._reset_chapter_runtime_state()
+                self._main.open_chapter_from_manga_folder(res["target_dir"])
+            QMessageBox.information(
+                self,
+                "استلام الفصل",
+                "طُبّقت الحزمة وأُعيد تحميل الفصل بنجاح.\n" + "\n".join(summary_lines),
+            )
+            self.accept()

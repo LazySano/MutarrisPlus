@@ -2196,6 +2196,119 @@ def format_diff_rich_html(text, mask):
     return ''.join(out)
 
 
+class LatinOCROnnx:
+    """محرك قراءة النصوص الإنجليزية واللاتينية محليًّا (RapidOCR ONNX) كمساند لمحرك Manga-OCR."""
+    _instance = None
+
+    @classmethod
+    def get_instance(cls):
+        if cls._instance is None:
+            cls._instance = cls()
+        return cls._instance
+
+    def __init__(self):
+        self._ocr = None
+        self._init_done = False
+        self.available = False
+
+    def _ensure_loaded(self):
+        if self._init_done:
+            return
+        self._init_done = True
+        try:
+            from rapidocr_onnxruntime import RapidOCR
+            self._ocr = RapidOCR()
+            self.available = True
+        except Exception:
+            self._ocr = None
+            self.available = False
+
+    def recognize(self, img_bgr_or_pil):
+        self._ensure_loaded()
+        if not self.available or self._ocr is None:
+            return '', 0.0
+        try:
+            if isinstance(img_bgr_or_pil, np.ndarray):
+                arr = img_bgr_or_pil
+                if arr.ndim == 2:
+                    img_bgr = cv2.cvtColor(arr, cv2.COLOR_GRAY2BGR)
+                elif arr.shape[2] == 4:
+                    img_bgr = cv2.cvtColor(arr, cv2.COLOR_BGRA2BGR)
+                else:
+                    img_bgr = arr.copy()
+            else:
+                img_rgb = np.asarray(img_bgr_or_pil.convert('RGB'))
+                img_bgr = cv2.cvtColor(img_rgb, cv2.COLOR_RGB2BGR)
+
+            if img_bgr is None or img_bgr.size == 0:
+                return '', 0.0
+
+            h, w = img_bgr.shape[:2]
+            if min(h, w) < 64:
+                scale = max(2.0, 72.0 / max(1, min(h, w)))
+                img_bgr = cv2.resize(
+                    img_bgr,
+                    (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
+                    interpolation=cv2.INTER_CUBIC,
+                )
+            img_bgr = cv2.copyMakeBorder(img_bgr, 12, 12, 12, 12, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+
+            result, _ = self._ocr(img_bgr)
+            if not result:
+                return '', 0.0
+
+            items = []
+            scores = []
+            heights = []
+            for entry in result:
+                if not entry or len(entry) < 3:
+                    continue
+                box, txt, score = entry[0], str(entry[1] or '').strip(), float(entry[2] or 0.0)
+                if not txt:
+                    continue
+                xs = [float(p[0]) for p in box]
+                ys = [float(p[1]) for p in box]
+                cx = sum(xs) / max(1, len(xs))
+                cy = sum(ys) / max(1, len(ys))
+                bh = max(1.0, max(ys) - min(ys))
+                x0 = min(xs)
+                items.append((cy, x0, cx, bh, txt, score))
+                scores.append(score)
+                heights.append(bh)
+
+            if not items:
+                return '', 0.0
+
+            med_h = float(np.median(heights)) if heights else 20.0
+            line_tol = max(8.0, 0.6 * med_h)
+
+            items.sort(key=lambda it: (it[0], it[1]))
+            lines = []
+            for it in items:
+                placed = False
+                for line in lines:
+                    line_cy = sum(x[0] for x in line) / len(line)
+                    if abs(it[0] - line_cy) <= line_tol:
+                        line.append(it)
+                        placed = True
+                        break
+                if not placed:
+                    lines.append([it])
+
+            lines.sort(key=lambda ln: sum(x[0] for x in ln) / len(ln))
+            out_parts = []
+            for ln in lines:
+                ln.sort(key=lambda x: x[1])
+                out_parts.append(' '.join(x[4] for x in ln))
+            joined = ' '.join(out_parts)
+            joined = re.sub(r'\s+', ' ', joined).strip()
+            joined = re.sub(r'\s+([!?.,;:])', r'\1', joined)
+            avg_score = sum(scores) / max(1, len(scores))
+            return joined, avg_score
+        except Exception:
+            return '', 0.0
+
+
 class MangaOCROnnx:
     """محرك قراءة النصوص اليابانية للفقاعات (Manga-OCR ONNX) بدون الحاجة إلى PyTorch"""
     _instance = None
@@ -2243,40 +2356,51 @@ class MangaOCROnnx:
             self.available = True
 
     def __call__(self, img_bgr_or_pil):
-        if not self.available:
-            return ''
-        if isinstance(img_bgr_or_pil, np.ndarray):
-            img_rgb = cv2.cvtColor(img_bgr_or_pil, cv2.COLOR_BGR2RGB)
-            pil_img = Image.fromarray(img_rgb)
-        else:
-            pil_img = img_bgr_or_pil
-        img = pil_img.convert('L').convert('RGB').resize((224, 224), Image.Resampling.BILINEAR)
-        arr = np.asarray(img, dtype=np.float32) / 255.0
-        arr = (arr - 0.5) / 0.5
-        arr = np.transpose(arr, (2, 0, 1))[None, ...]
+        jp_text = ''
+        if self.available:
+            if isinstance(img_bgr_or_pil, np.ndarray):
+                img_rgb = cv2.cvtColor(img_bgr_or_pil, cv2.COLOR_BGR2RGB)
+                pil_img = Image.fromarray(img_rgb)
+            else:
+                pil_img = img_bgr_or_pil
+            img = pil_img.convert('L').convert('RGB').resize((224, 224), Image.Resampling.BILINEAR)
+            arr = np.asarray(img, dtype=np.float32) / 255.0
+            arr = (arr - 0.5) / 0.5
+            arr = np.transpose(arr, (2, 0, 1))[None, ...]
 
-        enc_hidden = self.encoder.run(None, {'pixel_values': arr})[0]
-        token_ids = [2]
-        for _ in range(160):
-            inp_ids = np.array([token_ids], dtype=np.int64)
-            logits = self.decoder.run(None, {
-                'input_ids': inp_ids,
-                'encoder_hidden_states': enc_hidden
-            })[0]
-            next_id = int(np.argmax(logits[0, -1]))
-            if next_id == 3:
-                break
-            token_ids.append(next_id)
+            enc_hidden = self.encoder.run(None, {'pixel_values': arr})[0]
+            token_ids = [2]
+            for _ in range(160):
+                inp_ids = np.array([token_ids], dtype=np.int64)
+                logits = self.decoder.run(None, {
+                    'input_ids': inp_ids,
+                    'encoder_hidden_states': enc_hidden
+                })[0]
+                next_id = int(np.argmax(logits[0, -1]))
+                if next_id == 3:
+                    break
+                token_ids.append(next_id)
 
-        tokens = []
-        for tid in token_ids[1:]:
-            if 0 <= tid < len(self.vocab):
-                tok = self.vocab[tid]
-                if tok not in ('[PAD]', '[UNK]', '[CLS]', '[SEP]', '[MASK]'):
-                    tokens.append(tok.replace('##', ''))
-        text = ''.join(tokens)
-        text = re.sub(r'\s+', '', text)
-        return jaconv.z2h(text, kana=False, digit=True, ascii=True) if jaconv else text
+            tokens = []
+            for tid in token_ids[1:]:
+                if 0 <= tid < len(self.vocab):
+                    tok = self.vocab[tid]
+                    if tok not in ('[PAD]', '[UNK]', '[CLS]', '[SEP]', '[MASK]'):
+                        tokens.append(tok.replace('##', ''))
+            text = ''.join(tokens)
+            text = re.sub(r'\s+', '', text)
+            jp_text = jaconv.z2h(text, kana=False, digit=True, ascii=True) if jaconv else text
+
+        # مساند تلقائي للفقاعات الإنجليزية واللاتينية (أو النصوص الإنجليزية داخل المانغا اليابانية)
+        jp_count = len(re.findall(r'[\u3040-\u30ff\u4e00-\u9fff]', jp_text))
+        latin_count = len(re.findall(r'[A-Za-z]', jp_text))
+        if (not self.available) or jp_count == 0 or (latin_count >= 2 and jp_count <= 2):
+            latin_ocr = LatinOCROnnx.get_instance()
+            latin_txt, latin_score = latin_ocr.recognize(img_bgr_or_pil)
+            if latin_txt and re.search(r'[A-Za-z]', latin_txt):
+                if latin_score >= 0.55 or (jp_count == 0 and latin_score >= 0.40):
+                    return latin_txt
+        return jp_text
 
 
 def crop_bubble_interior(img_bgr, solid_mask, bx, by, bw, bh):
@@ -2569,9 +2693,16 @@ def suggest_manga_translation(jp_text):
 
     import urllib.request, urllib.parse
 
+    if re.search(r'[\u3040-\u30ff\u4e00-\u9fff]', jp_clean):
+        _src_lang = 'ja'
+    elif re.search(r'[A-Za-z]', jp_clean):
+        _src_lang = 'en'
+    else:
+        _src_lang = 'auto'
+
     # المحرك 1: clients5.google.com (سريع ولا يخضع لحظر 429 الخاص بـ gtx)
     try:
-        url1 = f'https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=ja&tl=ar&q={urllib.parse.quote(jp_clean)}'
+        url1 = f'https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl={_src_lang}&tl=ar&q={urllib.parse.quote(jp_clean)}'
         req1 = urllib.request.Request(url1, headers={'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) Chrome/122.0.0.0'})
         with urllib.request.urlopen(req1, timeout=4.5) as resp:
             data = json.loads(resp.read().decode('utf-8'))
@@ -2591,7 +2722,7 @@ def suggest_manga_translation(jp_text):
 
     # المحرك 2: translate.googleapis.com (client=gtx)
     try:
-        url2 = f'https://translate.googleapis.com/translate_a/single?client=gtx&sl=ja&tl=ar&dt=t&q={urllib.parse.quote(jp_clean)}'
+        url2 = f'https://translate.googleapis.com/translate_a/single?client=gtx&sl={_src_lang}&tl=ar&dt=t&q={urllib.parse.quote(jp_clean)}'
         req2 = urllib.request.Request(url2, headers={'User-Agent': 'Mozilla/5.0 (Mutarris Translator)'})
         with urllib.request.urlopen(req2, timeout=4.0) as resp:
             data = json.loads(resp.read().decode('utf-8'))

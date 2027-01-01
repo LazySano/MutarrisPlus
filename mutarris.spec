@@ -25,6 +25,10 @@ if sys.platform == "win32" and os.path.exists(os.path.join(project_root, "mutarr
 datas += collect_data_files("pykakasi")
 datas += collect_data_files("sudachipy")
 datas += collect_data_files("sudachidict_core")
+try:
+    datas += collect_data_files("rapidocr_onnxruntime")
+except Exception:
+    pass
 
 hiddenimports = [
     "pykakasi",
@@ -50,6 +54,8 @@ hiddenimports = [
     "subtitle_aligner",
     "ui_theme",
     "updater",
+    "onboarding_tour",
+    "rapidocr_onnxruntime",
     "cleaner",
 ]
 

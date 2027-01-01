@@ -482,6 +482,18 @@ class MutarrisHelpDialog(QDialog):
                 ),
             ),
             (
+                "العمل الجماعي للفريق",
+                self._html_shell(
+                    '<h2 dir="rtl" align="right" style="color:#7dd3fc; margin:0 0 8px 0; font-size:18px;">العمل الجماعي للفريق</h2>'
+                    '<p dir="rtl" align="right" style="color:#dbe4f0; margin:0 0 8px 0;">مسار العمل البسيط لتمرير الفصل بين أعضاء الفريق بملف واحد:</p>'
+                    + _item("1. المبيّض", "يفتح صور الفصل الخام، يبيّض ويرمّم الصفحات، ثم يفتح تبويب «الأدوات المتقدمة» ويضغط «مشاركة وتسليم الفصل...» لتصدير حزمة كاملة بالصور (أو خفيفة إذا كانت الصور عند المنسّق).", "#f87171")
+                    + _item("2. المترجم", "إذا كان يستخدم المُطَرِّس يستورد الحزمة ويملأ «سطور الحلقة»، وإذا لم يستخدمه ترسل له ملف نصي أو Word ليعيده لك.", "#38bdf8")
+                    + _item("3. المنسّق", "يستورد حزمة الفصل فتعود الأقنعة والنصوص والقاموس فورًا، وينسّق الفقاعات بالقوالب، ثم يصدّرها للمدقّق.", "#c084fc")
+                    + _item("4. المدقّق", "يراجع كل الفقاعات في «التدقيق السريع» ويكتب الملاحظات أو يصدّر Word، ثم يعيد الحزمة للمنسّق لإخراج الفصل النهائي.", "#34d399")
+                    + _item("متى أستخدم «حزمة إعدادات الفريق»؟", "مرة واحدة عند تأسيس الفريق لتوحيد الخطوط والقوالب والشعار والقاموس وترتيب الشريط بين الجميع.", "#fde047")
+                ),
+            ),
+            (
                 "جدول المطابقة والتصدير",
                 self._html_shell(
                     '<h2 dir="rtl" align="right" style="color:#7dd3fc; margin:0 0 8px 0; font-size:18px;">جدول مطابقة الأنمي والترجمة والتصدير</h2>'
@@ -566,6 +578,16 @@ class MutarrisHelpDialog(QDialog):
         self.btn_support.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(SUPPORT_URL)))
         bottom.addWidget(self.btn_support)
 
+        btn_tour = QPushButton("جولة تعريفية سريعة")
+        btn_tour.setFixedHeight(32)
+        if svg_icon is not None:
+            btn_tour.setIcon(svg_icon("book-open", "#c4b5fd", 14))
+            btn_tour.setIconSize(QSize(14, 14))
+        if set_widget_variant is not None:
+            set_widget_variant(btn_tour, "secondary")
+        btn_tour.clicked.connect(self._launch_onboarding_tour)
+        bottom.addWidget(btn_tour)
+
         btn_close = QPushButton("إغلاق")
         btn_close.setFixedHeight(32)
         if set_widget_variant is not None:
@@ -574,6 +596,13 @@ class MutarrisHelpDialog(QDialog):
         bottom.addWidget(btn_close)
 
         root.addLayout(bottom)
+
+    def _launch_onboarding_tour(self):
+        parent = self.parent()
+        self.accept()
+        if parent is not None and hasattr(parent, "start_onboarding_tour"):
+            from PyQt5.QtCore import QTimer
+            QTimer.singleShot(120, parent.start_onboarding_tour)
 
     def _on_page_changed(self, row: int):
         if 0 <= row < len(self._pages):

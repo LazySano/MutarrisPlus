@@ -132,6 +132,10 @@ try:
 except Exception:
     updater = None
 try:
+    import onboarding_tour
+except Exception:
+    onboarding_tour = None
+try:
     from subtitle_aligner import (
         parse_subtitle_file,
         split_subtitle_paths,
@@ -1220,8 +1224,8 @@ class MangaAIDetector:
         if np.count_nonzero(text_mask) == 0:
             return []
 
-        # تجميع أسطر وأعمدة الحوار لنفس الفقاعة بدون تمدد عريض يتجاوز الفواصل
-        k_text = cv2.getStructuringElement(cv2.MORPH_RECT, (15, 22))
+        # تجميع أسطر وأعمدة الحوار لنفس الفقاعة (متوازن للعربية/الإنجليزية الأفقية واليابانية العمودية)
+        k_text = cv2.getStructuringElement(cv2.MORPH_RECT, (20, 20))
         blocks_mask = cv2.dilate(text_mask, k_text)
 
         num_b, b_labels, b_stats, b_centroids = cv2.connectedComponentsWithStats(blocks_mask)
@@ -1341,10 +1345,15 @@ class MangaAIDetector:
 
             if cy < h and cx < w and solid_full[cy, cx] == 0:
                 conf_in_solid = np.count_nonzero(confirmed_text_mask[by:by+bh_i, bx:bx+bw_i] & solid_full[by:by+bh_i, bx:bx+bw_i])
-                if conf_in_solid < 40:
+                text_in_solid_c = np.count_nonzero(text_mask[by:by+bh_i, bx:bx+bw_i] & solid_full[by:by+bh_i, bx:bx+bw_i])
+                if conf_in_solid < 25 and text_in_solid_c < 220:
                     return []
 
-            if np.count_nonzero(cv2.bitwise_and(confirmed_text_mask, solid_full)) < 40:
+            _conf_all = np.count_nonzero(cv2.bitwise_and(confirmed_text_mask, solid_full))
+            _text_all = np.count_nonzero(cv2.bitwise_and(text_mask, solid_full))
+            _solid_area_pre = max(1, np.count_nonzero(solid_full))
+            _w_ratio_pre = np.count_nonzero(gray[solid_full > 0] > 190) / _solid_area_pre
+            if _conf_all < 25 and not (_text_all >= 220 and _w_ratio_pre >= 0.72):
                 return []
 
             solid_area = np.count_nonzero(solid_full)
@@ -1361,13 +1370,13 @@ class MangaAIDetector:
 
                 conf_in_lobe = np.count_nonzero(cv2.bitwise_and(confirmed_text_mask, s_mask))
                 text_in_lobe = np.count_nonzero(cv2.bitwise_and(text_mask, s_mask))
-                if conf_in_lobe < 40 or text_in_lobe < 30:
-                    continue
-                if conf_in_lobe < 250 and (conf_in_lobe / max(1.0, float(s_area))) < 0.015:
-                    continue
-
                 w_ratio = np.count_nonzero(gray[s_mask > 0] > 190) / s_area if s_area > 0 else 0
                 if w_ratio < 0.50:
+                    continue
+                _seg_strong_latin = (text_in_lobe >= 220 and w_ratio >= 0.72)
+                if (conf_in_lobe < 25 and not _seg_strong_latin) or text_in_lobe < 18:
+                    continue
+                if conf_in_lobe < 250 and not _seg_strong_latin and (conf_in_lobe / max(1.0, float(s_area))) < 0.015:
                     continue
 
                 orig_s_mask = s_mask
@@ -1464,7 +1473,7 @@ class MangaAIDetector:
 
         for src, st in candidates:
             area = int(st[cv2.CC_STAT_AREA])
-            if area < (80 if src == "conf" else 300):
+            if area < (50 if src == "conf" else 300):
                 continue
             bx = int(st[cv2.CC_STAT_LEFT])
             by = int(st[cv2.CC_STAT_TOP])
@@ -1477,10 +1486,10 @@ class MangaAIDetector:
             max_c = sub_seg.max() if sub_seg.size > 0 else 0
             mean_c = sub_seg[sub_seg > 0.20].mean() if np.any(sub_seg > 0.20) else 0
 
-            min_px = 28 if src == "conf" else 170
-            min_max_c = 0.50 if src == "conf" else 0.65
-            min_mean_c = 0.28 if src == "conf" else 0.35
-            min_dim = 12 if src == "conf" else 20
+            min_px = 18 if src == "conf" else 170
+            min_max_c = 0.42 if src == "conf" else 0.65
+            min_mean_c = 0.24 if src == "conf" else 0.35
+            min_dim = 8 if src == "conf" else 20
             if text_pixels < min_px or max_c < min_max_c or mean_c < min_mean_c:
                 continue
             if bh_i <= min_dim or bw_i <= min_dim:
@@ -2256,7 +2265,10 @@ def _verify_punctuation_with_ocr(ocr_canvas_bgr):
         if not cleaned:
             ok = False
         elif any(
-            ('\u3040' <= ch <= '\u30ff') or ('\u4e00' <= ch <= '\u9fff') or (ch in '。、ー….,')
+            ('\u3040' <= ch <= '\u30ff')
+            or ('\u4e00' <= ch <= '\u9fff')
+            or (ch.isascii() and ch.isalpha())
+            or (ch in '。、ー….,')
             for ch in cleaned
         ):
             ok = False
@@ -22558,6 +22570,11 @@ class MutarrisApp(QMainWindow):
         if updater is not None:
             QTimer.singleShot(3500, lambda: self.check_for_updates(manual=False))
 
+        # تشغيل الجولة التعريفية تلقائيًّا في أول تشغيل فقط
+        self._onboarding_overlay = None
+        if onboarding_tour is not None and not onboarding_tour.is_onboarding_seen():
+            QTimer.singleShot(900, self._maybe_auto_start_onboarding_tour)
+
     @staticmethod
     def _session_json_safe(obj):
         if obj is None or isinstance(obj, (str, int, float, bool)):
@@ -24408,6 +24425,16 @@ class MutarrisApp(QMainWindow):
         self.btn_adv_snap_guides.toggled.connect(lambda chk: self.view.set_snap_guides_enabled(chk))
         at_layout.addWidget(self.btn_adv_snap_guides)
 
+        self.btn_adv_chapter_handoff = QPushButton("مشاركة وتسليم الفصل...")
+        self.btn_adv_chapter_handoff.setIcon(svg_icon("export", "#7dd3fc", 13))
+        self.btn_adv_chapter_handoff.setIconSize(QSize(13, 13))
+        self.btn_adv_chapter_handoff.setFixedHeight(26)
+        self.btn_adv_chapter_handoff.setMinimumWidth(0)
+        set_widget_variant(self.btn_adv_chapter_handoff, "primary")
+        self.btn_adv_chapter_handoff.setToolTip("حزم الفصل كاملًا أو خفيفًا لتمريره بين المبيّض والمترجم والمنسّق والمدقّق")
+        self.btn_adv_chapter_handoff.clicked.connect(self.open_chapter_handoff_dialog)
+        at_layout.addWidget(self.btn_adv_chapter_handoff)
+
         self.btn_adv_team_pack = QPushButton("حزمة إعدادات الفريق")
         self.btn_adv_team_pack.setIcon(svg_icon("package", "#fde68a", 13))
         self.btn_adv_team_pack.setIconSize(QSize(13, 13))
@@ -24418,7 +24445,7 @@ class MutarrisApp(QMainWindow):
         self.btn_adv_team_pack.clicked.connect(self.open_team_pack_dialog)
         at_layout.addWidget(self.btn_adv_team_pack)
 
-        cur_ver_lbl = updater.get_current_version() if updater is not None else "1.0.4"
+        cur_ver_lbl = updater.get_current_version() if updater is not None else "1.0.5"
         self.btn_adv_check_updates = QPushButton("التحقق من التحديثات")
         self.btn_adv_check_updates.setIcon(svg_icon("download", "#86efac", 13))
         self.btn_adv_check_updates.setIconSize(QSize(13, 13))
@@ -24428,6 +24455,16 @@ class MutarrisApp(QMainWindow):
         self.btn_adv_check_updates.setToolTip(f"فحص أحدث إصدار للمُطَرِّس وتثبيته تلقائيًّا (الإصدار الحالي v{cur_ver_lbl})")
         self.btn_adv_check_updates.clicked.connect(lambda: self.check_for_updates(manual=True))
         at_layout.addWidget(self.btn_adv_check_updates)
+
+        self.btn_adv_tour = QPushButton("جولة تعريفية سريعة")
+        self.btn_adv_tour.setIcon(svg_icon("book-open", "#c4b5fd", 13))
+        self.btn_adv_tour.setIconSize(QSize(13, 13))
+        self.btn_adv_tour.setFixedHeight(26)
+        self.btn_adv_tour.setMinimumWidth(0)
+        set_widget_variant(self.btn_adv_tour, "secondary")
+        self.btn_adv_tour.setToolTip("عرض جولة إرشادية سريعة ومختصرة لأهم أجزاء البرنامج")
+        self.btn_adv_tour.clicked.connect(self.start_onboarding_tour)
+        at_layout.addWidget(self.btn_adv_tour)
 
         set_layout.addWidget(adv_tools_box)
 
@@ -25130,25 +25167,7 @@ class MutarrisApp(QMainWindow):
         """)
         self.btn_help_guide.clicked.connect(self.open_help_guide_dialog)
 
-        cur_ver_tb = updater.get_current_version() if updater is not None else "1.0.4"
-        self.btn_check_updates = QPushButton()
-        self.btn_check_updates.setIcon(svg_icon("refresh", "#86efac", 15))
-        self.btn_check_updates.setIconSize(QSize(15, 15))
-        self.btn_check_updates.setFixedSize(30, 30)
-        self.btn_check_updates.setToolTip(f"التحقق من التحديثات (الإصدار الحالي v{cur_ver_tb})")
-        self.btn_check_updates.setStyleSheet("""
-            QPushButton {
-                background-color: #162822;
-                border: 1px solid #2e5948;
-                border-radius: 6px;
-                padding: 0;
-            }
-            QPushButton:hover { background-color: #1f3a31; border-color: #4ade80; }
-        """)
-        self.btn_check_updates.clicked.connect(lambda: self.check_for_updates(manual=True))
-
         meta_grp_l.addWidget(self.btn_support_bmc)
-        meta_grp_l.addWidget(self.btn_check_updates)
         meta_grp_l.addWidget(self.btn_help_guide)
         self._toolbar_size_grp = size_grp
         self._toolbar_meta_grp = meta_grp
@@ -35380,6 +35399,32 @@ class MutarrisApp(QMainWindow):
         self.queue_session_save()
         self.status_bar.showMessage(f"{label}: حُدّثت {len(replacements)} فقاعة (Ctrl+Z للتراجع).", 4000)
 
+    def open_chapter_handoff_dialog(self):
+        try:
+            dlg = advanced_tools.ChapterHandoffDialog(self, parent=self)
+            dlg.exec_()
+        except Exception as e:
+            QMessageBox.warning(self, "مشاركة وتسليم الفصل", f"تعذّر فتح نافذة مشاركة الفصل:\n{e}")
+
+    def _maybe_auto_start_onboarding_tour(self):
+        if onboarding_tour is None or onboarding_tour.is_onboarding_seen():
+            return
+        if not self.isVisible():
+            return
+        self.start_onboarding_tour()
+
+    def start_onboarding_tour(self):
+        if onboarding_tour is None:
+            return
+        old = getattr(self, "_onboarding_overlay", None)
+        if old is not None:
+            try:
+                old._finish()
+            except Exception:
+                pass
+            self._onboarding_overlay = None
+        self._onboarding_overlay = onboarding_tour.OnboardingTourOverlay(self)
+
     def open_team_pack_dialog(self):
         dlg = advanced_tools.TeamPackDialog(self, parent=self)
         dlg.exec_()
@@ -35532,9 +35577,9 @@ class MutarrisApp(QMainWindow):
                 pass
         if manual:
             self.status_bar.showMessage("جارٍ التحقق من التحديثات...", 4000)
-            for b in (getattr(self, "btn_check_updates", None), getattr(self, "btn_adv_check_updates", None)):
-                if b is not None:
-                    b.setEnabled(False)
+            adv_btn = getattr(self, "btn_adv_check_updates", None)
+            if adv_btn is not None:
+                adv_btn.setEnabled(False)
         worker = updater.UpdateCheckWorker(parent=self)
         worker.check_finished.connect(lambda info, err, m=manual: self._on_update_check_finished(info, err, m))
         worker.finished.connect(lambda: setattr(self, "_update_check_worker", None))
@@ -35542,9 +35587,9 @@ class MutarrisApp(QMainWindow):
         worker.start()
 
     def _on_update_check_finished(self, info, err: str, manual: bool):
-        for b in (getattr(self, "btn_check_updates", None), getattr(self, "btn_adv_check_updates", None)):
-            if b is not None:
-                b.setEnabled(True)
+        adv_btn = getattr(self, "btn_adv_check_updates", None)
+        if adv_btn is not None:
+            adv_btn.setEnabled(True)
         if err or not info:
             if manual:
                 QMessageBox.warning(self, "التحديثات", err or "لم يُعثر على إصدارات منشورة بعد.")
@@ -35553,20 +35598,6 @@ class MutarrisApp(QMainWindow):
         lat_v = str(info.get("version") or "").strip()
         tag = str(info.get("tag") or f"v{lat_v}").strip()
         if updater.is_newer_version(lat_v, cur_v):
-            tb_btn = getattr(self, "btn_check_updates", None)
-            if tb_btn is not None:
-                tb_btn.setIcon(svg_icon("download", "#ffffff", 15))
-                tb_btn.setToolTip(f"يتوفر تحديث جديد للمُطَرِّس (v{lat_v}) — انقر للتحديث الآن")
-                tb_btn.setStyleSheet("""
-                    QPushButton {
-                        background-color: #15803d;
-                        border: 1.5px solid #4ade80;
-                        border-radius: 6px;
-                        padding: 0;
-                    }
-                    QPushButton:hover { background-color: #16a34a; border-color: #86efac; }
-                """)
-            adv_btn = getattr(self, "btn_adv_check_updates", None)
             if adv_btn is not None:
                 adv_btn.setText(f"تحديث متوفر (v{lat_v})")
                 adv_btn.setToolTip(f"الإصدار الحالي v{cur_v} — الجديد v{lat_v}")
