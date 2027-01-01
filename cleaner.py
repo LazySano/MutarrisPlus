@@ -13,6 +13,10 @@ import copy
 import shutil
 import hashlib
 import cv2
+for _qt_env in ("QT_QPA_PLATFORM_PLUGIN_PATH", "QT_PLUGIN_PATH"):
+    _val = os.environ.get(_qt_env, "")
+    if _val and ("cv2/qt" in _val.replace("\\", "/")):
+        os.environ.pop(_qt_env, None)
 import numpy as np
 
 
@@ -24445,7 +24449,7 @@ class MutarrisApp(QMainWindow):
         self.btn_adv_team_pack.clicked.connect(self.open_team_pack_dialog)
         at_layout.addWidget(self.btn_adv_team_pack)
 
-        cur_ver_lbl = updater.get_current_version() if updater is not None else "1.0.5"
+        cur_ver_lbl = updater.get_current_version() if updater is not None else "1.0.6"
         self.btn_adv_check_updates = QPushButton("التحقق من التحديثات")
         self.btn_adv_check_updates.setIcon(svg_icon("download", "#86efac", 13))
         self.btn_adv_check_updates.setIconSize(QSize(13, 13))
