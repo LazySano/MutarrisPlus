@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-وحدة التحقق من التحديثات والتحديث التلقائي لبرنامج المُطَرِّس (ويندوز ولينكس).
+وحدة التحقق من التحديثات والتحديث التلقائي لبرنامج المُطَرِّس بلس (ويندوز ولينكس).
 - تفحص أحدث إصدار منشور على GitHub.
 - تفضّل حزمة التحديث الخفيفة (دون النماذج الذكية) للحفاظ على حجم تنزيل صغير وسرعة التثبيت،
   مع التراجع تلقائيًّا للحزمة الكاملة عند الحاجة.
@@ -425,7 +425,7 @@ rm -f "$0" 2>/dev/null || true
 
 
 class UpdateDialog(QDialog):
-    """نافذة عرض وتنزيل وتثبيت تحديث المُطَرِّس تلقائيًّا (عربي RTL)."""
+    """نافذة عرض وتنزيل وتثبيت تحديث المُطَرِّس بلس تلقائيًّا (عربي RTL)."""
 
     def __init__(self, release_info: dict, main_window=None, parent=None):
         super().__init__(parent or main_window)
@@ -438,7 +438,7 @@ class UpdateDialog(QDialog):
         self._has_git = (not self._is_frozen) and os.path.isdir(os.path.join(self._repo_dir, ".git"))
 
         self.setLayoutDirection(Qt.RightToLeft)
-        self.setWindowTitle("تحديث المُطَرِّس")
+        self.setWindowTitle("تحديث المُطَرِّس بلس")
         self.setMinimumWidth(460)
         self.setStyleSheet(f"QDialog {{ background-color: {C_BG_WINDOW}; color: {C_TEXT_PRIMARY}; }}")
         self._build_ui()
@@ -589,7 +589,7 @@ class UpdateDialog(QDialog):
     def _on_download_ready(self, stage_root: str, temp_root: str):
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(100)
-        self.status_lbl.setText("جارٍ تطبيق التحديث وإعادة تشغيل المُطَرِّس...")
+        self.status_lbl.setText("جارٍ تطبيق التحديث وإعادة تشغيل المُطَرِّس بلس...")
         ok, err = apply_update_and_restart(stage_root, temp_root, main_window=self.main_window)
         if not ok:
             shutil.rmtree(temp_root, ignore_errors=True)
@@ -617,7 +617,7 @@ class UpdateDialog(QDialog):
         self.status_lbl.setText(err_msg)
         self.status_lbl.setStyleSheet("color: #fca5a5; font-size: 11px;")
         if "أُلغي" not in err_msg:
-            QMessageBox.warning(self, "تحديث المُطَرِّس", err_msg)
+            QMessageBox.warning(self, "تحديث المُطَرِّس بلس", err_msg)
 
     def _on_close_or_cancel(self):
         if self._dl_worker is not None and self._dl_worker.isRunning():

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-دليل استخدام المُطَرِّس المصوّر والمختصر.
+دليل استخدام المُطَرِّس بلس المصوّر والمختصر.
 يعمل مستقلًّا بالكامل بلا صور خارجية — يولّد الرسوم التوضيحية والأيقونات مباشرةً داخل الذاكرة.
 تطوير وصناعة: @adil7sai
 """
@@ -230,12 +230,12 @@ def _item(title: str, body: str, dot_color: str = "#38bdf8") -> str:
 
 
 class MutarrisHelpDialog(QDialog):
-    """نافذة دليل استخدام المُطَرِّس بمحاذاة عربية يمنى كاملة وحجم متوازن وخط مقروء."""
+    """نافذة دليل استخدام المُطَرِّس بلس بمحاذاة عربية يمنى كاملة وحجم متوازن وخط مقروء."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setLayoutDirection(Qt.RightToLeft)
-        self.setWindowTitle("دليل استخدام المُطَرِّس")
+        self.setWindowTitle("دليل استخدام المُطَرِّس بلس")
         self.setMinimumSize(680, 450)
         self.resize(780, 540)
         self.setSizeGripEnabled(True)
@@ -290,7 +290,7 @@ class MutarrisHelpDialog(QDialog):
             bfmt = blk.blockFormat()
             cur_align = bfmt.alignment()
             is_centered = bool(cur_align & Qt.AlignHCenter) and not bool(cur_align & (Qt.AlignLeft | Qt.AlignRight))
-            is_heading = bfmt.headingLevel() > 0 or bool(blk.text().startswith("المُطَرِّس —"))
+            is_heading = bfmt.headingLevel() > 0 or bool(blk.text().startswith("المُطَرِّس بلس —"))
             in_table = cur.currentTable() is not None
             new_fmt = QTextBlockFormat(bfmt)
             new_fmt.setLayoutDirection(Qt.RightToLeft)
@@ -392,7 +392,7 @@ class MutarrisHelpDialog(QDialog):
             (
                 "نظرة سريعة",
                 self._html_shell(
-                    '<h2 dir="rtl" align="right" style="color:#7dd3fc; margin:0 0 8px 0; font-size:18px;">المُطَرِّس — دليلك السريع</h2>'
+                    '<h2 dir="rtl" align="right" style="color:#7dd3fc; margin:0 0 8px 0; font-size:18px;">المُطَرِّس بلس — دليلك السريع</h2>'
                     '<p dir="rtl" align="right" style="color:#dbe4f0; margin:0 0 10px 0;">برنامج عربي متكامل لتبييض المانغا وترجمتها وتنسيقها وتصديرها بجودة عالية.</p>'
                     f'<p align="center" style="margin:8px 0;"><img src="{wf_uri}" width="520"/></p>'
                     + _item("افتح صورة أو فصلًا أو مجلدًا", "يمكنك اختيار إما صورة واحدة أو فصل أو مجلد، ولا حاجة لحفظ ملفات المشروع مستقلةً فهي تُحفظ مباشرةً في نفس مجلد الصورة أو الفصل. وما إن تفتح الفصل مرةً أخرى ستجد كافة تعديلاتك محفوظة.")
@@ -487,7 +487,7 @@ class MutarrisHelpDialog(QDialog):
                     '<h2 dir="rtl" align="right" style="color:#7dd3fc; margin:0 0 8px 0; font-size:18px;">العمل الجماعي للفريق</h2>'
                     '<p dir="rtl" align="right" style="color:#dbe4f0; margin:0 0 8px 0;">مسار العمل البسيط لتمرير الفصل بين أعضاء الفريق بملف واحد:</p>'
                     + _item("1. المبيّض", "يفتح صور الفصل الخام، يبيّض ويرمّم الصفحات، ثم يفتح تبويب «الأدوات المتقدمة» ويضغط «مشاركة وتسليم الفصل...» لتصدير حزمة كاملة بالصور (أو خفيفة إذا كانت الصور عند المنسّق).", "#f87171")
-                    + _item("2. المترجم", "إذا كان يستخدم المُطَرِّس يستورد الحزمة ويملأ «سطور الحلقة»، وإذا لم يستخدمه ترسل له ملف نصي أو Word ليعيده لك.", "#38bdf8")
+                    + _item("2. المترجم", "إذا كان يستخدم المُطَرِّس بلس يستورد الحزمة ويملأ «سطور الحلقة»، وإذا لم يستخدمه ترسل له ملف نصي أو Word ليعيده لك.", "#38bdf8")
                     + _item("3. المنسّق", "يستورد حزمة الفصل فتعود الأقنعة والنصوص والقاموس فورًا، وينسّق الفقاعات بالقوالب، ثم يصدّرها للمدقّق.", "#c084fc")
                     + _item("4. المدقّق", "يراجع كل الفقاعات في «التدقيق السريع» ويكتب الملاحظات أو يصدّر Word، ثم يعيد الحزمة للمنسّق لإخراج الفصل النهائي.", "#34d399")
                     + _item("متى أستخدم «حزمة إعدادات الفريق»؟", "مرة واحدة عند تأسيس الفريق لتوحيد الخطوط والقوالب والشعار والقاموس وترتيب الشريط بين الجميع.", "#fde047")
@@ -523,7 +523,7 @@ class MutarrisHelpDialog(QDialog):
         brand_l = QVBoxLayout(brand)
         brand_l.setContentsMargins(10, 8, 10, 8)
         brand_l.setSpacing(2)
-        t_lbl = QLabel("المُطَرِّس")
+        t_lbl = QLabel("المُطَرِّس بلس")
         t_lbl.setStyleSheet("color: #7dd3fc; font-weight: 800; font-size: 15px; border: none;")
         c_lbl = QLabel(f"صناعة وتطوير: {CREATOR_HANDLE}")
         c_lbl.setStyleSheet("color: #fde047; font-size: 12px; font-weight: 600; border: none;")
@@ -551,7 +551,7 @@ class MutarrisHelpDialog(QDialog):
         bottom = QHBoxLayout()
         bottom.setSpacing(8)
 
-        credit_lbl = QLabel(f"المُطَرِّس — تطوير {CREATOR_HANDLE}")
+        credit_lbl = QLabel(f"المُطَرِّس بلس — المطوّر الأصلي {CREATOR_HANDLE}")
         credit_lbl.setStyleSheet("color: #94a3b8; font-size: 12px;")
         bottom.addWidget(credit_lbl)
         bottom.addStretch()

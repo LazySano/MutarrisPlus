@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-المُطَرِّس - أداة تبييض وتنسيق فقاعات المانغا التفاعلية الاحترافية
+المُطَرِّس بلس - أداة تبييض وتنسيق فقاعات المانغا التفاعلية الاحترافية
 """
 
 import sys
@@ -8218,7 +8218,7 @@ def create_custom_tool_icon(kind, shortcut_tag="", size=QSize(36, 24), tag_color
 
 
 def create_app_icon():
-    """إنشاء أيقونة المُطَرِّس متعددة المقاسات لشريط المهام والنافذة مع توليد احتياطي تلقائي."""
+    """إنشاء أيقونة المُطَرِّس بلس متعددة المقاسات لشريط المهام والنافذة مع توليد احتياطي تلقائي."""
     icon = QIcon()
     icon_path = _resolve_resource_path("mutarris_icon.png")
     if os.path.exists(icon_path):
@@ -15998,7 +15998,7 @@ class SuggestionCellWidget(QWidget):
 
 
 class ApiTranslationSettingsDialog(QDialog):
-    """نافذة إعدادات مفتاح API المخصّص لاقتراح الترجمة الاحترافية بالسياق في المُطَرِّس."""
+    """نافذة إعدادات مفتاح API المخصّص لاقتراح الترجمة الاحترافية بالسياق في المُطَرِّس بلس."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -22667,7 +22667,7 @@ class ResponsiveCluster(QWidget):
 
 
 class MutarrisApp(QMainWindow):
-    """النافذة الرئيسية لبرنامج المُطَرِّس"""
+    """النافذة الرئيسية لبرنامج المُطَرِّس بلس"""
 
     MANGA_FONTS = DEFAULT_MANGA_FONTS
 
@@ -22677,7 +22677,7 @@ class MutarrisApp(QMainWindow):
         q_app = QApplication.instance()
         if q_app:
             q_app.installEventFilter(self.global_undo_filter)
-        self.setWindowTitle("المُطَرِّس")
+        self.setWindowTitle("المُطَرِّس بلس")
         app_ico = q_app.windowIcon() if (q_app and not q_app.windowIcon().isNull()) else create_app_icon()
         if not app_ico.isNull():
             self.setWindowIcon(app_ico)
@@ -23222,7 +23222,7 @@ class MutarrisApp(QMainWindow):
             return
 
         # إذا لم تكن هناك جلسة سابقة محفوظة، يُفتح البرنامج نظيفًا وفارغًا تمامًا
-        self.status_bar.showMessage("مرحبًا بك في المُطَرِّس. اسحب صفحات المانغا أو مجلد الفصل للبدء.", 5000)
+        self.status_bar.showMessage("مرحبًا بك في المُطَرِّس بلس. اسحب صفحات المانغا أو مجلد الفصل للبدء.", 5000)
 
     def _setup_ui(self):
         main_widget = QWidget()
@@ -25406,7 +25406,7 @@ class MutarrisApp(QMainWindow):
         self.btn_help_guide.setIcon(svg_icon("help-circle", "#7dd3fc", 17))
         self.btn_help_guide.setIconSize(QSize(17, 17))
         self.btn_help_guide.setFixedSize(30, 30)
-        self.btn_help_guide.setToolTip("دليل استخدام المُطَرِّس المصوّر واختصاراته — تطوير \u200e@adil7sai")
+        self.btn_help_guide.setToolTip("دليل استخدام المُطَرِّس بلس المصوّر واختصاراته — تطوير \u200e@adil7sai")
         self.btn_help_guide.setStyleSheet("""
             QPushButton {
                 background-color: #1b2838;
@@ -28927,7 +28927,7 @@ class MutarrisApp(QMainWindow):
         return dirs
 
     def _update_window_title(self):
-        self.setWindowTitle("المُطَرِّس")
+        self.setWindowTitle("المُطَرِّس بلس")
 
     def _update_chapter_browser_ui(self, mode=None):
         if mode in ("images", "chapters"):
@@ -35869,7 +35869,7 @@ class MutarrisApp(QMainWindow):
                 dlg.exec_()
         else:
             if manual:
-                QMessageBox.information(self, "التحديثات", f"تستخدم أحدث إصدار من المُطَرِّس (v{cur_v}).")
+                QMessageBox.information(self, "التحديثات", f"تستخدم أحدث إصدار من المُطَرِّس بلس (v{cur_v}).")
 
     def sync_tool_size(self, sz):
         sz_text = f"{sz} px"
@@ -40098,7 +40098,7 @@ class MutarrisApp(QMainWindow):
             )
 
     def save_current_project(self, show_msg=True, fallback_dir=None):
-        """حفظ كامل طبقات الفصل والنصوص والتبييض في ملف مشروع المُطَرِّس مفتوح (project.mutarris) شامل كاش مطابقة الترجمة"""
+        """حفظ كامل طبقات الفصل والنصوص والتبييض في ملف مشروع المُطَرِّس بلس مفتوح (project.mutarris) شامل كاش مطابقة الترجمة"""
         has_excl = bool(getattr(self, 'excluded_pages', None))
         active_ch_dir = (getattr(self, 'active_chapter_dir', '') or fallback_dir or '')
         if not self.images_list and not (has_excl and active_ch_dir and os.path.isdir(active_ch_dir)):
@@ -41217,7 +41217,7 @@ def main():
     app = QApplication(sys.argv)
     app.setLayoutDirection(Qt.RightToLeft)
     app.setApplicationName("Mutarris")
-    app.setApplicationDisplayName("المُطَرِّس")
+    app.setApplicationDisplayName("المُطَرِّس بلس")
     app.setDesktopFileName("mutarris")
 
     def _safe_excepthook(exc_type, exc_value, exc_tb):
@@ -41250,7 +41250,7 @@ def main():
         sock.write(json.dumps(passed_args).encode('utf-8'))
         sock.waitForBytesWritten(500)
         sock.disconnectFromServer()
-        print("المُطَرِّس مفتوح بالفعل. تم تنشيط النافذة الحالية.")
+        print("المُطَرِّس بلس مفتوح بالفعل. تم تنشيط النافذة الحالية.")
         sys.exit(0)
 
     # هذه هي النسخة الأولى: تنظيف أي مقبس سابق وتشغيل الخادم

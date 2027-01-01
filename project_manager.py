@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Mutarris Project Manager (مدير مشروع المُطَرِّس للمانغا)
+Mutarris Project Manager (مدير مشروع المُطَرِّس بلس للمانغا)
 نظام حفظ واسترجاع مشاريع المانغا القابلة للتعديل الكامل:
 - حفظ جميع النصوص والخطوط والألوان ومواضع الفقاعات كطبقات حية.
 - حفظ أقنعة التبييض والترميم الذكي.
@@ -20,7 +20,7 @@ LEGACY_MASKS_DIRNAME = ".cleanmanga_masks"
 
 
 def has_chapter_project(chapter_dir):
-    """التحقق من وجود ملف مشروع المُطَرِّس في مجلد الفصل"""
+    """التحقق من وجود ملف مشروع المُطَرِّس بلس في مجلد الفصل"""
     if not chapter_dir or not os.path.isdir(chapter_dir):
         return False
     return (os.path.exists(os.path.join(chapter_dir, PROJECT_FILENAME)) or

@@ -1,5 +1,5 @@
 """
-المُطَرِّس — Unified Studio Dark Design System & SVG Icon Library.
+المُطَرِّس بلس — Unified Studio Dark Design System & SVG Icon Library.
 
 Zero external dependencies beyond PyQt5 (including PyQt5.QtSvg) and stdlib.
 """
