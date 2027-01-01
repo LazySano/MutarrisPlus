@@ -1357,7 +1357,9 @@ class MangaAIDetector:
             _text_all = np.count_nonzero(cv2.bitwise_and(text_mask, solid_full))
             _solid_area_pre = max(1, np.count_nonzero(solid_full))
             _w_ratio_pre = np.count_nonzero(gray[solid_full > 0] > 190) / _solid_area_pre
-            if _conf_all < 25 and not (_text_all >= 220 and _w_ratio_pre >= 0.72):
+            _seg_sel_pre = (text_mask > 0) & (solid_full > 0)
+            _mean_seg_pre = float(orig_seg[_seg_sel_pre].mean()) if np.any(_seg_sel_pre) else 0.0
+            if _conf_all < 25 and not (_text_all >= 220 and _w_ratio_pre >= 0.72 and _mean_seg_pre >= 0.72):
                 return []
 
             solid_area = np.count_nonzero(solid_full)
@@ -1377,7 +1379,12 @@ class MangaAIDetector:
                 w_ratio = np.count_nonzero(gray[s_mask > 0] > 190) / s_area if s_area > 0 else 0
                 if w_ratio < 0.50:
                     continue
-                _seg_strong_latin = (text_in_lobe >= 220 and w_ratio >= 0.72)
+                _seg_sel_lobe = (text_mask > 0) & (s_mask > 0)
+                _mean_seg_lobe = float(orig_seg[_seg_sel_lobe].mean()) if np.any(_seg_sel_lobe) else 0.0
+                _dark_ink_lobe = np.count_nonzero(gray[s_mask > 0] < 180)
+                if _dark_ink_lobe < 12 or (s_area > 5000 and (_dark_ink_lobe / float(s_area)) < 0.005):
+                    continue
+                _seg_strong_latin = (text_in_lobe >= 220 and w_ratio >= 0.72 and _mean_seg_lobe >= 0.72)
                 if (conf_in_lobe < 25 and not _seg_strong_latin) or text_in_lobe < 18:
                     continue
                 if conf_in_lobe < 250 and not _seg_strong_latin and (conf_in_lobe / max(1.0, float(s_area))) < 0.015:
@@ -1444,7 +1451,13 @@ class MangaAIDetector:
                 else:
                     pure_w_s, mid_g_s = 1.0, 0.0
                 is_spiky_bubble = False
-                if pure_w_s >= 0.86 and mid_g_s <= 0.06:
+                if (
+                    pure_w_s >= 0.86
+                    and mid_g_s <= 0.06
+                    and circ_s >= 0.15
+                    and _mean_seg_lobe >= 0.55
+                    and (text_in_lobe / max(1.0, float(s_area))) >= 0.05
+                ):
                     ring_s = cv2.subtract(cv2.dilate(orig_s_mask, np.ones((7, 7), np.uint8)), orig_s_mask)
                     ring_gray = gray[ring_s > 0]
                     border_dark = (float(np.count_nonzero(ring_gray < 110)) / len(ring_gray)) if len(ring_gray) > 0 else 0.0
@@ -1471,6 +1484,10 @@ class MangaAIDetector:
 
                 fbx, fby, fbw, fbh = cv2.boundingRect(fc)
                 if fbh <= 20 or fbw <= 20:
+                    continue
+                _final_area = max(1, np.count_nonzero(s_mask))
+                _dark_ink_final = np.count_nonzero(gray[s_mask > 0] < 180)
+                if _dark_ink_final < 12 or (_final_area > 5000 and (_dark_ink_final / float(_final_area)) < 0.005):
                     continue
                 lobes_out.append((approx, s_mask, (fbx, fby, fbw, fbh)))
             return lobes_out
@@ -2264,7 +2281,10 @@ def _verify_punctuation_with_ocr(ocr_canvas_bgr):
         if hkey in _PUNCT_OCR_CACHE:
             return _PUNCT_OCR_CACHE[hkey]
         ocr = MangaOCROnnx.get_instance()
-        raw = (ocr(ocr_canvas_bgr) or "").strip()
+        try:
+            raw = (ocr(ocr_canvas_bgr, ocr_lang="jp") or "").strip()
+        except TypeError:
+            raw = (ocr(ocr_canvas_bgr) or "").strip()
         cleaned = re.sub(r"[\s\u3000]+", "", raw)
         if not cleaned:
             ok = False
@@ -17445,6 +17465,7 @@ class SubtitleAlignmentWorker(QThread):
         page_range=None,
         existing_results=None,
         preserve_user_edits=True,
+        ocr_lang="auto",
         parent=None,
     ):
         super().__init__(parent)
@@ -17461,6 +17482,9 @@ class SubtitleAlignmentWorker(QThread):
         self.page_range = tuple(page_range) if page_range else None
         self.existing_results = copy.deepcopy(list(existing_results)) if existing_results else None
         self.preserve_user_edits = bool(preserve_user_edits)
+        self.ocr_lang = str(ocr_lang or "auto").strip().lower()
+        if self.ocr_lang not in ("auto", "jp", "en"):
+            self.ocr_lang = "auto"
         self.merge_stats = {}
         self._cancelled = False
 
@@ -17509,9 +17533,10 @@ class SubtitleAlignmentWorker(QThread):
                     with open(align_cache_path, "r", encoding="utf-8") as f:
                         cdata = json.load(f)
                     if (
-                        cdata.get("aligner_version") == 9
+                        cdata.get("aligner_version") == 11
                         and cdata.get("jp_sub_path") == self.jp_sub_path
                         and cdata.get("ar_sub_path") == self.ar_sub_path
+                        and cdata.get("ocr_lang", "auto") == self.ocr_lang
                         and abs(cdata.get("jp_mtime", 0.0) - jp_mtime) < 1.0
                         and abs(cdata.get("ar_mtime", 0.0) - ar_mtime) < 1.0
                         and cdata.get("page_range") == (list(self.page_range) if self.page_range else None)
@@ -17544,6 +17569,7 @@ class SubtitleAlignmentWorker(QThread):
                 progress_cb=lambda c, t, m: self.progress_changed.emit(c, t, m),
                 is_cancelled_fn=lambda: self._cancelled,
                 force_reocr=self.force_reocr,
+                ocr_lang=self.ocr_lang,
             )
             if self._cancelled:
                 return
@@ -17650,7 +17676,8 @@ class SubtitleAlignmentWorker(QThread):
                             pass
                         _save_timestamped_align_backup(align_cache_path, max_keep=15)
                     payload_cache = {
-                        "aligner_version": 9,
+                        "aligner_version": 11,
+                        "ocr_lang": self.ocr_lang,
                         "jp_sub_path": self.jp_sub_path,
                         "ar_sub_path": self.ar_sub_path,
                         "jp_mtime": jp_mtime,
@@ -17875,8 +17902,16 @@ class SubtitleAlignmentDialog(QDialog):
         self._init_align_timer.timeout.connect(self._run_initial_alignment_if_needed)
 
         saved_cfg = self._load_saved_paths()
-        default_jp = initial_jp_path or saved_cfg.get("jp_path", "")
-        default_ar = initial_ar_path or saved_cfg.get("ar_path", "")
+        first_dir = (
+            os.path.dirname(os.path.abspath(self.main_window.images_list[0]))
+            if (hasattr(self.main_window, 'images_list') and self.main_window.images_list)
+            else ""
+        )
+        ch_jp, ch_ar = self._load_chapter_sub_paths(first_dir)
+        ch_lang = self._load_chapter_ocr_lang(first_dir)
+        default_jp = initial_jp_path or ch_jp
+        default_ar = initial_ar_path or ch_ar
+        self._init_ocr_lang = ch_lang
         self.show_furigana = bool(saved_cfg.get("show_furigana", True))
         self._episode_furigana_map = {}
 
@@ -17902,12 +17937,82 @@ class SubtitleAlignmentDialog(QDialog):
                 pass
         return {}
 
+    def _load_chapter_sub_paths(self, chapter_dir):
+        """استرجاع مسارات ملفات الترجمة الخاصة بهذا الفصل فقط (دون تسريب ملفات فصل آخر)."""
+        if not chapter_dir:
+            return "", ""
+        ch_abs = os.path.abspath(chapter_dir)
+        align_cache_path = os.path.join(ch_abs, ".cleanmanga_sub_align_cache.json")
+        if os.path.exists(align_cache_path):
+            try:
+                with open(align_cache_path, "r", encoding="utf-8") as f:
+                    cdata = json.load(f) or {}
+                if isinstance(cdata, dict):
+                    c_jp = str(cdata.get("jp_sub_path") or "").strip()
+                    c_ar = str(cdata.get("ar_sub_path") or "").strip()
+                    if c_jp or c_ar:
+                        return c_jp, c_ar
+            except Exception:
+                pass
+        cfg = self._load_saved_paths()
+        ch_state = (cfg.get("chapters_state") or {}).get(ch_abs)
+        if isinstance(ch_state, dict):
+            return str(ch_state.get("jp_path") or "").strip(), str(ch_state.get("ar_path") or "").strip()
+        return "", ""
+
+    def _load_chapter_ocr_lang(self, chapter_dir):
+        if not chapter_dir:
+            return "auto"
+        ch_abs = os.path.abspath(chapter_dir)
+        align_cache_path = os.path.join(ch_abs, ".cleanmanga_sub_align_cache.json")
+        if os.path.exists(align_cache_path):
+            try:
+                with open(align_cache_path, "r", encoding="utf-8") as f:
+                    cdata = json.load(f) or {}
+                lang = str(cdata.get("ocr_lang") or "").strip().lower()
+                if lang in ("auto", "jp", "en"):
+                    return lang
+            except Exception:
+                pass
+        cfg = self._load_saved_paths()
+        ch_state = (cfg.get("chapters_state") or {}).get(ch_abs)
+        if isinstance(ch_state, dict):
+            lang = str(ch_state.get("ocr_lang") or "").strip().lower()
+            if lang in ("auto", "jp", "en"):
+                return lang
+        return "auto"
+
+    def _get_selected_ocr_lang(self):
+        cmb = getattr(self, "ocr_lang_combo", None)
+        if cmb is not None:
+            val = str(cmb.currentData() or "auto").strip().lower()
+            if val in ("auto", "jp", "en"):
+                return val
+        return "auto"
+
+    def _set_selected_ocr_lang(self, lang):
+        cmb = getattr(self, "ocr_lang_combo", None)
+        if cmb is None:
+            return
+        val = str(lang or "auto").strip().lower()
+        if val not in ("auto", "jp", "en"):
+            val = "auto"
+        idx = cmb.findData(val)
+        if idx >= 0:
+            cmb.blockSignals(True)
+            cmb.setCurrentIndex(idx)
+            cmb.blockSignals(False)
+
     def _save_paths(self):
         try:
             os.makedirs(os.path.dirname(SUBTITLE_ALIGN_CONFIG_PATH), exist_ok=True)
             cfg = self._load_saved_paths()
-            cfg["jp_path"] = self.jp_path_edit.text().strip()
-            cfg["ar_path"] = self.ar_path_edit.text().strip()
+            cfg.pop("jp_path", None)
+            cfg.pop("ar_path", None)
+            cfg.pop("last_page", None)
+            cfg.pop("last_row", None)
+            cfg.pop("last_bubble", None)
+            cfg.pop("last_file", None)
             cfg["docked_mode"] = bool(getattr(self, '_is_docked', False))
             cfg["show_furigana"] = bool(getattr(self, 'show_furigana', True))
             first_dir = os.path.dirname(os.path.abspath(self.main_window.images_list[0])) if (hasattr(self.main_window, 'images_list') and self.main_window.images_list) else ""
@@ -17915,15 +18020,14 @@ class SubtitleAlignmentDialog(QDialog):
                 if "chapters_state" not in cfg or not isinstance(cfg["chapters_state"], dict):
                     cfg["chapters_state"] = {}
                 cfg["chapters_state"][first_dir] = {
+                    "jp_path": self.jp_path_edit.text().strip(),
+                    "ar_path": self.ar_path_edit.text().strip(),
+                    "ocr_lang": self._get_selected_ocr_lang(),
                     "last_page": getattr(self, '_last_saved_page', ''),
                     "last_row": getattr(self, '_last_saved_row', -1),
                     "last_bubble": getattr(self, '_last_saved_bubble', ''),
                     "last_file": getattr(self, '_last_saved_file', '')
                 }
-            cfg["last_page"] = getattr(self, '_last_saved_page', '')
-            cfg["last_row"] = getattr(self, '_last_saved_row', -1)
-            cfg["last_bubble"] = getattr(self, '_last_saved_bubble', '')
-            cfg["last_file"] = getattr(self, '_last_saved_file', '')
             _write_json_atomic(SUBTITLE_ALIGN_CONFIG_PATH, cfg, ensure_ascii=False, indent=2)
         except Exception as e:
             print(f"Warning: could not update subtitle config: {e}")
@@ -17957,13 +18061,6 @@ class SubtitleAlignmentDialog(QDialog):
                 pos["bubble"] = str(ch_state.get("last_bubble") or "")
                 pos["file"] = str(ch_state.get("last_file") or "")
                 return pos
-
-        if cfg.get("last_page") or (cfg.get("last_row") is not None and cfg.get("last_row") >= 0):
-            pos["page"] = str(cfg.get("last_page") or "")
-            pos["row"] = cfg.get("last_row")
-            pos["bubble"] = str(cfg.get("last_bubble") or "")
-            pos["file"] = str(cfg.get("last_file") or "")
-            return pos
 
         return pos
 
@@ -18366,7 +18463,18 @@ class SubtitleAlignmentDialog(QDialog):
         row1.addWidget(self.spin_range_from)
         row1.addWidget(lbl_range_sep)
         row1.addWidget(self.spin_range_to)
+        self.ocr_lang_combo = QComboBox()
+        self.ocr_lang_combo.setFixedHeight(28)
+        self.ocr_lang_combo.setMinimumWidth(104)
+        self.ocr_lang_combo.addItem("لغة: تلقائي", "auto")
+        self.ocr_lang_combo.addItem("لغة: ياباني", "jp")
+        self.ocr_lang_combo.addItem("لغة: إنجليزي", "en")
+        self.ocr_lang_combo.setToolTip("تحديد لغة فقاعات المانغا الأصلية — «تلقائي» يكتشف لغة كل صفحة، و«إنجليزي» يوقف نموذج اليابانية تمامًا")
+        self._set_selected_ocr_lang(getattr(self, "_init_ocr_lang", "auto"))
+        self.ocr_lang_combo.activated.connect(lambda _i: (self._save_paths(), self.start_alignment(force_reocr=True, force_realign=True)))
+
         row1.addWidget(self.btn_run_align)
+        row1.addWidget(self.ocr_lang_combo)
         row1.addWidget(self.btn_reocr)
         row1.addWidget(self.btn_dock_to_bottom)
         top_layout.addWidget(self.row1_widget)
@@ -19640,7 +19748,8 @@ class SubtitleAlignmentDialog(QDialog):
             jp_mtime = _subtitle_spec_mtime(jp_path)
             ar_mtime = _subtitle_spec_mtime(ar_path)
             _write_json_atomic(align_cache_path, {
-                "aligner_version": 9,
+                "aligner_version": 11,
+                "ocr_lang": self._get_selected_ocr_lang(),
                 "jp_sub_path": jp_path,
                 "ar_sub_path": ar_path,
                 "jp_mtime": jp_mtime,
@@ -19795,6 +19904,7 @@ class SubtitleAlignmentDialog(QDialog):
             page_range=page_range,
             existing_results=self.alignment_results if self.alignment_results else None,
             preserve_user_edits=preserve_user_edits,
+            ocr_lang=self._get_selected_ocr_lang(),
             parent=self
         )
         self.worker._gen = getattr(self, '_chapter_switch_generation', 0)
@@ -24449,7 +24559,7 @@ class MutarrisApp(QMainWindow):
         self.btn_adv_team_pack.clicked.connect(self.open_team_pack_dialog)
         at_layout.addWidget(self.btn_adv_team_pack)
 
-        cur_ver_lbl = updater.get_current_version() if updater is not None else "1.0.6"
+        cur_ver_lbl = updater.get_current_version() if updater is not None else "1.0.7"
         self.btn_adv_check_updates = QPushButton("التحقق من التحديثات")
         self.btn_adv_check_updates.setIcon(svg_icon("download", "#86efac", 13))
         self.btn_adv_check_updates.setIconSize(QSize(13, 13))
@@ -29137,6 +29247,11 @@ class MutarrisApp(QMainWindow):
             dlg._last_saved_row = -1
             dlg._last_saved_bubble = ""
             dlg._last_saved_file = ""
+            dlg.jp_path_edit.setText("")
+            dlg.ar_path_edit.setText("")
+            dlg._episode_furigana_map = {}
+            if hasattr(dlg, "_set_selected_ocr_lang"):
+                dlg._set_selected_ocr_lang(dlg._load_chapter_ocr_lang(chapter_dir))
 
             if hasattr(dlg, 'sync_page_range_bounds'):
                 dlg.sync_page_range_bounds(reset_values=True)
@@ -29146,12 +29261,17 @@ class MutarrisApp(QMainWindow):
                 with open(cache_path, "r", encoding="utf-8") as f:
                     cdata = json.load(f)
                 if isinstance(cdata, dict) and cdata.get("results"):
-                    if cdata.get("jp_sub_path"):
-                        dlg.jp_path_edit.setText(cdata["jp_sub_path"])
-                    if cdata.get("ar_sub_path"):
-                        dlg.ar_path_edit.setText(cdata["ar_sub_path"])
+                    c_jp = str(cdata.get("jp_sub_path") or "").strip()
+                    c_ar = str(cdata.get("ar_sub_path") or "").strip()
+                    dlg.jp_path_edit.setText(c_jp)
+                    dlg.ar_path_edit.setText(c_ar)
+                    dlg._reload_episode_furigana_map(c_jp)
                     dlg._on_alignment_ready(cdata["results"], cdata.get("page_meta", {}))
                     return
+            ch_jp, ch_ar = dlg._load_chapter_sub_paths(chapter_dir)
+            dlg.jp_path_edit.setText(ch_jp)
+            dlg.ar_path_edit.setText(ch_ar)
+            dlg._reload_episode_furigana_map(ch_jp)
             dlg._update_apply_buttons_state()
             dlg._update_resume_pos_label()
             dlg._update_stats_summary()

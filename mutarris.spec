@@ -14,6 +14,7 @@ project_root = os.path.abspath(SPECPATH)
 datas = [
     (os.path.join(project_root, "mutarris_icon.png"), "."),
     (os.path.join(project_root, "fonts"), "fonts"),
+    (os.path.join(project_root, "ocr_assets"), "ocr_assets"),
     (os.path.join(project_root, "style_engine", "golden_corpus_185_187.json"), "style_engine"),
     (os.path.join(project_root, "style_engine", "qt_font_calibration.json"), "style_engine"),
 ]
@@ -27,6 +28,10 @@ datas += collect_data_files("sudachipy")
 datas += collect_data_files("sudachidict_core")
 try:
     datas += collect_data_files("rapidocr_onnxruntime")
+except Exception:
+    pass
+try:
+    datas += collect_data_files("wordninja")
 except Exception:
     pass
 
@@ -56,6 +61,7 @@ hiddenimports = [
     "updater",
     "onboarding_tour",
     "rapidocr_onnxruntime",
+    "wordninja",
     "cleaner",
 ]
 

@@ -2196,8 +2196,187 @@ def format_diff_rich_html(text, mask):
     return ''.join(out)
 
 
+_EN_GLUE_WORDS = frozenset({
+    "the", "to", "of", "in", "on", "at", "a", "i", "is", "it", "an", "or", "as", "by",
+    "we", "he", "me", "my", "no", "so", "up", "do", "be", "you", "are", "not", "and",
+    "for", "that", "this", "with", "have", "from", "they", "your", "what", "will",
+    "can", "but", "all", "one", "out", "get", "got", "say", "take", "should", "could",
+    "would", "now", "even", "him", "her", "his", "she", "our", "was", "were", "has",
+    "had", "did", "does",
+})
+
+_EN_VOCATIVE_SKIP = frozenset({
+    "too", "though", "right", "please", "man", "sir", "kid", "boy", "girl", "bro",
+    "dude", "pal", "buddy", "boss", "captain", "doctor", "master", "sensei", "hey",
+    "huh", "eh", "no", "yes", "yeah", "ok", "okay", "wait", "well", "now", "then",
+    "here", "there", "indeed", "either", "anyway", "really", "seriously", "honestly",
+    "thanks",
+})
+
+_EN_CONTRACTION_MAP = (
+    (r"\bIMA\b", "I'm a"),
+    (r"\bIM\b", "I'm"),
+    (r"\bIVE\b", "I've"),
+    (r"\bWEVE\b", "we've"),
+    (r"\bYOURE\b", "you're"),
+    (r"\bYOUD\b", "you'd"),
+    (r"\bTHEYRE\b", "they're"),
+    (r"\bTHEYVE\b", "they've"),
+    (r"\bCANT\b", "can't"),
+    (r"\bDONT\b", "don't"),
+    (r"\bWONT\b", "won't"),
+    (r"\bDIDNT\b", "didn't"),
+    (r"\bDOESNT\b", "doesn't"),
+    (r"\bISNT\b", "isn't"),
+    (r"\bARENT\b", "aren't"),
+    (r"\bWASNT\b", "wasn't"),
+    (r"\bWERENT\b", "weren't"),
+    (r"\bHAVENT\b", "haven't"),
+    (r"\bHASNT\b", "hasn't"),
+    (r"\bWOULDNT\b", "wouldn't"),
+    (r"\bCOULDNT\b", "couldn't"),
+    (r"\bSHOULDNT\b", "shouldn't"),
+    (r"\bSHOULDVE\b", "should've"),
+    (r"\bCOULDVE\b", "could've"),
+    (r"\bWOULDVE\b", "would've"),
+)
+
+_EN_JP_REAL_CHAR_RE = re.compile(r'[\u3041-\u3096\u30a1-\u30fa\u4e00-\u9fff]')
+
+_WORDNINJA_MOD = None
+_WORDNINJA_DICT = None
+_WORDNINJA_INIT = False
+
+
+def _get_wordninja():
+    global _WORDNINJA_MOD, _WORDNINJA_DICT, _WORDNINJA_INIT
+    if _WORDNINJA_INIT:
+        return _WORDNINJA_MOD, _WORDNINJA_DICT
+    _WORDNINJA_INIT = True
+    try:
+        import wordninja as _wn
+        _WORDNINJA_MOD = _wn
+        _WORDNINJA_DICT = frozenset(_wn.DEFAULT_LANGUAGE_MODEL._wordcost.keys())
+    except Exception:
+        _WORDNINJA_MOD = None
+        _WORDNINJA_DICT = None
+    return _WORDNINJA_MOD, _WORDNINJA_DICT
+
+
+def _split_glued_en_token(tok: str) -> str:
+    wn, wn_dict = _get_wordninja()
+    if wn is None or not wn_dict:
+        return tok
+    low = tok.lower()
+    if len(low) < 3 or low in wn_dict:
+        return tok
+    parts = wn.split(low)
+    if len(parts) < 2:
+        return tok
+    if not all(p in wn_dict for p in parts):
+        return tok
+    if any(len(p) == 1 and p not in ("a", "i") for p in parts):
+        return tok
+    if not any(p in _EN_GLUE_WORDS for p in parts):
+        return tok
+    return " ".join(parts)
+
+
+def clean_and_normalize_english_ocr(text: str, from_vlm: bool = False) -> str:
+    """تنظيف نصوص OCR الإنجليزية: فك الشرطة السطرية، ضبط المسافات والاختصارات، وتحويل ALL CAPS إلى حالة جملة طبيعية."""
+    if not text:
+        return ""
+    s = str(text).strip()
+    s = s.replace("\u2019", "'").replace("\u2018", "'").replace("\u201c", '"').replace("\u201d", '"')
+    # 0. إصلاح أخطاء التمييز الشائعة بين الأرقام والحروف داخل الكلمات الإنجليزية
+    s = re.sub(r'(?<=[A-Za-z])0(?=[A-Za-z])', 'O', s)
+    s = re.sub(r'(?<=[A-Za-z])1(?=[A-Za-z])', 'I', s)
+    s = re.sub(r"\bYol're\b", "You're", s, flags=re.I)
+    s = re.sub(
+        r"\b1\s+(?=(?:got|am|was|will|can|can't|don't|didn't|won't|have|had|need|want|know|think|should|could|would|feel|see|hear|just|still|really|never|always)\b)",
+        "I ",
+        s,
+        flags=re.I,
+    )
+    # 1. فك الشرطة بين جزأي كلمة مقسومة على سطرين (PRES- SURE? -> PRESSURE?)
+    s = re.sub(r'([A-Za-z]{2,})-\s+([A-Za-z]{2,})', r'\1\2', s)
+    # 2. إزالة المسافات الزائدة قبل علامات الترقيم وحول الفاصلة العليا
+    s = re.sub(r'\s+([!?.,;:])', r'\1', s)
+    s = re.sub(r"([A-Za-z])\s*'\s*([A-Za-z])", r"\1'\2", s)
+    # 3. إضافة مسافة بعد الفاصلة/النقطة/علامة الاستفهام/التعجب عند التصاقها بحرف
+    s = re.sub(r'([,;:])([A-Za-z])', r'\1 \2', s)
+    s = re.sub(r'(\.{3}|[!?]+|\.)([A-Za-z])', r'\1 \2', s)
+    # 4. فصل لاحقة الاختصار الملتصقة بالكلمة التالية (YOU'REA -> YOU'RE A, I'DSAY -> I'D SAY)
+    s = re.sub(r"([A-Za-z]+'(?:re|ve|ll|d|m|s|t))([A-Za-z]+)", r"\1 \2", s, flags=re.I)
+    # 5. تصحيح الاختصارات المفقودة الفاصلة العليا
+    for pat, repl in _EN_CONTRACTION_MAP:
+        s = re.sub(pat, repl, s, flags=re.I)
+    # 6. فك الكلمات الملتصقة بأمان باستخدام wordninja (يتجاوزها لمخرجات VLM لأن مسافاتها دقيقة أصلًا)
+    if not from_vlm:
+        def _fix_word_or_contraction(m):
+            prefix = m.group(1)
+            suffix = m.group(2) or ""
+            return _split_glued_en_token(prefix) + suffix
+        s = re.sub(r"\b([A-Za-z]+)('(?:re|ve|ll|d|m|s|t))?\b", _fix_word_or_contraction, s)
+    if from_vlm:
+        s = re.sub(r'!{4,}', '!!!', s)
+    s = re.sub(r'\s+', ' ', s).strip()
+    s = re.sub(r'\s+([!?.,;:])', r'\1', s)
+
+    # 7. تحويل ALL CAPS إلى حالة جملة طبيعية (حساب النسبة قبل فك الكلمات لأن wordninja يُرجع أحرفًا صغيرة)
+    raw_alpha = [ch for ch in text if ch.isascii() and ch.isalpha()]
+    caps_thresh = 0.55 if from_vlm else 0.75
+    is_all_caps = len(raw_alpha) >= 2 and (sum(1 for ch in raw_alpha if ch.isupper()) / len(raw_alpha)) >= caps_thresh
+    if is_all_caps:
+        s = s.lower()
+        _, wn_dict = _get_wordninja()
+        # تعظيم الحرف الأول في بداية الفقاعة وبعد علامات نهاية الجملة
+        s = re.sub(r'^([^A-Za-z]*)([a-z])', lambda m: m.group(1) + m.group(2).upper(), s)
+        s = re.sub(
+            r'((?:\.{3}|[.!?]+)["\')\]\s]+)([a-z])',
+            lambda m: m.group(1) + m.group(2).upper(),
+            s,
+        )
+        # تعظيم الضمير I واختصاراته دائمًا
+        s = re.sub(r"\bi(?='(?:m|d|ve|ll)\b|\b)", "I", s)
+        # تعظيم أسماء العلم بعد الفاصلة قبل نهاية الجملة (مثل ", Vegapunk!!")
+        def _cap_vocative(m):
+            word, punct = m.group(1), m.group(2)
+            if word.lower() in _EN_VOCATIVE_SKIP:
+                return m.group(0)
+            return f", {word[0].upper() + word[1:]}{punct}"
+        s = re.sub(r',\s+([a-z][a-z\'-]{1,})([.!?]+(?:\s|$))', _cap_vocative, s)
+        # تعظيم الكلمات غير الموجودة في القاموس الإنجليزي (مثل Kuma, Kizaru, Vegapunk, Labophase)
+        if wn_dict:
+            def _cap_proper(m):
+                base, poss = m.group(1), m.group(2) or ""
+                low = base.lower()
+                if len(low) >= 3 and low not in wn_dict and base[0].islower():
+                    return base[0].upper() + base[1:] + poss
+                return m.group(0)
+            s = re.sub(r"\b([A-Za-z]+)('s)?\b", _cap_proper, s)
+
+    return s
+
+
+def _resolve_en_rec_model_path() -> str:
+    candidates = []
+    if getattr(sys, "frozen", False):
+        exe_dir = os.path.dirname(sys.executable)
+        candidates.append(os.path.join(exe_dir, "ocr_assets", "en_PP-OCRv4_rec_infer.onnx"))
+        meipass = getattr(sys, "_MEIPASS", "")
+        if meipass:
+            candidates.append(os.path.join(meipass, "ocr_assets", "en_PP-OCRv4_rec_infer.onnx"))
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    candidates.append(os.path.join(base_dir, "ocr_assets", "en_PP-OCRv4_rec_infer.onnx"))
+    for p in candidates:
+        if os.path.isfile(p) and os.path.getsize(p) > 100000:
+            return p
+    return ""
+
+
 class LatinOCROnnx:
-    """محرك قراءة النصوص الإنجليزية واللاتينية محليًّا (RapidOCR ONNX) كمساند لمحرك Manga-OCR."""
+    """محرك قراءة النصوص الإنجليزية واللاتينية محليًّا (RapidOCR ONNX + en_PP-OCRv4) كمساند لمحرك Manga-OCR."""
     _instance = None
 
     @classmethod
@@ -2208,6 +2387,7 @@ class LatinOCROnnx:
 
     def __init__(self):
         self._ocr = None
+        self._rec_only = None
         self._init_done = False
         self.available = False
 
@@ -2217,10 +2397,28 @@ class LatinOCROnnx:
         self._init_done = True
         try:
             from rapidocr_onnxruntime import RapidOCR
-            self._ocr = RapidOCR()
+            en_rec = _resolve_en_rec_model_path()
+            kwargs = dict(
+                use_cls=False,
+                box_thresh=0.30,
+                thresh=0.25,
+                unclip_ratio=2.2,
+                text_score=0.30,
+            )
+            if en_rec:
+                kwargs["rec_model_path"] = en_rec
+            self._ocr = RapidOCR(**kwargs)
+            rec_kwargs = dict(use_det=False, use_cls=False)
+            if en_rec:
+                rec_kwargs["rec_model_path"] = en_rec
+            try:
+                self._rec_only = RapidOCR(**rec_kwargs)
+            except Exception:
+                self._rec_only = None
             self.available = True
         except Exception:
             self._ocr = None
+            self._rec_only = None
             self.available = False
 
     def recognize(self, img_bgr_or_pil):
@@ -2244,14 +2442,15 @@ class LatinOCROnnx:
                 return '', 0.0
 
             h, w = img_bgr.shape[:2]
-            if min(h, w) < 64:
-                scale = max(2.0, 72.0 / max(1, min(h, w)))
-                img_bgr = cv2.resize(
-                    img_bgr,
-                    (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
-                    interpolation=cv2.INTER_CUBIC,
-                )
-            img_bgr = cv2.copyMakeBorder(img_bgr, 12, 12, 12, 12, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+            scale = min(4.0, max(2.5, 360.0 / max(1, min(h, w))))
+            up = cv2.resize(
+                img_bgr,
+                (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
+                interpolation=cv2.INTER_CUBIC,
+            )
+            blur = cv2.GaussianBlur(up, (0, 0), 1.2)
+            up = cv2.addWeighted(up, 1.35, blur, -0.35, 0)
+            img_bgr = cv2.copyMakeBorder(up, 32, 32, 32, 32, cv2.BORDER_CONSTANT, value=(255, 255, 255))
 
             result, _ = self._ocr(img_bgr)
             if not result:
@@ -2270,8 +2469,47 @@ class LatinOCROnnx:
                 ys = [float(p[1]) for p in box]
                 cx = sum(xs) / max(1, len(xs))
                 cy = sum(ys) / max(1, len(ys))
-                bh = max(1.0, max(ys) - min(ys))
-                x0 = min(xs)
+                x0, x1 = min(xs), max(xs)
+                y0, y1 = min(ys), max(ys)
+                bw_box = max(1.0, x1 - x0)
+                bh = max(1.0, y1 - y0)
+
+                # تقسيم السطرين المتلاصقين رأسيًّا (مثل GUARD / POINT!!) عند انخفاض الحبر في المنتصف
+                if self._rec_only is not None and bh > 0.48 * bw_box and bh >= 55.0 and score < 0.85:
+                    ih_b, iw_b = img_bgr.shape[:2]
+                    ix0, iy0 = max(0, int(x0)), max(0, int(y0))
+                    ix1, iy1 = min(iw_b, int(x1)), min(ih_b, int(y1))
+                    sub = img_bgr[iy0:iy1, ix0:ix1]
+                    if sub.size > 0 and sub.shape[0] >= 40 and sub.shape[1] >= 40:
+                        gray_s = cv2.cvtColor(sub, cv2.COLOR_BGR2GRAY)
+                        row_ink = (gray_s < 140).sum(axis=1)
+                        sh = sub.shape[0]
+                        m0, m1 = int(sh * 0.30), int(sh * 0.70)
+                        if m1 > m0 + 2:
+                            split_y = m0 + int(np.argmin(row_ink[m0:m1]))
+                            top_max = int(row_ink[:split_y].max()) if split_y > 0 else 0
+                            bot_max = int(row_ink[split_y:].max()) if split_y < sh else 0
+                            peak = max(top_max, bot_max)
+                            if peak > 0 and row_ink[split_y] <= 0.45 * peak:
+                                pad_t = cv2.copyMakeBorder(sub[:split_y, :], 12, 12, 12, 12, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+                                pad_b = cv2.copyMakeBorder(sub[split_y:, :], 12, 12, 12, 12, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+                                r_top, _ = self._rec_only(pad_t)
+                                r_bot, _ = self._rec_only(pad_b)
+                                if r_top and r_bot and r_top[0] and r_bot[0]:
+                                    t_txt = str(r_top[0][0] or '').strip()
+                                    t_sc = float(r_top[0][1] or 0.0)
+                                    b_txt = str(r_bot[0][0] or '').strip()
+                                    b_sc = float(r_bot[0][1] or 0.0)
+                                    avg_split = 0.5 * (t_sc + b_sc)
+                                    old_alpha = sum(1 for c in txt if c.isascii() and c.isalpha())
+                                    new_alpha = sum(1 for c in (t_txt + b_txt) if c.isascii() and c.isalpha())
+                                    if t_txt and b_txt and (avg_split >= score or (new_alpha > old_alpha and avg_split >= 0.55)):
+                                        items.append((y0 + split_y * 0.5, x0, cx, max(1.0, float(split_y)), t_txt, t_sc))
+                                        items.append((y0 + split_y + (sh - split_y) * 0.5, x0, cx, max(1.0, float(sh - split_y)), b_txt, b_sc))
+                                        scores.extend([t_sc, b_sc])
+                                        heights.extend([max(1.0, float(split_y)), max(1.0, float(sh - split_y))])
+                                        continue
+
                 items.append((cy, x0, cx, bh, txt, score))
                 scores.append(score)
                 heights.append(bh)
@@ -2301,12 +2539,223 @@ class LatinOCROnnx:
                 ln.sort(key=lambda x: x[1])
                 out_parts.append(' '.join(x[4] for x in ln))
             joined = ' '.join(out_parts)
-            joined = re.sub(r'\s+', ' ', joined).strip()
-            joined = re.sub(r'\s+([!?.,;:])', r'\1', joined)
+            joined = clean_and_normalize_english_ocr(joined)
             avg_score = sum(scores) / max(1, len(scores))
             return joined, avg_score
         except Exception:
             return '', 0.0
+
+
+def _is_degenerate_jp_ocr(text: str) -> bool:
+    """كشف هلوسة وتكرار نموذج اليابانية عند قراءة فقاعات إنجليزية أو مؤثرات."""
+    if not text:
+        return True
+    cleaned = re.sub(r'[\s\u3000・….,。、!！?？ー─―]+', '', text)
+    if not cleaned:
+        return True
+    if re.search(r'(.)\1{4,}', cleaned):
+        return True
+    if re.search(r'(.{2,4})\1{3,}', cleaned):
+        return True
+    if len(cleaned) >= 12 and (len(set(cleaned)) / len(cleaned)) < 0.25:
+        return True
+    return False
+
+
+def _bytes_to_unicode():
+    bs = (
+        list(range(ord("!"), ord("~") + 1))
+        + list(range(ord("¡"), ord("¬") + 1))
+        + list(range(ord("®"), ord("ÿ") + 1))
+    )
+    cs = bs[:]
+    n = 0
+    for b in range(256):
+        if b not in bs:
+            bs.append(b)
+            cs.append(256 + n)
+            n += 1
+    return dict(zip(bs, [chr(c) for c in cs]))
+
+
+class EnglishComicOCROnnx:
+    """محرك قراءة الفقاعات الإنجليزية والكوميكس بدقة عالية محليًّا (Florence-2-base-ft INT8 ONNX) دون PyTorch."""
+    _instance = None
+
+    @classmethod
+    def get_instance(cls, model_dir=None):
+        if cls._instance is None:
+            if model_dir is None:
+                candidates = []
+                if getattr(sys, "frozen", False):
+                    exe_dir = os.path.dirname(sys.executable)
+                    candidates.append(os.path.join(exe_dir, "models", "florence2_ocr"))
+                    meipass = getattr(sys, "_MEIPASS", "")
+                    if meipass:
+                        candidates.append(os.path.join(meipass, "models", "florence2_ocr"))
+                base_dir = os.path.dirname(os.path.abspath(__file__))
+                candidates.append(os.path.join(base_dir, "models", "florence2_ocr"))
+                candidates.append(os.path.expanduser("~/.cache/Mutarris/models/florence2_ocr"))
+                model_dir = candidates[0]
+                for cand in candidates:
+                    if os.path.isdir(cand) and os.path.isfile(os.path.join(cand, "vision_encoder_int8.onnx")):
+                        model_dir = cand
+                        break
+            cls._instance = cls(model_dir)
+        return cls._instance
+
+    def __init__(self, model_dir, img_size=384):
+        self.model_dir = model_dir
+        self.img_size = int(img_size)
+        self.available = False
+        self._vision = None
+        self._embed = None
+        self._encoder = None
+        self._decoder = None
+        self._id2tok = {}
+        self._u2b = {}
+        self._prompt_embeds = None
+        self._use_cache_name = None
+        if ort is None:
+            return
+        req_files = (
+            "vision_encoder_int8.onnx",
+            "embed_tokens_int8.onnx",
+            "encoder_model_int8.onnx",
+            "decoder_model_merged_int8.onnx",
+            "vocab.json",
+        )
+        if not all(os.path.isfile(os.path.join(model_dir, fn)) for fn in req_files):
+            return
+        try:
+            sess_opts = ort.SessionOptions()
+            sess_opts.intra_op_num_threads = max(1, (os.cpu_count() or 4) - 1)
+            self._vision = ort.InferenceSession(os.path.join(model_dir, "vision_encoder_int8.onnx"), sess_opts, providers=["CPUExecutionProvider"])
+            self._embed = ort.InferenceSession(os.path.join(model_dir, "embed_tokens_int8.onnx"), sess_opts, providers=["CPUExecutionProvider"])
+            self._encoder = ort.InferenceSession(os.path.join(model_dir, "encoder_model_int8.onnx"), sess_opts, providers=["CPUExecutionProvider"])
+            self._decoder = ort.InferenceSession(os.path.join(model_dir, "decoder_model_merged_int8.onnx"), sess_opts, providers=["CPUExecutionProvider"])
+
+            with open(os.path.join(model_dir, "vocab.json"), "r", encoding="utf-8") as f:
+                vocab = json.load(f)
+            self._id2tok = {int(v): k for k, v in vocab.items()}
+            tok_path = os.path.join(model_dir, "tokenizer.json")
+            if os.path.isfile(tok_path):
+                with open(tok_path, "r", encoding="utf-8") as f:
+                    tok_json = json.load(f)
+                for at in tok_json.get("added_tokens", []):
+                    self._id2tok[int(at["id"])] = at["content"]
+            self._u2b = {v: k for k, v in _bytes_to_unicode().items()}
+
+            # Prompt: "<s>What is the text in the image, with regions?</s>"
+            prompt_ids = np.array([[0, 2264, 16, 5, 2788, 11, 5, 2274, 6, 19, 3806, 116, 2]], dtype=np.int64)
+            self._prompt_embeds = self._embed.run(None, {"input_ids": prompt_ids})[0]
+            self._use_cache_name = next((i.name for i in self._decoder.get_inputs() if "use_cache" in i.name), None)
+            self.available = True
+        except Exception:
+            self.available = False
+
+    def recognize(self, img_bgr_or_pil) -> str:
+        if not self.available or img_bgr_or_pil is None:
+            return ""
+        try:
+            if isinstance(img_bgr_or_pil, np.ndarray):
+                arr_in = img_bgr_or_pil
+                if arr_in.size == 0:
+                    return ""
+                if arr_in.ndim == 2:
+                    rgb = cv2.cvtColor(arr_in, cv2.COLOR_GRAY2RGB)
+                elif arr_in.shape[2] == 4:
+                    rgb = cv2.cvtColor(arr_in, cv2.COLOR_BGRA2RGB)
+                else:
+                    rgb = cv2.cvtColor(arr_in, cv2.COLOR_BGR2RGB)
+            else:
+                rgb = np.asarray(img_bgr_or_pil.convert("RGB"))
+                if rgb.size == 0:
+                    return ""
+
+            h, w = rgb.shape[:2]
+            side = max(h, w)
+            pt = (side - h) // 2
+            pb = side - h - pt
+            pl = (side - w) // 2
+            pr = side - w - pl
+            sq = cv2.copyMakeBorder(rgb, pt, pb, pl, pr, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+            pil = Image.fromarray(sq).resize((self.img_size, self.img_size), Image.Resampling.BICUBIC)
+            mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+            std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+            arr = (np.asarray(pil, dtype=np.float32) / 255.0 - mean) / std
+            pixel_values = np.transpose(arr, (2, 0, 1))[None, ...]
+
+            img_feats = self._vision.run(None, {"pixel_values": pixel_values})[0]
+            inputs_embeds = np.concatenate([img_feats, self._prompt_embeds], axis=1)
+            attn_mask = np.ones((1, inputs_embeds.shape[1]), dtype=np.int64)
+            enc_hidden = self._encoder.run(None, {"inputs_embeds": inputs_embeds, "attention_mask": attn_mask})[0]
+
+            next_token = np.array([[2]], dtype=np.int64)
+            generated = []
+            past = {
+                f"past_key_values.{i}.{k}": np.zeros((1, 12, 0, 64), dtype=np.float32)
+                for i in range(6)
+                for k in ("decoder.key", "decoder.value", "encoder.key", "encoder.value")
+            }
+            for step in range(200):
+                dec_emb = self._embed.run(None, {"input_ids": next_token})[0]
+                feed = {
+                    "encoder_attention_mask": attn_mask,
+                    "encoder_hidden_states": enc_hidden,
+                    "inputs_embeds": dec_emb,
+                    **past,
+                }
+                if self._use_cache_name:
+                    feed[self._use_cache_name] = np.array([step > 0], dtype=np.bool_)
+                outs = self._decoder.run(None, feed)
+                tid = int(np.argmax(outs[0][0, -1]))
+                if tid == 2:
+                    break
+                generated.append(tid)
+                idx_o = 1
+                for l in range(6):
+                    past[f"past_key_values.{l}.decoder.key"] = outs[idx_o]
+                    idx_o += 1
+                    past[f"past_key_values.{l}.decoder.value"] = outs[idx_o]
+                    idx_o += 1
+                    if step == 0:
+                        past[f"past_key_values.{l}.encoder.key"] = outs[idx_o]
+                        past[f"past_key_values.{l}.encoder.value"] = outs[idx_o + 1]
+                    idx_o += 2
+                next_token = np.array([[tid]], dtype=np.int64)
+                if len(generated) >= 8 and len(set(generated[-8:])) == 1:
+                    break
+                if len(generated) >= 12 and (
+                    generated[-4:] == generated[-8:-4] == generated[-12:-8]
+                    or generated[-3:] == generated[-6:-3] == generated[-9:-6] == generated[-12:-9]
+                    or generated[-2:] == generated[-4:-2] == generated[-6:-4] == generated[-8:-6]
+                ):
+                    break
+
+            parts = []
+            cur = []
+            for tid in generated:
+                tok = self._id2tok.get(tid, "")
+                if tok.startswith("<loc_") or tok in ("<s>", "</s>", "<pad>"):
+                    if cur:
+                        b = bytes([self._u2b[c] for c in "".join(cur) if c in self._u2b])
+                        seg = b.decode("utf-8", errors="replace").strip()
+                        if seg:
+                            parts.append(seg)
+                        cur = []
+                else:
+                    cur.append(tok)
+            if cur:
+                b = bytes([self._u2b[c] for c in "".join(cur) if c in self._u2b])
+                seg = b.decode("utf-8", errors="replace").strip()
+                if seg:
+                    parts.append(seg)
+
+            joined = " ".join(parts).strip()
+            return clean_and_normalize_english_ocr(joined, from_vlm=True) if joined else ""
+        except Exception:
+            return ""
 
 
 class MangaOCROnnx:
@@ -2355,7 +2804,24 @@ class MangaOCROnnx:
             self.decoder = ort.InferenceSession(dec_path, sess_opts, providers=['CPUExecutionProvider'])
             self.available = True
 
-    def __call__(self, img_bgr_or_pil):
+    def __call__(self, img_bgr_or_pil, ocr_lang="auto"):
+        lang_mode = str(ocr_lang or "auto").strip().lower()
+        if lang_mode not in ("auto", "jp", "en"):
+            lang_mode = "auto"
+
+        # وضع الإنجليزية فقط: لا نُشغّل نموذج اليابانية إطلاقًا (الأولوية لنموذج Florence-2 عالي الدقة)
+        if lang_mode == "en":
+            en_vlm = EnglishComicOCROnnx.get_instance()
+            if en_vlm.available:
+                vlm_txt = en_vlm.recognize(img_bgr_or_pil)
+                if vlm_txt:
+                    return vlm_txt
+            latin_ocr = LatinOCROnnx.get_instance()
+            latin_txt, latin_score = latin_ocr.recognize(img_bgr_or_pil)
+            if latin_txt and latin_score >= 0.30:
+                return latin_txt
+            return ''
+
         jp_text = ''
         if self.available:
             if isinstance(img_bgr_or_pil, np.ndarray):
@@ -2380,6 +2846,8 @@ class MangaOCROnnx:
                 if next_id == 3:
                     break
                 token_ids.append(next_id)
+                if len(token_ids) >= 9 and len(set(token_ids[-8:])) == 1:
+                    break
 
             tokens = []
             for tid in token_ids[1:]:
@@ -2391,15 +2859,53 @@ class MangaOCROnnx:
             text = re.sub(r'\s+', '', text)
             jp_text = jaconv.z2h(text, kana=False, digit=True, ascii=True) if jaconv else text
 
-        # مساند تلقائي للفقاعات الإنجليزية واللاتينية (أو النصوص الإنجليزية داخل المانغا اليابانية)
-        jp_count = len(re.findall(r'[\u3040-\u30ff\u4e00-\u9fff]', jp_text))
+        # وضع اليابانية فقط: إرجاع نتيجة نموذج اليابانية الصافي دون أي تدخّل
+        if lang_mode == "jp":
+            return jp_text
+
+        # إذا كان النص علامات ترقيم صافية (! / ? / !! / !? / ...) لا نرسله لنموذج الإنجليزية حتى لا تُقرأ كأرقام أو حروف
+        _jp_stripped = re.sub(r"[\s\u3000]+", "", jp_text or "")
+        if _jp_stripped and all(ch in "?!？！⁉！？.…・。、" for ch in _jp_stripped):
+            return jp_text
+
+        # مساند تلقائي للفقاعات الإنجليزية واللاتينية (ومنع هلوسة التكرار اليابانية تمامًا)
+        def _upgrade_en_result(fallback_txt: str) -> str:
+            en_vlm = EnglishComicOCROnnx.get_instance()
+            if en_vlm.available:
+                vlm_txt = en_vlm.recognize(img_bgr_or_pil)
+                if vlm_txt and re.search(r'[A-Za-z]', vlm_txt):
+                    return vlm_txt
+            return fallback_txt
+
+        is_degen = _is_degenerate_jp_ocr(jp_text)
+        jp_count = len(_EN_JP_REAL_CHAR_RE.findall(jp_text))
         latin_count = len(re.findall(r'[A-Za-z]', jp_text))
-        if (not self.available) or jp_count == 0 or (latin_count >= 2 and jp_count <= 2):
+        if (not self.available) or is_degen or jp_count == 0 or (latin_count >= 2 and jp_count <= 2):
             latin_ocr = LatinOCROnnx.get_instance()
             latin_txt, latin_score = latin_ocr.recognize(img_bgr_or_pil)
-            if latin_txt and re.search(r'[A-Za-z]', latin_txt):
-                if latin_score >= 0.55 or (jp_count == 0 and latin_score >= 0.40):
-                    return latin_txt
+            if latin_txt and re.search(r'[A-Za-z]', latin_txt) and latin_score >= 0.40:
+                return _upgrade_en_result(latin_txt)
+            if is_degen:
+                return ''
+        elif 1 <= jp_count <= 8:
+            latin_ocr = LatinOCROnnx.get_instance()
+            latin_txt, latin_score = latin_ocr.recognize(img_bgr_or_pil)
+            if latin_txt:
+                _, wn_dict = _get_wordninja()
+                tokens = re.findall(r"[A-Za-z]+", latin_txt.lower())
+                dict_hits = [t for t in tokens if len(t) >= 2 and ((wn_dict and t in wn_dict) or (not wn_dict and len(t) >= 3))]
+                alpha_words = [t for t in tokens if len(t) >= 2]
+                if (latin_score >= 0.78 and len(dict_hits) >= 1) or (latin_score >= 0.85 and len(alpha_words) >= 2):
+                    return _upgrade_en_result(latin_txt)
+        else:
+            latin_ocr = LatinOCROnnx.get_instance()
+            latin_txt, latin_score = latin_ocr.recognize(img_bgr_or_pil)
+            if latin_txt and latin_score >= 0.82:
+                _, wn_dict = _get_wordninja()
+                tokens = re.findall(r"[A-Za-z]+", latin_txt.lower())
+                dict_hits = [t for t in tokens if len(t) >= 2 and wn_dict and t in wn_dict]
+                if len(dict_hits) >= 2 and sum(len(t) for t in dict_hits) >= 6:
+                    return _upgrade_en_result(latin_txt)
         return jp_text
 
 
@@ -3954,11 +4460,15 @@ def extract_chapter_bubbles_with_cache(
     is_cancelled_fn=None,
     force_reocr=False,
     detect_printed_free_texts_fn=None,
+    ocr_lang="auto",
 ):
     """
-    استخراج فقاعات الفصل وترتيبها وفق الإطارات وقراءة النص الياباني (MangaOCR) مع حفظ واسترجاع الكاش تلقائيًا.
+    استخراج فقاعات الفصل وترتيبها وفق الإطارات وقراءة النص الأصلي (ياباني / إنجليزي / تلقائي) مع حفظ واسترجاع الكاش تلقائيًا.
     يعيد: (chapter_data, page_meta)
     """
+    ocr_lang = str(ocr_lang or "auto").strip().lower()
+    if ocr_lang not in ("auto", "jp", "en"):
+        ocr_lang = "auto"
     if not images_list:
         return {}, {}
 
@@ -3994,6 +4504,8 @@ def extract_chapter_bubbles_with_cache(
             and isinstance(cached_page, dict)
             and "bubbles" in cached_page
             and "punct_records" in cached_page
+            and cached_page.get("en_ocr_v", 0) >= 5
+            and cached_page.get("ocr_lang", "auto") == ocr_lang
             and all("box_rect" in b and "jp_text" in b for b in cached_page["bubbles"])
             and not (
                 any(b.get("is_compound_lobe") for b in cached_page["bubbles"])
@@ -4276,17 +4788,16 @@ def extract_chapter_bubbles_with_cache(
         sorted_records = sort_page_bubbles_panel_aware(img, bubble_records)
         legacy_list = legacy_cache.get(p_key, []) if isinstance(legacy_cache, dict) else []
 
-        final_page_bubbles = []
+        # تجهيز قصّات الفقاعات لاكتشاف لغة الصفحة كاملةً في الوضع التلقائي
+        page_crops = []
+        page_legacy_texts = []
         for b_idx, b_rec in enumerate(sorted_records):
-            if is_cancelled_fn and is_cancelled_fn():
-                break
             solid_mask = b_rec.pop('_solid', None)
             ocr_bbox = b_rec.pop('_ocr_bbox', None) or b_rec['bbox']
             b_rec['bubble_idx'] = b_idx + 1
             b_rec['file_path'] = file_path
             b_rec['page'] = p_num
 
-            # محاولة استرجاع النص الياباني من الكاش الأولي إن تطابقت الإحداثيات
             matched_jp = None
             bx_i, by_i, bw_i, bh_i = b_rec['bbox']
             for leg in legacy_list:
@@ -4295,21 +4806,64 @@ def extract_chapter_bubbles_with_cache(
                     if abs(lb[0] - bx_i) <= 8 and abs(lb[1] - by_i) <= 8 and abs(lb[2] - bw_i) <= 8 and abs(lb[3] - bh_i) <= 8:
                         matched_jp = leg.get('jp_text', '')
                         break
-
+            page_legacy_texts.append(matched_jp)
             if matched_jp is None:
-                if ocr_engine is None:
-                    if progress_cb:
-                        progress_cb(idx + 1, total, "جارٍ تحميل نموذج قراءة المانغا اليابانية...")
-                    ocr_engine = MangaOCROnnx.get_instance()
-                if progress_cb:
-                    progress_cb(idx + 1, total, f"قراءة فقاعة {b_idx + 1}/{len(sorted_records)} في صفحة {fname}...")
                 if b_rec.get('is_free_text'):
                     ih_ft, iw_ft = img.shape[:2]
                     pad_ft = 6
                     crop = img[max(0, by_i - pad_ft):min(ih_ft, by_i + bh_i + pad_ft), max(0, bx_i - pad_ft):min(iw_ft, bx_i + bw_i + pad_ft)]
                 else:
                     crop = crop_bubble_interior(img, solid_mask, ocr_bbox[0], ocr_bbox[1], ocr_bbox[2], ocr_bbox[3])
-                matched_jp = ocr_engine(crop) if crop is not None and crop.size > 0 else ""
+                page_crops.append(crop)
+            else:
+                page_crops.append(None)
+
+        effective_page_lang = ocr_lang
+        prefetched_latin = {}
+        uncached_indices = [i for i, lt in enumerate(page_legacy_texts) if lt is None and page_crops[i] is not None and page_crops[i].size > 0]
+        if ocr_lang == "auto" and len(uncached_indices) >= 2:
+            latin_ocr_pg = LatinOCROnnx.get_instance()
+            _, wn_dict_pg = _get_wordninja()
+            # نكتفي بفحص عيّنة من أول 4 فقاعات لتسريع الصفحات اليابانية مع دقة عالية
+            probe_indices = uncached_indices[:4]
+            en_hits = 0
+            for ui in probe_indices:
+                if is_cancelled_fn and is_cancelled_fn():
+                    break
+                l_txt, l_sc = latin_ocr_pg.recognize(page_crops[ui])
+                prefetched_latin[ui] = (l_txt, l_sc)
+                if l_txt and l_sc >= 0.72:
+                    toks = re.findall(r"[A-Za-z]+", l_txt.lower())
+                    has_dict_word = any(len(t) >= 2 and wn_dict_pg and t in wn_dict_pg for t in toks)
+                    if has_dict_word or len([t for t in toks if len(t) >= 2]) >= 2:
+                        en_hits += 1
+            if en_hits >= max(2, int(len(probe_indices) * 0.5)):
+                effective_page_lang = "en"
+
+        final_page_bubbles = []
+        for b_idx, b_rec in enumerate(sorted_records):
+            if is_cancelled_fn and is_cancelled_fn():
+                break
+            matched_jp = page_legacy_texts[b_idx]
+            if matched_jp is None:
+                crop = page_crops[b_idx]
+                if effective_page_lang == "en":
+                    en_vlm_pg = EnglishComicOCROnnx.get_instance()
+                    if en_vlm_pg.available and crop is not None and crop.size > 0:
+                        if progress_cb:
+                            progress_cb(idx + 1, total, "جارٍ قراءة الفقاعات الإنجليزية بنموذج Florence-2...")
+                        matched_jp = en_vlm_pg.recognize(crop)
+                    if not matched_jp and b_idx in prefetched_latin:
+                        l_txt, l_sc = prefetched_latin[b_idx]
+                        matched_jp = l_txt if (l_txt and l_sc >= 0.30) else ""
+                else:
+                    if ocr_engine is None:
+                        if progress_cb:
+                            progress_cb(idx + 1, total, "جارٍ تحميل نموذج قراءة الفقاعات...")
+                        ocr_engine = MangaOCROnnx.get_instance()
+                    if progress_cb:
+                        progress_cb(idx + 1, total, f"قراءة فقاعة {b_idx + 1}/{len(sorted_records)} في صفحة {fname}...")
+                    matched_jp = ocr_engine(crop, ocr_lang=effective_page_lang) if crop is not None and crop.size > 0 else ""
 
             b_rec['jp_text'] = matched_jp or ""
             if b_rec['jp_text'] and not normalize_jp_for_match(b_rec['jp_text']) and _JP_PURE_DOTS_RE.match(b_rec['jp_text']):
@@ -4332,6 +4886,8 @@ def extract_chapter_bubbles_with_cache(
             "punct_records": punct_records,
             "printed_ft_v": 1 if detect_printed_free_texts_fn is not None else 0,
             "compound_split_v": 2,
+            "en_ocr_v": 5,
+            "ocr_lang": ocr_lang,
         }
         cache_dirty = True
 
