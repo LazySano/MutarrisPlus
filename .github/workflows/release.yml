@@ -176,7 +176,7 @@ jobs:
 
   build-macos:
     name: بناء نسخة ماك (Apple Silicon)
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - name: جلب الشيفرة المصدرية
         uses: actions/checkout@v4
@@ -231,6 +231,29 @@ jobs:
           curl -fsSL --retry 3 "$BASE/vocab.json" -o "$DIR/vocab.json"
           curl -fsSL --retry 3 "$BASE/tokenizer.json" -o "$DIR/tokenizer.json"
           ls -lh "$DIR"
+
+      - name: اختبار تشغيل النسخة النهائية على ماك
+        run: |
+          set -e
+          QT_QPA_PLATFORM=offscreen ./dist/Mutarris.app/Contents/MacOS/Mutarris >mac_smoke.log 2>&1 &
+          APP_PID=$!
+          sleep 8
+          if ! kill -0 "$APP_PID" 2>/dev/null; then
+            echo "=== MAC SMOKE LOG ==="
+            cat mac_smoke.log || true
+            echo "ERROR: Mutarris.app exited early during startup!"
+            exit 1
+          fi
+          kill -TERM "$APP_PID" 2>/dev/null || true
+          wait "$APP_PID" 2>/dev/null || true
+          if grep -q "Traceback (most recent call last):" mac_smoke.log; then
+            echo "=== MAC SMOKE LOG ==="
+            cat mac_smoke.log
+            echo "ERROR: Python traceback detected during macOS startup!"
+            exit 1
+          fi
+          rm -f mac_smoke.log
+          echo "MAC_APP_LAUNCH_OK"
 
       - name: ضغط حزمة التحديث الخفيفة للماك
         run: |
