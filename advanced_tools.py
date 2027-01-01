@@ -1921,7 +1921,7 @@ class QuickProofreadDialog(QDialog):
             except Exception:
                 pass
 
-        # 3. كاش OCR الخام على القرص
+        # 3. كاش OCR الخام على القرص (للصفحات غير المحمّلة من المطابقة فقط حتى لا تتكرّر السجلات)
         ocr_cache_p = os.path.join(first_dir, ".cleanmanga_ocr_cache.json")
         if os.path.exists(ocr_cache_p):
             try:
@@ -1930,8 +1930,12 @@ class QuickProofreadDialog(QDialog):
                 for key, pdata in raw.items():
                     if not isinstance(pdata, dict):
                         continue
-                    bubbles = pdata.get("bubbles") or []
                     is_num_key = str(key).isdigit()
+                    if is_num_key and int(key) in by_pnum:
+                        continue
+                    if (not is_num_key) and str(key) in by_fname:
+                        continue
+                    bubbles = pdata.get("bubbles") or []
                     for b in bubbles:
                         if not isinstance(b, dict):
                             continue
@@ -1982,6 +1986,75 @@ class QuickProofreadDialog(QDialog):
         txt, _bb = cls._match_source_info_for_bubble(t_dict, b_idx_0, page_ocr_recs, page_bubble_count)
         return txt
 
+    @staticmethod
+    def _match_page_sources(t_list, page_ocr_recs):
+        """مطابقة صارمة (واحد-لواحد) بين الفقاعات العربية وصناديق OCR لنفس الصفحة دون تكرار أو سرقة من نصوص مجاورة."""
+        n = len(t_list)
+        results = [("", None) for _ in range(n)]
+        if n == 0 or not page_ocr_recs:
+            return results
+
+        # 1. اعتماد النص المباشر المخزّن داخل الفقاعة إن وُجد
+        unmatched_b = []
+        for i, t_dict in enumerate(t_list):
+            direct = _flatten_single_line(t_dict.get("ocr_text") or t_dict.get("manga_jp") or "")
+            if direct:
+                results[i] = (direct, None)
+            else:
+                unmatched_b.append(i)
+
+        if not unmatched_b:
+            return results
+
+        # 2. ربط كل فقاعة بأقرب صندوق OCR تحتويها فعليًّا (أو على مسافة حافة قريبة ≤ 28 بكسل)
+        def _bubble_center(td):
+            bw = float(td.get("width", 140) or 140)
+            cx = float(td.get("center_x", float(td.get("x", 0)) + bw * 0.5))
+            cy = float(td.get("center_y", float(td.get("y", 0)) + 30.0))
+            return cx, cy
+
+        def _box_edge_dist(px, py, bx, by, rw, rh):
+            dx = max(bx - px, 0.0, px - (bx + rw))
+            dy = max(by - py, 0.0, py - (by + rh))
+            return math.hypot(dx, dy)
+
+        bubble_to_ocr = {}
+        for bi in unmatched_b:
+            cx, cy = _bubble_center(t_list[bi])
+            best_ri = None
+            best_key = None
+            for ri, rec in enumerate(page_ocr_recs):
+                bb = rec.get("bbox")
+                if not (isinstance(bb, (list, tuple)) and len(bb) >= 4):
+                    continue
+                bx, by, rw, rh = float(bb[0]), float(bb[1]), float(bb[2]), float(bb[3])
+                ed = _box_edge_dist(cx, cy, bx, by, rw, rh)
+                if ed > 28.0:
+                    continue
+                inside = (bx - 12.0 <= cx <= bx + rw + 12.0) and (by - 12.0 <= cy <= by + rh + 12.0)
+                cd = math.hypot(cx - (bx + rw * 0.5), cy - (by + rh * 0.5))
+                area = max(1.0, rw * rh)
+                key = (0 if inside else 1, round(ed, 1), area if inside else cd, cd)
+                if best_key is None or key < best_key:
+                    best_key = key
+                    best_ri = ri
+            if best_ri is not None:
+                bubble_to_ocr[bi] = best_ri
+
+        # 3. منع تكرار نفس صندوق OCR على أكثر من فقاعة: يذهب لأول فقاعة داخله بترتيب المانغا (يمين → يسار، أعلى → أسفل)
+        ocr_owners = {}
+        for bi, ri in bubble_to_ocr.items():
+            ocr_owners.setdefault(ri, []).append(bi)
+        for ri, owners in ocr_owners.items():
+            owners.sort(key=lambda idx_b: (round(_bubble_center(t_list[idx_b])[1] / 60.0), -_bubble_center(t_list[idx_b])[0]))
+            winner = owners[0]
+            rec = page_ocr_recs[ri]
+            bb = rec.get("bbox")
+            bb_list = [float(bb[0]), float(bb[1]), float(bb[2]), float(bb[3])] if (isinstance(bb, (list, tuple)) and len(bb) >= 4) else None
+            results[winner] = (rec["text"], bb_list)
+
+        return results
+
     def _collect_chapter_texts(self):
         self._rows_meta = []
         images_list = getattr(self.main_window, "images_list", []) or []
@@ -1989,18 +2062,21 @@ class QuickProofreadDialog(QDialog):
         by_fname, by_pnum = self._build_chapter_source_ocr_lookup()
 
         for p_idx, fp in enumerate(images_list, start=1):
-            t_list = texts_hist.get(fp, []) or []
+            raw_list = texts_hist.get(fp, []) or []
+            # استبعاد شعار الفريق (العلامة المائية) من جدول التدقيق والتصدير تمامًا
+            t_list = [td for td in raw_list if isinstance(td, dict) and not td.get("is_watermark")]
             fname = os.path.basename(fp)
             stem_nums = re.findall(r"\d+", os.path.splitext(fname)[0])
             file_pnum = int(stem_nums[-1]) if stem_nums else p_idx
             page_recs = by_fname.get(fname) or by_pnum.get(p_idx) or by_pnum.get(file_pnum) or []
+            matched_sources = self._match_page_sources(t_list, page_recs)
 
             for b_idx, t_dict in enumerate(t_list, start=1):
                 raw_txt = str(t_dict.get("text", "") or "")
                 flat_txt = _flatten_single_line(raw_txt)
                 has_saved_orig = ("proofread_orig_text" in t_dict and t_dict.get("proofread_orig_text") is not None)
                 orig_flat = _flatten_single_line(t_dict.get("proofread_orig_text", "")) if has_saved_orig else flat_txt
-                src_txt, src_bb = self._match_source_info_for_bubble(t_dict, b_idx - 1, page_recs, len(t_list))
+                src_txt, src_bb = matched_sources[b_idx - 1]
                 note_txt = str(t_dict.get("proofread_note", "") or "").strip()
                 self._rows_meta.append({
                     "fp": fp,
@@ -2059,6 +2135,7 @@ class QuickProofreadDialog(QDialog):
         it_txt = self.table.item(r, 2)
         it_note = self.table.item(r, 3)
         prev_was_new_page = (r == 0) or (self._rows_meta[r - 1].get("page_num") != meta.get("page_num"))
+        prev_updating = self._updating_table
         self._updating_table = True
         try:
             if it_txt is not None:
@@ -2076,8 +2153,9 @@ class QuickProofreadDialog(QDialog):
                 it_code.setBackground(QColor("#1e293b") if prev_was_new_page else QBrush())
                 it_code.setForeground(QColor("#34d399") if (text_mod or note_mod) else QColor("#90caf9"))
         finally:
-            self._updating_table = False
-        self.table.viewport().update()
+            self._updating_table = prev_updating
+        if not prev_updating:
+            self.table.viewport().update()
 
     def _build_ui(self):
         self.root_layout = QVBoxLayout(self.content_widget)
@@ -2603,70 +2681,87 @@ class QuickProofreadDialog(QDialog):
         self._refresh_proofread_row_heights()
         self.table.viewport().update()
 
+    def _update_single_row_height(self, r: int):
+        if not hasattr(self, "table") or not (0 <= r < self.table.rowCount()):
+            return
+        from PyQt5.QtWidgets import QStyleOptionViewItem
+        h_max = 38
+        opt = QStyleOptionViewItem()
+        opt.font = self.table.font()
+        model = self.table.model()
+        for c in (1, 2, 3):
+            idx = model.index(r, c)
+            delg = self.table.itemDelegateForColumn(c)
+            if delg is not None:
+                sh = delg.sizeHint(opt, idx)
+                if sh.isValid():
+                    h_max = max(h_max, sh.height())
+        self.table.setRowHeight(r, min(280, max(38, int(h_max))))
+
     def _refresh_proofread_row_heights(self):
         if not hasattr(self, "table"):
             return
-        from PyQt5.QtWidgets import QStyleOptionViewItem
-        for r in range(self.table.rowCount()):
-            h_max = 38
-            opt = QStyleOptionViewItem()
-            opt.font = self.table.font()
-            for c in (1, 2, 3):
-                idx = self.table.model().index(r, c)
-                delg = self.table.itemDelegateForColumn(c)
-                if delg is not None:
-                    sh = delg.sizeHint(opt, idx)
-                    if sh.isValid():
-                        h_max = max(h_max, sh.height())
-            self.table.setRowHeight(r, min(280, max(38, int(h_max))))
+        self.table.setUpdatesEnabled(False)
+        try:
+            for r in range(self.table.rowCount()):
+                self._update_single_row_height(r)
+        finally:
+            self.table.setUpdatesEnabled(True)
 
     def _populate_table(self):
         self._updating_table = True
-        self.table.setRowCount(len(self._rows_meta))
-        warn_count = 0
-        prev_page = None
-        for r, meta in enumerate(self._rows_meta):
-            p_num = meta["page_num"]
-
-            # 0. الفقاعة (مطابق لجدول المطابقة P1-B1)
-            it_code = QTableWidgetItem(meta["bubble_code"])
-            it_code.setFlags(it_code.flags() & ~Qt.ItemIsEditable)
-            it_code.setTextAlignment(Qt.AlignCenter)
+        self.table.blockSignals(True)
+        self.table.setUpdatesEnabled(False)
+        try:
+            self.table.setRowCount(len(self._rows_meta))
+            warn_count = 0
+            prev_page = None
             f_c = QFont("Arial", 10, QFont.Bold)
-            it_code.setFont(f_c)
-            it_code.setForeground(QColor("#90caf9"))
-            if p_num != prev_page:
-                it_code.setBackground(QColor("#1e293b"))
-                prev_page = p_num
+            jp_font = make_japanese_font(14)
+            for r, meta in enumerate(self._rows_meta):
+                p_num = meta["page_num"]
 
-            # 1. نص المصدر (للقراءة فقط، محاذاة يسار LTR بخط ياباني واضح)
-            src_txt = meta.get("source_text") or ""
-            it_src = QTableWidgetItem(src_txt if src_txt else "—")
-            it_src.setFlags(it_src.flags() & ~Qt.ItemIsEditable)
-            it_src.setTextAlignment(Qt.AlignLeft | Qt.AlignAbsolute | Qt.AlignVCenter if src_txt else Qt.AlignCenter)
-            if src_txt:
-                it_src.setFont(make_japanese_font(14))
-            it_src.setForeground(QColor("#cbd5e1") if src_txt else QColor("#475569"))
+                # 0. الفقاعة (مطابق لجدول المطابقة P1-B1)
+                it_code = QTableWidgetItem(meta["bubble_code"])
+                it_code.setFlags(it_code.flags() & ~Qt.ItemIsEditable)
+                it_code.setTextAlignment(Qt.AlignCenter)
+                it_code.setFont(f_c)
+                it_code.setForeground(QColor("#90caf9"))
+                if p_num != prev_page:
+                    it_code.setBackground(QColor("#1e293b"))
+                    prev_page = p_num
 
-            # 2. نص الفقاعة (قابل للتعديل، معروض كسطر متّصل بلا تقطيع أسطر)
-            it_t = QTableWidgetItem(meta["cur_flat_text"])
-            it_t.setTextAlignment(Qt.AlignRight | Qt.AlignAbsolute | Qt.AlignVCenter)
+                # 1. نص المصدر (للقراءة فقط، محاذاة يسار LTR بخط ياباني واضح)
+                src_txt = meta.get("source_text") or ""
+                it_src = QTableWidgetItem(src_txt if src_txt else "—")
+                it_src.setFlags(it_src.flags() & ~Qt.ItemIsEditable)
+                it_src.setTextAlignment(Qt.AlignLeft | Qt.AlignAbsolute | Qt.AlignVCenter if src_txt else Qt.AlignCenter)
+                if src_txt:
+                    it_src.setFont(jp_font)
+                it_src.setForeground(QColor("#cbd5e1") if src_txt else QColor("#475569"))
 
-            # 3. الملاحظات والقاموس (قابل للتحرير من المدقّق)
-            note_disp, note_fg, note_align, has_w = self._format_note_cell(meta)
-            it_w = QTableWidgetItem(note_disp)
-            it_w.setTextAlignment(note_align)
-            it_w.setForeground(note_fg)
-            if has_w or (meta.get("cur_note") or "").strip():
-                warn_count += 1
+                # 2. نص الفقاعة (قابل للتعديل، معروض كسطر متّصل بلا تقطيع أسطر)
+                it_t = QTableWidgetItem(meta["cur_flat_text"])
+                it_t.setTextAlignment(Qt.AlignRight | Qt.AlignAbsolute | Qt.AlignVCenter)
 
-            self.table.setItem(r, 0, it_code)
-            self.table.setItem(r, 1, it_src)
-            self.table.setItem(r, 2, it_t)
-            self.table.setItem(r, 3, it_w)
-            self._apply_row_edit_highlight(r)
-        self._refresh_proofread_row_heights()
-        self._updating_table = False
+                # 3. الملاحظات والقاموس (قابل للتحرير من المدقّق)
+                note_disp, note_fg, note_align, has_w = self._format_note_cell(meta)
+                it_w = QTableWidgetItem(note_disp)
+                it_w.setTextAlignment(note_align)
+                it_w.setForeground(note_fg)
+                if has_w or (meta.get("cur_note") or "").strip():
+                    warn_count += 1
+
+                self.table.setItem(r, 0, it_code)
+                self.table.setItem(r, 1, it_src)
+                self.table.setItem(r, 2, it_t)
+                self.table.setItem(r, 3, it_w)
+                self._apply_row_edit_highlight(r)
+            self._refresh_proofread_row_heights()
+        finally:
+            self.table.blockSignals(False)
+            self.table.setUpdatesEnabled(True)
+            self._updating_table = False
         self.lbl_summary.setText(f"{len(self._rows_meta)} فقاعة | {warn_count} تنبيه/ملاحظة")
         self._apply_filters()
 
@@ -2708,7 +2803,7 @@ class QuickProofreadDialog(QDialog):
             return
 
         self._apply_row_edit_highlight(r)
-        self._refresh_proofread_row_heights()
+        self._update_single_row_height(r)
         warn_count = sum(
             1 for m in self._rows_meta
             if self._compute_row_warnings(m["cur_flat_text"], m.get("source_text", "")) or (m.get("cur_note") or "").strip()

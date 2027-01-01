@@ -3009,7 +3009,7 @@ class MangaOCROnnx:
                 return _upgrade_en_result(latin_txt)
             if is_degen:
                 return ''
-        elif 1 <= jp_count <= 8:
+        elif 1 <= jp_count <= 8 and latin_count >= 1:
             latin_ocr = LatinOCROnnx.get_instance()
             latin_txt, latin_score = latin_ocr.recognize(img_bgr_or_pil)
             if latin_txt:
@@ -3018,15 +3018,6 @@ class MangaOCROnnx:
                 dict_hits = [t for t in tokens if len(t) >= 2 and ((wn_dict and t in wn_dict) or (not wn_dict and len(t) >= 3))]
                 alpha_words = [t for t in tokens if len(t) >= 2]
                 if (latin_score >= 0.78 and len(dict_hits) >= 1) or (latin_score >= 0.85 and len(alpha_words) >= 2):
-                    return _upgrade_en_result(latin_txt)
-        else:
-            latin_ocr = LatinOCROnnx.get_instance()
-            latin_txt, latin_score = latin_ocr.recognize(img_bgr_or_pil)
-            if latin_txt and latin_score >= 0.82:
-                _, wn_dict = _get_wordninja()
-                tokens = re.findall(r"[A-Za-z]+", latin_txt.lower())
-                dict_hits = [t for t in tokens if len(t) >= 2 and wn_dict and t in wn_dict]
-                if len(dict_hits) >= 2 and sum(len(t) for t in dict_hits) >= 6:
                     return _upgrade_en_result(latin_txt)
         return jp_text
 
@@ -4961,6 +4952,8 @@ def extract_chapter_bubbles_with_cache(
                         en_hits += 1
             if en_hits >= max(2, int(len(probe_indices) * 0.5)):
                 effective_page_lang = "en"
+            elif en_hits == 0:
+                effective_page_lang = "jp"
 
         final_page_bubbles = []
         for b_idx, b_rec in enumerate(sorted_records):

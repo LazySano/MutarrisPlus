@@ -6726,8 +6726,7 @@ class TextClipMaskOverlayItem(VectorAnchorPolygonItem):
         self.text_item.data_dict["clip_mask"] = pts
         self.text_item.data_dict["clip_mask_enabled"] = True
         self.text_item.update()
-        if self.scene():
-            self.scene().update()
+        self.update()
 
     def _is_image_target(self):
         return self.text_item is not None and not isinstance(self.text_item, MangaTextItem) and hasattr(self.text_item, '_snapshot_state')
@@ -24564,7 +24563,7 @@ class MutarrisApp(QMainWindow):
         self.btn_adv_team_pack.clicked.connect(self.open_team_pack_dialog)
         at_layout.addWidget(self.btn_adv_team_pack)
 
-        cur_ver_lbl = updater.get_current_version() if updater is not None else "1.0.9"
+        cur_ver_lbl = updater.get_current_version() if updater is not None else "1.0.10"
         self.btn_adv_check_updates = QPushButton("التحقق من التحديثات")
         self.btn_adv_check_updates.setIcon(svg_icon("download", "#86efac", 13))
         self.btn_adv_check_updates.setIconSize(QSize(13, 13))
