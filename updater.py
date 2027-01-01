@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-وحدة التحقق من التحديثات والتحديث التلقائي لبرنامج المُطَرِّس (ويندوز ولينكس).
+وحدة التحقق من التحديثات والتحديث التلقائي لبرنامج المُطَرِّس (ويندوز ولينكس وماك).
 - تفحص أحدث إصدار منشور على GitHub.
 - تفضّل حزمة التحديث الخفيفة (دون النماذج الذكية) للحفاظ على حجم تنزيل صغير وسرعة التثبيت،
   مع التراجع تلقائيًّا للحزمة الكاملة عند الحاجة.
@@ -10,6 +10,7 @@
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -40,7 +41,7 @@ from ui_theme import (
     svg_icon,
 )
 
-APP_VERSION = "1.0.11"
+APP_VERSION = "1.0.12"
 GITHUB_REPO = "adil7sai7/Mutarris"
 UPDATE_PREFS_PATH = os.path.expanduser("~/.config/Mutarris/update_prefs.json")
 
@@ -121,16 +122,25 @@ def save_skipped_version(tag: str) -> None:
     _save_prefs(d)
 
 
-def select_platform_asset(assets: list, is_windows: bool = None) -> tuple:
+def select_platform_asset(assets: list, is_windows: bool = None, is_macos: bool = None) -> tuple:
     """
     اختيار أفضل حزمة للنظام الحالي:
-    1) حزمة التحديث الخفيفة (دون النماذج الذكية): Mutarris-Windows-update.zip / Mutarris-Linux-update.zip
-    2) الحزمة الكاملة كبديل احتياطي: Mutarris-Windows.zip / Mutarris-Linux.zip
+    1) حزمة التحديث الخفيفة (دون النماذج الذكية): Mutarris-Windows-update.zip / Mutarris-Linux-update.zip / Mutarris-macOS-update.zip
+    2) الحزمة الكاملة كبديل احتياطي: Mutarris-Windows.zip / Mutarris-Linux.zip / Mutarris-macOS.zip
     """
     if is_windows is None:
         is_windows = (os.name == "nt")
-    patch_name = "Mutarris-Windows-update.zip" if is_windows else "Mutarris-Linux-update.zip"
-    full_name = "Mutarris-Windows.zip" if is_windows else "Mutarris-Linux.zip"
+    if is_macos is None:
+        is_macos = (sys.platform == "darwin")
+    if is_windows:
+        patch_name = "Mutarris-Windows-update.zip"
+        full_name = "Mutarris-Windows.zip"
+    elif is_macos:
+        patch_name = "Mutarris-macOS-update.zip"
+        full_name = "Mutarris-macOS.zip"
+    else:
+        patch_name = "Mutarris-Linux-update.zip"
+        full_name = "Mutarris-Linux.zip"
 
     by_name = {}
     for a in (assets or []):
@@ -214,12 +224,22 @@ def safe_extract_zip(zip_path: str, dest_dir: str) -> None:
 
 
 def _locate_stage_root(extract_dir: str) -> str:
-    """تحديد المجلد الداخلي الذي يحتوي على الملف التنفيذي للبرنامج."""
+    """تحديد المجلد الداخلي الذي يحتوي على الملف التنفيذي للبرنامج (أو حزمة .app على ماك)."""
     exe_name = "Mutarris.exe" if os.name == "nt" else "Mutarris"
+    if sys.platform == "darwin":
+        direct_app = os.path.join(extract_dir, "Mutarris.app")
+        if os.path.isdir(direct_app) and os.path.isfile(os.path.join(direct_app, "Contents", "MacOS", exe_name)):
+            return direct_app
     if os.path.isfile(os.path.join(extract_dir, exe_name)):
         return extract_dir
     for entry in os.listdir(extract_dir):
         sub = os.path.join(extract_dir, entry)
+        if sys.platform == "darwin" and os.path.isdir(sub):
+            if entry.endswith(".app") and os.path.isfile(os.path.join(sub, "Contents", "MacOS", exe_name)):
+                return sub
+            nested_app = os.path.join(sub, "Mutarris.app")
+            if os.path.isdir(nested_app) and os.path.isfile(os.path.join(nested_app, "Contents", "MacOS", exe_name)):
+                return nested_app
         if os.path.isdir(sub) and os.path.isfile(os.path.join(sub, exe_name)):
             return sub
     return ""
@@ -398,13 +418,59 @@ try {{ Remove-Item -Path $PSCommandPath -Force -ErrorAction SilentlyContinue }} 
                 creationflags=flags,
                 close_fds=True,
             )
+        elif sys.platform == "darwin" and stage_root.endswith(".app"):
+            # Detect whether the running executable lives inside a .app/Contents/MacOS bundle.
+            target_app = ""
+            norm_app_dir = os.path.normpath(app_dir)
+            if (
+                os.path.basename(norm_app_dir) == "MacOS"
+                and os.path.basename(os.path.dirname(norm_app_dir)) == "Contents"
+            ):
+                cand_app = os.path.dirname(os.path.dirname(norm_app_dir))
+                if cand_app.endswith(".app"):
+                    target_app = cand_app
+            sh_path = os.path.join(tempfile.gettempdir(), f"mutarris_updater_{pid}.sh")
+            if target_app:
+                sh_script = f"""#!/usr/bin/env bash
+PARENT_PID={pid}
+STAGE_ROOT={shlex.quote(stage_root)}
+TEMP_ROOT={shlex.quote(temp_root)}
+TARGET_APP={shlex.quote(target_app)}
+while kill -0 "$PARENT_PID" 2>/dev/null; do sleep 0.3; done
+sleep 0.5
+ditto "$STAGE_ROOT" "$TARGET_APP"
+xattr -cr "$TARGET_APP" 2>/dev/null || true
+chmod +x "$TARGET_APP/Contents/MacOS/Mutarris" 2>/dev/null || true
+rm -rf "$TEMP_ROOT" 2>/dev/null || true
+open -n "$TARGET_APP"
+rm -f "$0" 2>/dev/null || true
+"""
+            else:
+                inner_stage = os.path.join(stage_root, "Contents", "MacOS")
+                sh_script = f"""#!/usr/bin/env bash
+PARENT_PID={pid}
+STAGE_ROOT={shlex.quote(inner_stage)}
+TEMP_ROOT={shlex.quote(temp_root)}
+APP_DIR={shlex.quote(app_dir)}
+while kill -0 "$PARENT_PID" 2>/dev/null; do sleep 0.3; done
+sleep 0.5
+cp -rf "$STAGE_ROOT"/. "$APP_DIR"/
+chmod +x "$APP_DIR/Mutarris" 2>/dev/null || true
+rm -rf "$TEMP_ROOT" 2>/dev/null || true
+nohup "$APP_DIR/Mutarris" >/dev/null 2>&1 &
+rm -f "$0" 2>/dev/null || true
+"""
+            with open(sh_path, "w", encoding="utf-8") as f:
+                f.write(sh_script)
+            os.chmod(sh_path, 0o755)
+            subprocess.Popen(["bash", sh_path], start_new_session=True, close_fds=True)
         else:
             sh_path = os.path.join(tempfile.gettempdir(), f"mutarris_updater_{pid}.sh")
             sh_script = f"""#!/usr/bin/env bash
 PARENT_PID={pid}
-STAGE_ROOT={subprocess.list2cmdline([stage_root])}
-TEMP_ROOT={subprocess.list2cmdline([temp_root])}
-APP_DIR={subprocess.list2cmdline([app_dir])}
+STAGE_ROOT={shlex.quote(stage_root)}
+TEMP_ROOT={shlex.quote(temp_root)}
+APP_DIR={shlex.quote(app_dir)}
 while kill -0 "$PARENT_PID" 2>/dev/null; do sleep 0.3; done
 sleep 0.5
 cp -rf "$STAGE_ROOT"/. "$APP_DIR"/

@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for المُطَرِّس (Mutarris) — Windows & Linux 64-bit portable build."""
+"""PyInstaller spec for المُطَرِّس (Mutarris) — Windows, Linux & macOS portable build."""
 
 import os
 import sys
@@ -151,3 +151,23 @@ coll = COLLECT(
     upx_exclude=[],
     name="Mutarris",
 )
+
+if sys.platform == "darwin":
+    mac_icon = (
+        os.path.join(project_root, "mutarris_icon.icns")
+        if os.path.exists(os.path.join(project_root, "mutarris_icon.icns"))
+        else None
+    )
+    _app_ver = os.environ.get("MUTARRIS_VERSION", "1.0.12").lstrip("vV") or "1.0.12"
+    app = BUNDLE(
+        coll,
+        name="Mutarris.app",
+        icon=mac_icon,
+        bundle_identifier="com.adil7sai.mutarris",
+        info_plist={
+            "CFBundleDisplayName": "المُطَرِّس",
+            "CFBundleShortVersionString": _app_ver,
+            "CFBundleVersion": _app_ver,
+            "NSHighResolutionCapable": True,
+        },
+    )

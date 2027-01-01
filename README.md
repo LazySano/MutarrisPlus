@@ -12,6 +12,9 @@
 | :--- | :--- | :--- |
 | **ويندوز (64 بت)** | [تحميل Mutarris-Windows.zip](https://github.com/adil7sai7/Mutarris/releases/latest/download/Mutarris-Windows.zip) | فكّ الضغط وشغّل `Mutarris.exe` |
 | **لينكس (64 بت)** | [تحميل Mutarris-Linux.zip](https://github.com/adil7sai7/Mutarris/releases/latest/download/Mutarris-Linux.zip) | فكّ الضغط وشغّل `Mutarris` |
+| **ماك (Apple Silicon)** | [تحميل Mutarris-macOS.zip](https://github.com/adil7sai7/Mutarris/releases/latest/download/Mutarris-macOS.zip) | فكّ الضغط، وانقل `Mutarris.app` إلى مجلد التطبيقات (`Applications`) |
+
+> **لمستخدمي ماك (عند التشغيل أول مرة فقط):** لأن التطبيق غير موقّع لدى Apple، قد تظهر رسالة «التطبيق تالف» أو «مطوّر غير موثوق». افتح الطرفية (Terminal) ونفّذ الأمر التالي مرة واحدة ثم افتح البرنامج طبيعيًّا: `xattr -cr /Applications/Mutarris.app`
 
 > جميع الإصدارات متاحة أيضًا من [صفحة الإصدارات](https://github.com/adil7sai7/Mutarris/releases).
 

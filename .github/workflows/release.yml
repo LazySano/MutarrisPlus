@@ -1,4 +1,4 @@
-name: بناء وإصدار المُطَرِّس (ويندوز ولينكس)
+name: بناء وإصدار المُطَرِّس (ويندوز ولينكس وماك)
 
 on:
   push:
@@ -174,12 +174,97 @@ jobs:
             Mutarris-Linux.zip
             Mutarris-Linux-update.zip
 
+  build-macos:
+    name: بناء نسخة ماك (Apple Silicon)
+    runs-on: macos-14
+    steps:
+      - name: جلب الشيفرة المصدرية
+        uses: actions/checkout@v4
+
+      - name: إعداد بايثون 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: تثبيت المتطلبات وأداة البناء
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+          pip uninstall -y opencv-python || true
+          pip install --force-reinstall --no-deps "opencv-python-headless>=4.8.0"
+          python -c "import PyQt5.QtWidgets, onnxruntime, cv2; print('MAC_IMPORT_OK', onnxruntime.__version__)"
+
+      - name: إنشاء أيقونة ماك (icns)
+        run: |
+          mkdir -p mutarris.iconset
+          for sz in 16 32 128 256 512; do
+            sips -z "$sz" "$sz" mutarris_icon.png --out "mutarris.iconset/icon_${sz}x${sz}.png" >/dev/null
+            sz2=$((sz * 2))
+            sips -z "$sz2" "$sz2" mutarris_icon.png --out "mutarris.iconset/icon_${sz}x${sz}@2x.png" >/dev/null
+          done
+          iconutil -c icns mutarris.iconset -o mutarris_icon.icns
+          rm -rf mutarris.iconset
+
+      - name: بناء البرنامج للماك
+        env:
+          MUTARRIS_VERSION: ${{ github.event.inputs.tag_name || github.ref_name }}
+        run: pyinstaller --noconfirm --clean mutarris.spec
+
+      - name: نسخ الخطوط وملف الإصدار داخل الحزمة
+        run: |
+          APP_MACOS="dist/Mutarris.app/Contents/MacOS"
+          mkdir -p "$APP_MACOS/fonts"
+          cp -rf fonts/* "$APP_MACOS/fonts/"
+          VER="${{ github.event.inputs.tag_name || github.ref_name }}"
+          printf "%s" "${VER#v}" > "$APP_MACOS/version.txt"
+          chmod +x "$APP_MACOS/Mutarris"
+
+      - name: تنزيل نموذج قراءة الإنجليزية (Florence-2 INT8)
+        run: |
+          DIR="dist/Mutarris.app/Contents/MacOS/models/florence2_ocr"
+          mkdir -p "$DIR"
+          BASE="https://huggingface.co/onnx-community/Florence-2-base-ft/resolve/main"
+          curl -fsSL --retry 3 "$BASE/onnx/vision_encoder_int8.onnx" -o "$DIR/vision_encoder_int8.onnx"
+          curl -fsSL --retry 3 "$BASE/onnx/embed_tokens_int8.onnx" -o "$DIR/embed_tokens_int8.onnx"
+          curl -fsSL --retry 3 "$BASE/onnx/encoder_model_int8.onnx" -o "$DIR/encoder_model_int8.onnx"
+          curl -fsSL --retry 3 "$BASE/onnx/decoder_model_merged_int8.onnx" -o "$DIR/decoder_model_merged_int8.onnx"
+          curl -fsSL --retry 3 "$BASE/vocab.json" -o "$DIR/vocab.json"
+          curl -fsSL --retry 3 "$BASE/tokenizer.json" -o "$DIR/tokenizer.json"
+          ls -lh "$DIR"
+
+      - name: ضغط حزمة التحديث الخفيفة للماك
+        run: |
+          codesign --force --sign - dist/Mutarris.app || true
+          ditto -c -k --sequesterRsrc --keepParent dist/Mutarris.app Mutarris-macOS-update.zip
+
+      - name: تنزيل ملفات النماذج الذكية
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download models-v1 -p models-bundle.zip -D .
+          mkdir -p dist/Mutarris.app/Contents/MacOS/models
+          unzip -o models-bundle.zip -d dist/Mutarris.app/Contents/MacOS/models
+          rm -f models-bundle.zip
+
+      - name: ضغط نسخة ماك المحمولة
+        run: |
+          codesign --force --sign - dist/Mutarris.app || true
+          ditto -c -k --sequesterRsrc --keepParent dist/Mutarris.app Mutarris-macOS.zip
+
+      - name: رفع حزمة ماك
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mutarris-macOS
+          path: |
+            Mutarris-macOS.zip
+            Mutarris-macOS-update.zip
+
   publish-release:
     name: نشر الإصدار على GitHub
-    needs: [build-windows, build-linux]
+    needs: [build-windows, build-linux, build-macos]
     runs-on: ubuntu-latest
     steps:
-      - name: تنزيل الحزمتين
+      - name: تنزيل الحزم
         uses: actions/download-artifact@v4
         with:
           path: release_assets
@@ -199,6 +284,7 @@ jobs:
 
             - **ويندوز (64 بت):** حمّل `Mutarris-Windows.zip` ← فكّ الضغط ← شغّل `Mutarris.exe`
             - **لينكس (64 بت):** حمّل `Mutarris-Linux.zip` ← فكّ الضغط ← شغّل `Mutarris`
+            - **ماك (Apple Silicon):** حمّل `Mutarris-macOS.zip` ← فكّ الضغط ← انقل `Mutarris.app` إلى مجلد التطبيقات (`Applications`). عند التشغيل أول مرة فقط، افتح الطرفية (Terminal) ونفّذ: `xattr -cr /Applications/Mutarris.app` ثم افتح البرنامج.
 
             - الأداة تعمل بكفاءة أكثر مع اليابانية، لأني بنيتها لأجلها في الأساس، ثم أضفت الإنجليزية ملحقًا فقط.
             - صنعت الأداة لأنقل ترجمات الحلقات للمانغا أيضًا، وهي نافعة لترجمة الفصول القديمة رديئة الجودة، ويمكنك أن ترى تطبيقًا عليها في حسابي في تويتر.
@@ -227,3 +313,5 @@ jobs:
             release_assets/Mutarris-Windows-update.zip
             release_assets/Mutarris-Linux.zip
             release_assets/Mutarris-Linux-update.zip
+            release_assets/Mutarris-macOS.zip
+            release_assets/Mutarris-macOS-update.zip

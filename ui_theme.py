@@ -1702,6 +1702,11 @@ def apply_app_theme(app: QApplication):
         chosen_fam = PRIMARY_FONT_FAMILY
     elif sys.platform == "win32":
         chosen_fam = "Segoe UI" if "Segoe UI" in avail_fams else ("Tahoma" if "Tahoma" in avail_fams else PRIMARY_FONT_FAMILY)
+    elif sys.platform == "darwin":
+        chosen_fam = next(
+            (f for f in ("SF Arabic", "Geeza Pro", "Helvetica Neue", "Arial") if f in avail_fams),
+            PRIMARY_FONT_FAMILY,
+        )
     else:
         chosen_fam = "DejaVu Sans" if "DejaVu Sans" in avail_fams else PRIMARY_FONT_FAMILY
     ui_font = QFont(chosen_fam)
@@ -4004,7 +4009,7 @@ def _ib_collect_places():
         "securityfs", "ramfs", "hugetlbfs", "mqueue", "fuse.portal", "fuse.gvfsd-fuse",
         "fusectl", "configfs", "rpc_pipefs", "nsfs", "bpf",
     }
-    skip_prefixes = ("/boot", "/run", "/sys", "/proc", "/dev", "/snap")
+    skip_prefixes = ("/boot", "/run", "/sys", "/proc", "/dev", "/snap", "/System/Volumes", "/private/var")
     for vol in QStorageInfo.mountedVolumes():
         try:
             if not vol.isValid() or not vol.isReady():
