@@ -13,9 +13,9 @@ import sys
 import tempfile
 import types
 
-from PyQt5.QtCore import QByteArray, QEvent, QLocale, QObject, QPoint, QPointF, QRect, QRectF, QSize, QStorageInfo, Qt, QThread, QUrl, pyqtSignal
+from PyQt5.QtCore import QByteArray, QEvent, QLocale, QObject, QPoint, QPointF, QRect, QRectF, QSize, QStorageInfo, Qt, QThread, QTimer, QUrl, pyqtSignal
 from PyQt5.QtGui import (
-    QBrush, QColor, QDesktopServices, QFont, QFontDatabase, QFontMetrics, QIcon, QImage, QImageReader, QLinearGradient,
+    QBrush, QColor, QCursor, QDesktopServices, QFont, QFontDatabase, QFontMetrics, QIcon, QImage, QImageReader, QLinearGradient,
     QPainter, QPalette, QPen, QPixmap, QPolygonF, QRadialGradient,
 )
 from PyQt5.QtSvg import QSvgRenderer
@@ -2136,10 +2136,304 @@ class _InlineHSVColorPicker(QWidget):
         super().mouseReleaseEvent(event)
 
 
+_ACTIVE_EYEDROPPER_OVERLAY = None
+
+
+def _grab_screen_for_eyedropper(parent=None):
+    """Capture the active screen (handling HiDPI & X11 virtual desktop quirks) with window fallback."""
+    cur_pos = QCursor.pos()
+    scr = QApplication.screenAt(cur_pos)
+    if scr is None and parent is not None:
+        try:
+            top = parent.window()
+            if top is not None and top.windowHandle() is not None:
+                scr = top.windowHandle().screen()
+        except Exception:
+            scr = None
+    if scr is None:
+        scr = QApplication.primaryScreen()
+
+    if scr is not None:
+        geo = scr.geometry()
+        try:
+            pm = scr.grabWindow(0)
+            if pm is not None and not pm.isNull() and pm.width() > 0 and pm.height() > 0:
+                dpr = float(pm.devicePixelRatio() or 1.0)
+                pm_w_log = int(round(pm.width() / dpr))
+                pm_h_log = int(round(pm.height() / dpr))
+                if pm_w_log > geo.width() + 4 or pm_h_log > geo.height() + 4:
+                    v_geo = scr.virtualGeometry()
+                    cx = max(0, int(round((geo.x() - v_geo.x()) * dpr)))
+                    cy = max(0, int(round((geo.y() - v_geo.y()) * dpr)))
+                    cw = min(pm.width() - cx, int(round(geo.width() * dpr)))
+                    ch = min(pm.height() - cy, int(round(geo.height() * dpr)))
+                    if cw > 0 and ch > 0:
+                        pm = pm.copy(cx, cy, cw, ch)
+                        pm.setDevicePixelRatio(dpr)
+                return pm, geo
+        except Exception:
+            pass
+
+    if parent is not None:
+        try:
+            top = parent.window()
+            if top is not None and top.isVisible():
+                pm = top.grab()
+                if pm is not None and not pm.isNull() and pm.width() > 0 and pm.height() > 0:
+                    return pm, top.geometry()
+        except Exception:
+            pass
+    return None, QRect()
+
+
+class _ScreenEyedropperOverlay(QDialog):
+    """
+    لاقطة ألوان شاملة بملء الشاشة مع عدسة مكبّرة شبكية (11×11 بكسل):
+    - تعمل فوق النافذة الرئيسية أو فوق أي نافذة حوارية منبثقة (QDialog).
+    - النقر الأيسر (أو Enter) يلتقط اللون، والأسهم تحرّك المؤشر بكسلًا واحدًا بدقة، والنقر الأيمن أو Esc يُلغي.
+    """
+
+    colorPicked = pyqtSignal(QColor)
+    cancelled = pyqtSignal()
+
+    def __init__(self, screenshot_pm: QPixmap, target_geo: QRect, parent=None):
+        super().__init__(parent, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WA_DeleteOnClose, True)
+        self.setWindowModality(Qt.ApplicationModal)
+        self.setMouseTracking(True)
+        self.setCursor(Qt.CrossCursor)
+        self._pixmap = screenshot_pm
+        self._image = screenshot_pm.toImage().convertToFormat(QImage.Format_RGB32)
+        self._target_geo = QRect(target_geo)
+        self._finished = False
+        self.setGeometry(self._target_geo)
+        local_init = QCursor.pos() - self._target_geo.topLeft()
+        self._cursor_pos = QPoint(
+            max(0, min(max(0, self._target_geo.width() - 1), local_init.x())),
+            max(0, min(max(0, self._target_geo.height() - 1), local_init.y())),
+        )
+
+    def _map_local_to_img_xy(self, pos: QPoint):
+        iw = max(1, self._image.width())
+        ih = max(1, self._image.height())
+        ww = max(1, self.width())
+        wh = max(1, self.height())
+        ix = int(pos.x() * (iw / float(ww)))
+        iy = int(pos.y() * (ih / float(wh)))
+        return max(0, min(iw - 1, ix)), max(0, min(ih - 1, iy))
+
+    def sample_color_at(self, pos: QPoint) -> QColor:
+        if self._image.isNull():
+            return QColor("#000000")
+        ix, iy = self._map_local_to_img_xy(pos)
+        return self._image.pixelColor(ix, iy)
+
+    def _finish_pick(self, pos: QPoint):
+        if self._finished:
+            return
+        self._finished = True
+        col = self.sample_color_at(pos)
+        self.close()
+        if col.isValid():
+            self.colorPicked.emit(col)
+        else:
+            self.cancelled.emit()
+
+    def _finish_cancel(self):
+        if self._finished:
+            return
+        self._finished = True
+        self.close()
+        self.cancelled.emit()
+
+    def closeEvent(self, event):
+        global _ACTIVE_EYEDROPPER_OVERLAY
+        if _ACTIVE_EYEDROPPER_OVERLAY is self:
+            _ACTIVE_EYEDROPPER_OVERLAY = None
+        super().closeEvent(event)
+
+    def mouseMoveEvent(self, event):
+        self._cursor_pos = event.pos()
+        self.update()
+        event.accept()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._finish_pick(event.pos())
+            event.accept()
+            return
+        if event.button() == Qt.RightButton:
+            self._finish_cancel()
+            event.accept()
+            return
+        event.accept()
+
+    def keyPressEvent(self, event):
+        key = event.key()
+        if key == Qt.Key_Escape:
+            self._finish_cancel()
+            event.accept()
+            return
+        if key in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space):
+            self._finish_pick(self._cursor_pos)
+            event.accept()
+            return
+        deltas = {
+            Qt.Key_Left: (-1, 0),
+            Qt.Key_Right: (1, 0),
+            Qt.Key_Up: (0, -1),
+            Qt.Key_Down: (0, 1),
+        }
+        if key in deltas:
+            dx, dy = deltas[key]
+            nx = max(0, min(max(0, self.width() - 1), self._cursor_pos.x() + dx))
+            ny = max(0, min(max(0, self.height() - 1), self._cursor_pos.y() + dy))
+            self._cursor_pos = QPoint(nx, ny)
+            try:
+                QCursor.setPos(self.mapToGlobal(self._cursor_pos))
+            except Exception:
+                pass
+            self.update()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        if not self._pixmap.isNull():
+            painter.drawPixmap(self.rect(), self._pixmap)
+
+        pos = self._cursor_pos
+        ix, iy = self._map_local_to_img_xy(pos)
+        center_col = self._image.pixelColor(ix, iy) if not self._image.isNull() else QColor("#000000")
+
+        # عدسة مكبّرة شبكية 11×11 بكسل
+        cells = 11
+        half = cells // 2
+        cell_sz = 11
+        grid_sz = cells * cell_sz  # 121px
+        pad = 7
+        info_h = 44
+        box_w = grid_sz + pad * 2
+        box_h = grid_sz + pad * 2 + info_h
+
+        lx = pos.x() + 22
+        ly = pos.y() + 22
+        if lx + box_w > self.width() - 8:
+            lx = pos.x() - box_w - 22
+        if ly + box_h > self.height() - 8:
+            ly = pos.y() - box_h - 22
+        lx = max(6, min(self.width() - box_w - 6, lx))
+        ly = max(6, min(self.height() - box_h - 6, ly))
+
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        card_r = QRectF(lx, ly, box_w, box_h)
+        painter.setPen(QPen(QColor("#60a5fa"), 1.6))
+        painter.setBrush(QBrush(QColor(18, 20, 29, 242)))
+        painter.drawRoundedRect(card_r, 9.0, 9.0)
+
+        gx0 = lx + pad
+        gy0 = ly + pad
+        painter.setRenderHint(QPainter.Antialiasing, False)
+        iw = self._image.width()
+        ih = self._image.height()
+        for dy in range(-half, half + 1):
+            sy = iy + dy
+            ry = gy0 + (dy + half) * cell_sz
+            for dx in range(-half, half + 1):
+                sx = ix + dx
+                rx = gx0 + (dx + half) * cell_sz
+                if 0 <= sx < iw and 0 <= sy < ih:
+                    pc = self._image.pixelColor(sx, sy)
+                else:
+                    pc = QColor("#11131a")
+                painter.fillRect(rx, ry, cell_sz, cell_sz, pc)
+
+        # شبكة خفيفة بين البكسلات
+        painter.setPen(QPen(QColor(255, 255, 255, 32), 1))
+        for i in range(cells + 1):
+            painter.drawLine(gx0 + i * cell_sz, gy0, gx0 + i * cell_sz, gy0 + grid_sz)
+            painter.drawLine(gx0, gy0 + i * cell_sz, gx0 + grid_sz, gy0 + i * cell_sz)
+
+        # إبراز البكسل المركزي الملتقط بإطار مزدوج متباين
+        cx0 = gx0 + half * cell_sz
+        cy0 = gy0 + half * cell_sz
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(QColor("#000000"), 2))
+        painter.drawRect(cx0 - 1, cy0 - 1, cell_sz + 1, cell_sz + 1)
+        painter.setPen(QPen(QColor("#ffffff"), 1))
+        painter.drawRect(cx0, cy0, cell_sz - 1, cell_sz - 1)
+
+        painter.setPen(QPen(QColor("#475569"), 1))
+        painter.drawRect(gx0, gy0, grid_sz, grid_sz)
+
+        # شريط معلومات اللون أسفل العدسة
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        iy_bar = gy0 + grid_sz + 6
+        sw_r = QRectF(gx0, iy_bar, 24, 24)
+        painter.setPen(QPen(QColor("#94a3b8"), 1.0))
+        painter.setBrush(QBrush(center_col))
+        painter.drawRoundedRect(sw_r, 4.0, 4.0)
+
+        hx_txt = center_col.name().upper()
+        rgb_txt = f"{center_col.red()},{center_col.green()},{center_col.blue()}"
+        f_hex = QFont("monospace", 9, QFont.Bold)
+        painter.setFont(f_hex)
+        painter.setPen(QColor("#f8fafc"))
+        painter.drawText(QRectF(gx0 + 29, iy_bar - 1, grid_sz - 29, 14), Qt.AlignLeft | Qt.AlignVCenter, hx_txt)
+        f_rgb = QFont("monospace", 8)
+        painter.setFont(f_rgb)
+        painter.setPen(QColor("#94a3b8"))
+        painter.drawText(QRectF(gx0 + 29, iy_bar + 12, grid_sz - 29, 12), Qt.AlignLeft | Qt.AlignVCenter, f"RGB {rgb_txt}")
+
+        f_hint = QFont(PRIMARY_FONT_FAMILY, 7)
+        painter.setFont(f_hint)
+        painter.setPen(QColor("#7c879e"))
+        painter.drawText(
+            QRectF(gx0, iy_bar + 25, grid_sz, 14),
+            Qt.AlignCenter,
+            "انقر للالتقاط • Esc للإلغاء",
+        )
+        painter.end()
+
+
+def pick_screen_color(parent=None, on_picked=None, on_cancelled=None):
+    """
+    تشغيل لاقطة الألوان الشاملة فوق الشاشة مع عدسة مكبّرة وإرجاع اللون الملتقط عبر on_picked(QColor).
+    """
+    global _ACTIVE_EYEDROPPER_OVERLAY
+    if _ACTIVE_EYEDROPPER_OVERLAY is not None:
+        try:
+            _ACTIVE_EYEDROPPER_OVERLAY.close()
+        except Exception:
+            pass
+        _ACTIVE_EYEDROPPER_OVERLAY = None
+
+    pm, geo = _grab_screen_for_eyedropper(parent=parent)
+    if pm is None or pm.isNull() or geo.width() <= 0 or geo.height() <= 0:
+        if callable(on_cancelled):
+            on_cancelled()
+        return None
+
+    overlay = _ScreenEyedropperOverlay(pm, geo, parent=parent)
+    _ACTIVE_EYEDROPPER_OVERLAY = overlay
+
+    if callable(on_picked):
+        overlay.colorPicked.connect(on_picked)
+    if callable(on_cancelled):
+        overlay.cancelled.connect(on_cancelled)
+
+    overlay.show()
+    overlay.raise_()
+    overlay.activateWindow()
+    overlay.setFocus()
+    return overlay
+
+
 class QuickColorPopup(QFrame):
     """
     نافذة اختيار اللون والتدرّج الموحّدة:
-    - محرّك ألوان متقدم مدمج (مربع تشبع/سطوع + شريط طيف + كود لون + ألوان سريعة وآخر المستخدمة)
+    - محرّك ألوان متقدم مدمج (مربع تشبع/سطوع + شريط طيف + كود لون + لاقطة ألوان من الشاشة + ألوان سريعة وآخر المستخدمة)
     - وعند allow_gradient=True: وضع «لون واحد» / «تدرّج خطي» / «تدرّج دائري» داخل نفس النافذة دون أي نوافذ إضافية.
     """
 
@@ -2444,12 +2738,24 @@ class QuickColorPopup(QFrame):
 
         hex_row = QHBoxLayout()
         hex_row.setContentsMargins(0, 0, 0, 0)
-        hex_row.setSpacing(5)
+        hex_row.setSpacing(4)
         self._preview_pill = QLabel()
-        self._preview_pill.setFixedSize(36, 24)
+        self._preview_pill.setFixedSize(30, 24)
         self._preview_pill.setStyleSheet(
             f"background-color: {self._active_target_color().name()}; border: 1px solid #58607a; border-radius: 4px;"
         )
+        self._btn_eyedropper = QPushButton()
+        self._btn_eyedropper.setIcon(svg_icon("pipette", "#93c5fd", 13))
+        self._btn_eyedropper.setIconSize(QSize(13, 13))
+        self._btn_eyedropper.setFixedSize(26, 24)
+        self._btn_eyedropper.setCursor(Qt.PointingHandCursor)
+        self._btn_eyedropper.setToolTip("لاقطة الألوان: التقط أي لون من الصفحة أو الشاشة بعدسة مكبّرة")
+        self._btn_eyedropper.setStyleSheet(
+            "QPushButton { background-color: #232736; border: 1px solid #3a4158; border-radius: 4px; padding: 0; }"
+            "QPushButton:hover { background-color: #2e3650; border-color: #60a5fa; }"
+            "QPushButton:pressed { background-color: #1d4ed8; border-color: #93c5fd; }"
+        )
+        self._btn_eyedropper.clicked.connect(self._start_eyedropper)
         self._hex_edit = QLineEdit(self._active_target_color().name().upper())
         self._hex_edit.setFixedHeight(24)
         self._hex_edit.setLayoutDirection(Qt.LeftToRight)
@@ -2458,11 +2764,12 @@ class QuickColorPopup(QFrame):
         self._hex_edit.returnPressed.connect(self._apply_hex_input)
         self._btn_apply = QPushButton("تطبيق")
         self._btn_apply.setFixedHeight(24)
-        self._btn_apply.setMinimumWidth(82)
+        self._btn_apply.setMinimumWidth(76)
         set_widget_variant(self._btn_apply, "primary")
         self._btn_apply.clicked.connect(self._commit_current)
 
         hex_row.addWidget(self._preview_pill)
+        hex_row.addWidget(self._btn_eyedropper)
         hex_row.addWidget(self._hex_edit, 1)
         hex_row.addWidget(self._btn_apply)
         root.addLayout(hex_row)
@@ -2797,6 +3104,42 @@ class QuickColorPopup(QFrame):
         )
         btn.clicked.connect(lambda _=False, hx=hex_code: self._on_swatch_clicked(QColor(hx)))
         return btn
+
+    def _start_eyedropper(self):
+        self._eyedropper_pending = True
+        self.hide()
+        QTimer.singleShot(55, self._launch_screen_eyedropper)
+
+    def _launch_screen_eyedropper(self):
+        if not getattr(self, "_eyedropper_pending", False):
+            return
+        try:
+            pick_screen_color(
+                parent=self._dialog_parent,
+                on_picked=self._on_eyedropper_picked,
+                on_cancelled=self._on_eyedropper_cancelled,
+            )
+        except Exception:
+            self._on_eyedropper_cancelled()
+
+    def _on_eyedropper_picked(self, qc: QColor):
+        self._eyedropper_pending = False
+        if not qc or not qc.isValid():
+            self._on_eyedropper_cancelled()
+            return
+        if self._allow_gradient and self._mode in ("linear", "radial"):
+            self._on_swatch_clicked(qc)
+            self.popup_at(self._anchor_widget)
+        else:
+            self._sync_picker_and_hex(qc)
+            self._choose_and_close(qc)
+
+    def _on_eyedropper_cancelled(self):
+        self._eyedropper_pending = False
+        try:
+            self.popup_at(self._anchor_widget)
+        except RuntimeError:
+            pass
 
     def _choose_and_close(self, qc: QColor):
         if not qc or not qc.isValid():

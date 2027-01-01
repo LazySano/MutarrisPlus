@@ -113,6 +113,7 @@ from ui_theme import (
     make_japanese_font,
     open_folder_in_file_manager,
     QuickColorPopup,
+    pick_screen_color,
     load_recent_colors,
     record_recent_color,
     register_recent_colors_listener,
@@ -9493,6 +9494,31 @@ class MangaCanvasView(QGraphicsView):
             win.status_bar.showMessage("اُلتقطت خامة القماش أو التظليل — لوّن الآن بنفس الخامة.", 3500)
         return True
 
+    def _sample_visible_canvas_color_at(self, viewport_pos, scene_pos):
+        try:
+            vp = self.viewport()
+            if vp is not None and viewport_pos is not None:
+                vx = max(0, min(vp.width() - 1, int(viewport_pos.x())))
+                vy = max(0, min(vp.height() - 1, int(viewport_pos.y())))
+                pm = vp.grab(QRect(vx, vy, 1, 1))
+                if not pm.isNull():
+                    col = pm.toImage().pixelColor(0, 0)
+                    if col.isValid():
+                        return col
+        except Exception:
+            pass
+        win = self.window()
+        img = getattr(win, 'current_cv_img', None)
+        if img is None:
+            img = getattr(win, 'orig_cv_img', None)
+        if img is not None and scene_pos is not None:
+            h_i, w_i = img.shape[:2]
+            ix = max(0, min(w_i - 1, int(round(scene_pos.x()))))
+            iy = max(0, min(h_i - 1, int(round(scene_pos.y()))))
+            b, g, r = img[iy, ix][:3]
+            return QColor(int(r), int(g), int(b))
+        return None
+
     def enterEvent(self, event):
         if not _is_text_input_widget(QApplication.focusWidget()):
             self.setFocus()
@@ -9912,6 +9938,21 @@ class MangaCanvasView(QGraphicsView):
             self._is_inpaint_stroke = True
             self._inpaint_stroke_pts = [scene_pos]
             self.viewport().update()
+            event.accept()
+            return
+
+        # التقاط لون التبييض مباشرةً من الصفحة عبر Alt + نقر يسار أثناء فرشاة التبييض
+        if (
+            self._brush_mode
+            and getattr(self, '_brush_target', 'bleach') == 'bleach'
+            and event.button() == Qt.LeftButton
+            and (event.modifiers() & Qt.AltModifier)
+        ):
+            sampled = self._sample_visible_canvas_color_at(event.pos(), scene_pos)
+            if sampled is not None and sampled.isValid() and hasattr(win, 'set_color'):
+                win.set_color(sampled)
+                if hasattr(win, 'status_bar') and win.status_bar:
+                    win.status_bar.showMessage(f"تم التقاط لون التبييض من الصفحة: {sampled.name().upper()}", 2500)
             event.accept()
             return
 
@@ -17441,6 +17482,61 @@ def _load_user_edits_vault(chapter_dir):
     return []
 
 
+def _resolve_cross_platform_subtitle_spec(path_spec, chapter_dir=""):
+    """تحويل مسارات ملفات الترجمة المحفوظة على نظام آخر (مثل Z:\\... في ويندوز) إلى مسارها الفعلي على هذا الجهاز."""
+    parts = split_subtitle_paths(path_spec)
+    if not parts:
+        return ""
+
+    search_roots = []
+    if chapter_dir:
+        cur = os.path.abspath(chapter_dir)
+        for _ in range(6):
+            if cur and cur not in search_roots:
+                search_roots.append(cur)
+            parent = os.path.dirname(cur)
+            if not parent or parent == cur:
+                break
+            cur = parent
+    try:
+        last_scripts = get_last_dialog_dir("scripts", "")
+        if last_scripts and os.path.isdir(last_scripts) and last_scripts not in search_roots:
+            search_roots.append(last_scripts)
+    except Exception:
+        pass
+
+    resolved = []
+    for raw_p in parts:
+        if os.path.exists(raw_p):
+            resolved.append(raw_p)
+            continue
+        norm = raw_p.replace("\\", "/")
+        segs = [sg for sg in norm.split("/") if sg and not sg.endswith(":")]
+        fname = segs[-1] if segs else ""
+        found = ""
+        # 1. مطابقة اسم المجلد المشترك (مثل Kazuha_Voice/قصر العنكبوت/file.srt)
+        for root in search_roots:
+            root_base = os.path.basename(root)
+            if root_base and root_base in segs:
+                idxs = [i for i, sg in enumerate(segs) if sg == root_base]
+                for idx_s in reversed(idxs):
+                    cand = os.path.join(root, *segs[idx_s + 1:])
+                    if os.path.exists(cand):
+                        found = cand
+                        break
+            if found:
+                break
+        # 2. البحث المباشر باسم الملف داخل مجلد الفصل والمجلدات الأب القريبة
+        if not found and fname:
+            for root in search_roots:
+                cand = os.path.join(root, fname)
+                if os.path.exists(cand):
+                    found = cand
+                    break
+        resolved.append(found or raw_p)
+    return join_subtitle_paths(resolved)
+
+
 def _has_valid_subtitle_spec(path_spec):
     return any(os.path.exists(p) for p in split_subtitle_paths(path_spec))
 
@@ -17952,8 +18048,8 @@ class SubtitleAlignmentDialog(QDialog):
                 with open(align_cache_path, "r", encoding="utf-8") as f:
                     cdata = json.load(f) or {}
                 if isinstance(cdata, dict):
-                    c_jp = str(cdata.get("jp_sub_path") or "").strip()
-                    c_ar = str(cdata.get("ar_sub_path") or "").strip()
+                    c_jp = _resolve_cross_platform_subtitle_spec(str(cdata.get("jp_sub_path") or "").strip(), ch_abs)
+                    c_ar = _resolve_cross_platform_subtitle_spec(str(cdata.get("ar_sub_path") or "").strip(), ch_abs)
                     if c_jp or c_ar:
                         return c_jp, c_ar
             except Exception:
@@ -17961,7 +18057,9 @@ class SubtitleAlignmentDialog(QDialog):
         cfg = self._load_saved_paths()
         ch_state = (cfg.get("chapters_state") or {}).get(ch_abs)
         if isinstance(ch_state, dict):
-            return str(ch_state.get("jp_path") or "").strip(), str(ch_state.get("ar_path") or "").strip()
+            s_jp = _resolve_cross_platform_subtitle_spec(str(ch_state.get("jp_path") or "").strip(), ch_abs)
+            s_ar = _resolve_cross_platform_subtitle_spec(str(ch_state.get("ar_path") or "").strip(), ch_abs)
+            return s_jp, s_ar
         return "", ""
 
     def _load_chapter_ocr_lang(self, chapter_dir):
@@ -19791,9 +19889,32 @@ class SubtitleAlignmentDialog(QDialog):
             QMessageBox.warning(self, "تنبيه", "يرجى فتح مجلد صفحات المانغا أولًا.")
             return
 
-        jp_path = self.jp_path_edit.text().strip()
-        ar_path = self.ar_path_edit.text().strip()
-        has_valid_subs = bool(_has_valid_subtitle_spec(jp_path) and _has_valid_subtitle_spec(ar_path))
+        ch_dir_now = os.path.dirname(os.path.abspath(self.main_window.images_list[0]))
+        raw_jp_path = self.jp_path_edit.text().strip()
+        raw_ar_path = self.ar_path_edit.text().strip()
+        jp_path = _resolve_cross_platform_subtitle_spec(raw_jp_path, ch_dir_now) if raw_jp_path else ""
+        ar_path = _resolve_cross_platform_subtitle_spec(raw_ar_path, ch_dir_now) if raw_ar_path else ""
+        if jp_path and jp_path != raw_jp_path:
+            self.jp_path_edit.setText(jp_path)
+        if ar_path and ar_path != raw_ar_path:
+            self.ar_path_edit.setText(ar_path)
+        has_valid_jp = _has_valid_subtitle_spec(jp_path)
+        has_valid_ar = _has_valid_subtitle_spec(ar_path)
+        if (jp_path and not has_valid_jp) or (ar_path and not has_valid_ar):
+            missing_lbls = []
+            if jp_path and not has_valid_jp:
+                missing_lbls.append(f"ملف اللغة الأصل: {jp_path}")
+            if ar_path and not has_valid_ar:
+                missing_lbls.append(f"ملف اللغة الهدف: {ar_path}")
+            QMessageBox.warning(
+                self,
+                "ملف الترجمة غير موجود",
+                "تعذّر العثور على ملف الترجمة في هذا المسار:\n\n"
+                + "\n".join(missing_lbls)
+                + "\n\nاختر الملف من جديد ثم اضغط «قراءة / مطابقة».",
+            )
+            return
+        has_valid_subs = bool(has_valid_jp and has_valid_ar)
         if not has_valid_subs:
             jp_path = ""
             ar_path = ""
@@ -23416,6 +23537,17 @@ class MutarrisApp(QMainWindow):
         style_color_swatch(self.color_preview_btn, self.current_color)
         self.color_preview_btn.clicked.connect(self.choose_color)
 
+        self.btn_bleach_eyedropper = QPushButton()
+        self.btn_bleach_eyedropper.setIcon(svg_icon("pipette", "#99f6e4", 13))
+        self.btn_bleach_eyedropper.setIconSize(QSize(13, 13))
+        self.btn_bleach_eyedropper.setFixedSize(24, 22)
+        self.btn_bleach_eyedropper.setCursor(Qt.PointingHandCursor)
+        self.btn_bleach_eyedropper.setToolTip(
+            "لاقطة لون التبييض: التقط لون خلفية الفقاعة مباشرةً من الصفحة أو الشاشة (أو Alt + نقر أثناء فرشاة التبييض)"
+        )
+        set_widget_variant(self.btn_bleach_eyedropper, "secondary")
+        self.btn_bleach_eyedropper.clicked.connect(self.pick_bleach_color_from_screen)
+
         btn_white_preset = QPushButton("أبيض")
         btn_white_preset.setFixedHeight(22)
         btn_white_preset.setToolTip("إرجاع لون التبييض للأبيض النقي")
@@ -23434,6 +23566,7 @@ class MutarrisApp(QMainWindow):
 
         bh_cfg_row.addWidget(color_label)
         bh_cfg_row.addWidget(self.color_preview_btn)
+        bh_cfg_row.addWidget(self.btn_bleach_eyedropper)
         bh_cfg_row.addWidget(btn_white_preset)
         bh_cfg_row.addSpacing(4)
         bh_cfg_row.addWidget(margin_label)
@@ -24563,7 +24696,7 @@ class MutarrisApp(QMainWindow):
         self.btn_adv_team_pack.clicked.connect(self.open_team_pack_dialog)
         at_layout.addWidget(self.btn_adv_team_pack)
 
-        cur_ver_lbl = updater.get_current_version() if updater is not None else "1.0.10"
+        cur_ver_lbl = updater.get_current_version() if updater is not None else "1.0.11"
         self.btn_adv_check_updates = QPushButton("التحقق من التحديثات")
         self.btn_adv_check_updates.setIcon(svg_icon("download", "#86efac", 13))
         self.btn_adv_check_updates.setIconSize(QSize(13, 13))
@@ -29265,8 +29398,8 @@ class MutarrisApp(QMainWindow):
                 with open(cache_path, "r", encoding="utf-8") as f:
                     cdata = json.load(f)
                 if isinstance(cdata, dict) and cdata.get("results"):
-                    c_jp = str(cdata.get("jp_sub_path") or "").strip()
-                    c_ar = str(cdata.get("ar_sub_path") or "").strip()
+                    c_jp = _resolve_cross_platform_subtitle_spec(str(cdata.get("jp_sub_path") or "").strip(), chapter_dir)
+                    c_ar = _resolve_cross_platform_subtitle_spec(str(cdata.get("ar_sub_path") or "").strip(), chapter_dir)
                     dlg.jp_path_edit.setText(c_jp)
                     dlg.ar_path_edit.setText(c_ar)
                     dlg._reload_episode_furigana_map(c_jp)
@@ -39622,6 +39755,9 @@ class MutarrisApp(QMainWindow):
             dialog_title="اختر لون التبييض",
         )
         pop.popup_at(getattr(self, 'color_preview_btn', None))
+
+    def pick_bleach_color_from_screen(self):
+        pick_screen_color(parent=self, on_picked=self.set_color)
 
     def set_color(self, color):
         self.current_color = color

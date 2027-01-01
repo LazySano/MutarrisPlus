@@ -71,6 +71,7 @@ if not getattr(sys, "frozen", False) and os.environ.get("MUTARRIS_ENABLE_CREATOR
 
 try:
     from ui_theme import (
+        QuickColorPopup,
         configure_rtl_plain_text_edit,
         confirm_ai_first_use,
         install_rtl_button_icon_fix,
@@ -78,6 +79,7 @@ try:
         svg_icon,
     )
 except Exception:
+    QuickColorPopup = None
     configure_rtl_plain_text_edit = None
     confirm_ai_first_use = None
     install_rtl_button_icon_fix = None
@@ -1466,18 +1468,35 @@ class AIRegionToolDialog(QDialog):
         if not (0 <= row < len(self.detected_items)):
             return
         cur = QColor(str(self.detected_items[row].get("text_color") or "#000000"))
-        chosen = QColorDialog.getColor(cur, self, "اختر لون النص")
-        if chosen.isValid():
+        btn = self.vision_table.cellWidget(row, 6)
+
+        def _apply_col(chosen):
+            if not chosen or not chosen.isValid() or not (0 <= row < len(self.detected_items)):
+                return
             hx = chosen.name().lower()
             self.detected_items[row]["text_color"] = hx
-            btn = self.vision_table.cellWidget(row, 6)
-            if isinstance(btn, QPushButton):
+            cell_btn = self.vision_table.cellWidget(row, 6)
+            if isinstance(cell_btn, QPushButton):
                 fg = "#000000" if (chosen.red() + chosen.green() + chosen.blue()) > 380 else "#ffffff"
-                btn.setText(hx)
-                btn.setStyleSheet(
+                cell_btn.setText(hx)
+                cell_btn.setStyleSheet(
                     f"background-color: {hx}; color: {fg}; border: 1px solid #475569; border-radius: 4px; padding: 1px 4px; font-size: 10px;"
                 )
             self._update_vision_preview()
+
+        if QuickColorPopup is not None:
+            pop = QuickColorPopup(
+                cur,
+                _apply_col,
+                parent=self,
+                title="لون النص",
+                dialog_title="اختر لون النص",
+            )
+            pop.popup_at(btn if isinstance(btn, QPushButton) else None)
+            return
+
+        chosen = QColorDialog.getColor(cur, self, "اختر لون النص")
+        _apply_col(chosen)
 
     def _delete_selected_vision_row(self):
         rows = sorted({idx.row() for idx in self.vision_table.selectedIndexes()}, reverse=True)
