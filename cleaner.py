@@ -4776,10 +4776,8 @@ class FreeTextTypesetPreviewItem(QGraphicsPolygonItem):
     def mousePressEvent(self, event):
         pos = event.pos()
         if event.button() == Qt.RightButton:
+            QTimer.singleShot(0, self.remove_self)
             event.accept()
-            sp = event.screenPos()
-            gpos = sp.toPoint() if hasattr(sp, "toPoint") else sp
-            QTimer.singleShot(0, lambda p=gpos: self.show_context_menu(p))
             return
         if self.font_badge_rect.contains(pos):
             event.accept()
@@ -14885,6 +14883,13 @@ class GlobalUndoRedoEventFilter(QObject):
         self.main_window = main_window
 
     def eventFilter(self, obj, event):
+        try:
+            return self._event_filter_impl(obj, event)
+        except Exception as _ef_err:
+            print(f"Warning: GlobalUndoRedoEventFilter ignored error: {_ef_err}")
+            return False
+
+    def _event_filter_impl(self, obj, event):
         ev_type = event.type()
 
         # مسح مربع التحديد الأزرق فور النقر داخل لوحة العمل (الكانفاس)
@@ -15057,7 +15062,7 @@ class GlobalUndoRedoEventFilter(QObject):
                         if sub_dlg is not None:
                             try:
                                 root_w = getattr(sub_dlg, 'content_widget', sub_dlg)
-                                in_sub = bool(root_w is not None and (fw == root_w or root_w.isAncestorOf(fw)))
+                                in_sub = bool(isinstance(fw, QWidget) and root_w is not None and (fw == root_w or root_w.isAncestorOf(fw)))
                             except RuntimeError:
                                 in_sub = False
                         if in_sub:
@@ -15078,7 +15083,7 @@ class GlobalUndoRedoEventFilter(QObject):
 
                 def _in_align_dock(widget):
                     host = getattr(self.main_window, 'align_dock_host', None)
-                    return bool(host is not None and host.isVisible() and widget is not None and (widget == host or host.isAncestorOf(widget)))
+                    return bool(host is not None and host.isVisible() and isinstance(widget, QWidget) and (widget == host or host.isAncestorOf(widget)))
 
                 # نسخ ولصق الفقاعات عبر الصفحات (Ctrl+C / Ctrl+V / Ctrl+Shift+V + العربي ؤ/ر/{/})
                 if QApplication.activeWindow() == self.main_window:
@@ -15134,8 +15139,8 @@ class GlobalUndoRedoEventFilter(QObject):
                 fw = QApplication.focusWidget()
                 _dock_host = getattr(self.main_window, 'align_dock_host', None)
                 _in_dock_now = bool(_dock_host is not None and _dock_host.isVisible() and (
-                    (fw is not None and (fw == _dock_host or _dock_host.isAncestorOf(fw))) or
-                    (obj is not None and (obj == _dock_host or _dock_host.isAncestorOf(obj)))
+                    (isinstance(fw, QWidget) and (fw == _dock_host or _dock_host.isAncestorOf(fw))) or
+                    (isinstance(obj, QWidget) and (obj == _dock_host or _dock_host.isAncestorOf(obj)))
                 ))
                 if not _in_dock_now and not _is_text_input_widget(fw) and not _is_text_input_widget(obj):
                     if ev_type == QEvent.ShortcutOverride:
@@ -15941,7 +15946,7 @@ class SuggestionCellWidget(QWidget):
 
     def mousePressEvent(self, event):
         child = self.childAt(event.pos())
-        if child == self.btn_suggest or (child and self.btn_suggest.isAncestorOf(child)):
+        if child == self.btn_suggest or (isinstance(child, QWidget) and self.btn_suggest.isAncestorOf(child)):
             super().mousePressEvent(event)
             return
 
@@ -17533,7 +17538,7 @@ class SubtitleAlignmentWorker(QThread):
                     with open(align_cache_path, "r", encoding="utf-8") as f:
                         cdata = json.load(f)
                     if (
-                        cdata.get("aligner_version") == 11
+                        cdata.get("aligner_version") == 12
                         and cdata.get("jp_sub_path") == self.jp_sub_path
                         and cdata.get("ar_sub_path") == self.ar_sub_path
                         and cdata.get("ocr_lang", "auto") == self.ocr_lang
@@ -17676,7 +17681,7 @@ class SubtitleAlignmentWorker(QThread):
                             pass
                         _save_timestamped_align_backup(align_cache_path, max_keep=15)
                     payload_cache = {
-                        "aligner_version": 11,
+                        "aligner_version": 12,
                         "ocr_lang": self.ocr_lang,
                         "jp_sub_path": self.jp_sub_path,
                         "ar_sub_path": self.ar_sub_path,
@@ -19748,7 +19753,7 @@ class SubtitleAlignmentDialog(QDialog):
             jp_mtime = _subtitle_spec_mtime(jp_path)
             ar_mtime = _subtitle_spec_mtime(ar_path)
             _write_json_atomic(align_cache_path, {
-                "aligner_version": 11,
+                "aligner_version": 12,
                 "ocr_lang": self._get_selected_ocr_lang(),
                 "jp_sub_path": jp_path,
                 "ar_sub_path": ar_path,
@@ -24559,7 +24564,7 @@ class MutarrisApp(QMainWindow):
         self.btn_adv_team_pack.clicked.connect(self.open_team_pack_dialog)
         at_layout.addWidget(self.btn_adv_team_pack)
 
-        cur_ver_lbl = updater.get_current_version() if updater is not None else "1.0.8"
+        cur_ver_lbl = updater.get_current_version() if updater is not None else "1.0.9"
         self.btn_adv_check_updates = QPushButton("التحقق من التحديثات")
         self.btn_adv_check_updates.setIcon(svg_icon("download", "#86efac", 13))
         self.btn_adv_check_updates.setIconSize(QSize(13, 13))
@@ -41079,6 +41084,12 @@ def main():
     app.setApplicationName("Mutarris")
     app.setApplicationDisplayName("المُطَرِّس")
     app.setDesktopFileName("mutarris")
+
+    def _safe_excepthook(exc_type, exc_value, exc_tb):
+        import traceback
+        traceback.print_exception(exc_type, exc_value, exc_tb)
+
+    sys.excepthook = _safe_excepthook
 
     # تطبيق نظام تصميم Studio Dark الموحّد (الخط العربي، الأرقام الغربية، الأيقونات المتجهية)
     apply_app_theme(app)

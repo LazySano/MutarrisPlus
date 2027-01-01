@@ -2578,6 +2578,102 @@ def _bytes_to_unicode():
     return dict(zip(bs, [chr(c) for c in cs]))
 
 
+def _is_non_english_noise(text: str) -> bool:
+    """رفض مخرجات الضجيج مثل 7/7/1/1/1/1 أو 00.00.00 التي لا تمثل نصًّا إنجليزيًّا حقيقيًّا."""
+    s = (text or "").strip()
+    if not s:
+        return True
+    alpha = sum(1 for c in s if c.isascii() and c.isalpha())
+    noise = sum(1 for c in s if c.isdigit() or c in "/\\|._-")
+    if alpha == 0:
+        return True
+    if alpha < 2 and noise >= 3:
+        return True
+    if noise >= 4 and noise >= alpha * 1.2:
+        return True
+    return False
+
+
+def _order_florence_regions_manga_rtl(regions):
+    """ترتيب أجزاء نص Florence-2 بنهج المانغا: تجميع أسطر كل فص، ثم الفصوص من اليمين إلى اليسار ومن الأعلى إلى الأسفل."""
+    if not regions:
+        return ""
+    if len(regions) == 1:
+        return regions[0][0]
+
+    heights = [max(4.0, r[4] - r[2]) for r in regions]
+    med_h = float(np.median(heights)) if heights else 20.0
+    n = len(regions)
+    parent = list(range(n))
+
+    def _find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def _union(i, j):
+        ri, rj = _find(i), _find(j)
+        if ri != rj:
+            parent[rj] = ri
+
+    for i in range(n):
+        _, ax1, ay1, ax2, ay2 = regions[i]
+        for j in range(i + 1, n):
+            _, bx1, by1, bx2, by2 = regions[j]
+            x_gap = max(0.0, max(ax1, bx1) - min(ax2, bx2))
+            y_gap = max(0.0, max(ay1, by1) - min(ay2, by2))
+            # السطران ينتميان لنفس الفقاعة إذا تداخلا أفقيًّا (أو تقاربا جدًّا) وكانت المسافة الرأسية طبيعية
+            if x_gap <= med_h * 0.85 and y_gap <= med_h * 1.55:
+                _union(i, j)
+
+    clusters = {}
+    for i, reg in enumerate(regions):
+        clusters.setdefault(_find(i), []).append(reg)
+
+    blocks = []
+    for cl in clusters.values():
+        # ترتيب الأسطر داخل الفص الواحد: من الأعلى إلى الأسفل ثم من اليسار إلى اليمين
+        cl.sort(key=lambda r: ((r[2] + r[4]) * 0.5, r[1]))
+        bx1 = min(r[1] for r in cl)
+        by1 = min(r[2] for r in cl)
+        bx2 = max(r[3] for r in cl)
+        by2 = max(r[4] for r in cl)
+        txt = " ".join(r[0] for r in cl if r[0]).strip()
+        if txt:
+            blocks.append((bx1, by1, bx2, by2, txt))
+
+    if not blocks:
+        return ""
+
+    # تجميع الفصوص في صفوف أفقية: الصفوف من الأعلى إلى الأسفل، وداخل كل صف من اليمين إلى اليسار
+    blocks.sort(key=lambda b: ((b[1] + b[3]) * 0.5, -((b[0] + b[2]) * 0.5)))
+    rows = []
+    for b in blocks:
+        placed = False
+        b_h = max(1.0, b[3] - b[1])
+        for row in rows:
+            ry1 = min(x[1] for x in row)
+            ry2 = max(x[3] for x in row)
+            r_h = max(1.0, ry2 - ry1)
+            ov = max(0.0, min(b[3], ry2) - max(b[1], ry1))
+            if ov >= 0.30 * min(b_h, r_h):
+                row.append(b)
+                placed = True
+                break
+        if not placed:
+            rows.append([b])
+
+    rows.sort(key=lambda row: min(x[1] for x in row))
+    ordered_texts = []
+    for row in rows:
+        row.sort(key=lambda x: -((x[0] + x[2]) * 0.5))
+        for b in row:
+            ordered_texts.append(b[4])
+
+    return " ".join(ordered_texts).strip()
+
+
 class EnglishComicOCROnnx:
     """محرك قراءة الفقاعات الإنجليزية والكوميكس بدقة عالية محليًّا (Florence-2-base-ft INT8 ONNX) دون PyTorch."""
     _instance = None
@@ -2733,27 +2829,53 @@ class EnglishComicOCROnnx:
                 ):
                     break
 
-            parts = []
-            cur = []
+            # استخراج النصوص مع إحداثياتها (<loc_x1><loc_y1>...<loc_x4><loc_y4>) لترتيب الفصوص من اليمين لليسار كالمانغا
+            regions = []
+            plain_parts = []
+            cur_toks = []
+            cur_locs = []
+            in_locs = False
+
+            def _flush_segment():
+                nonlocal cur_toks, cur_locs
+                if cur_toks:
+                    b = bytes([self._u2b[c] for c in "".join(cur_toks) if c in self._u2b])
+                    seg = b.decode("utf-8", errors="replace").strip()
+                    if seg:
+                        plain_parts.append(seg)
+                        if len(cur_locs) >= 4:
+                            xs = cur_locs[0::2]
+                            ys = cur_locs[1::2]
+                            regions.append((seg, float(min(xs)), float(min(ys)), float(max(xs)), float(max(ys))))
+                cur_toks = []
+                cur_locs = []
+
             for tid in generated:
                 tok = self._id2tok.get(tid, "")
-                if tok.startswith("<loc_") or tok in ("<s>", "</s>", "<pad>"):
-                    if cur:
-                        b = bytes([self._u2b[c] for c in "".join(cur) if c in self._u2b])
-                        seg = b.decode("utf-8", errors="replace").strip()
-                        if seg:
-                            parts.append(seg)
-                        cur = []
+                if tok in ("<s>", "</s>", "<pad>"):
+                    continue
+                if tok.startswith("<loc_") and tok.endswith(">"):
+                    in_locs = True
+                    try:
+                        cur_locs.append(int(tok[5:-1]))
+                    except ValueError:
+                        pass
                 else:
-                    cur.append(tok)
-            if cur:
-                b = bytes([self._u2b[c] for c in "".join(cur) if c in self._u2b])
-                seg = b.decode("utf-8", errors="replace").strip()
-                if seg:
-                    parts.append(seg)
+                    if in_locs:
+                        _flush_segment()
+                        in_locs = False
+                    cur_toks.append(tok)
+            _flush_segment()
 
-            joined = " ".join(parts).strip()
-            return clean_and_normalize_english_ocr(joined, from_vlm=True) if joined else ""
+            if regions:
+                joined = _order_florence_regions_manga_rtl(regions)
+            else:
+                joined = " ".join(plain_parts).strip()
+
+            cleaned = clean_and_normalize_english_ocr(joined, from_vlm=True) if joined else ""
+            if _is_non_english_noise(cleaned):
+                return ""
+            return cleaned
         except Exception:
             return ""
 
@@ -4504,7 +4626,7 @@ def extract_chapter_bubbles_with_cache(
             and isinstance(cached_page, dict)
             and "bubbles" in cached_page
             and "punct_records" in cached_page
-            and cached_page.get("en_ocr_v", 0) >= 5
+            and cached_page.get("en_ocr_v", 0) >= 6
             and cached_page.get("ocr_lang", "auto") == ocr_lang
             and all("box_rect" in b and "jp_text" in b for b in cached_page["bubbles"])
             and not (
@@ -4848,14 +4970,33 @@ def extract_chapter_bubbles_with_cache(
             if matched_jp is None:
                 crop = page_crops[b_idx]
                 if effective_page_lang == "en":
-                    en_vlm_pg = EnglishComicOCROnnx.get_instance()
-                    if en_vlm_pg.available and crop is not None and crop.size > 0:
-                        if progress_cb:
-                            progress_cb(idx + 1, total, "جارٍ قراءة الفقاعات الإنجليزية بنموذج Florence-2...")
-                        matched_jp = en_vlm_pg.recognize(crop)
-                    if not matched_jp and b_idx in prefetched_latin:
-                        l_txt, l_sc = prefetched_latin[b_idx]
-                        matched_jp = l_txt if (l_txt and l_sc >= 0.30) else ""
+                    is_ft = bool(b_rec.get('is_free_text'))
+                    _, _, _bw_c, _bh_c = b_rec['bbox']
+                    is_tall_sfx = is_ft and (_bh_c >= max(1.0, float(_bw_c)) * 1.4)
+
+                    if is_tall_sfx and ocr_lang == "auto":
+                        # المؤثرات الرأسية في المانغا الإنجليزية تكون غالبًا باليابانية (مثل ストン...)
+                        if ocr_engine is None:
+                            ocr_engine = MangaOCROnnx.get_instance()
+                        jp_sfx = ocr_engine(crop, ocr_lang="jp") if (crop is not None and crop.size > 0) else ""
+                        matched_jp = "" if _is_degenerate_jp_ocr(jp_sfx) else jp_sfx
+                    else:
+                        en_vlm_pg = EnglishComicOCROnnx.get_instance()
+                        if en_vlm_pg.available and crop is not None and crop.size > 0:
+                            if progress_cb:
+                                progress_cb(idx + 1, total, "جارٍ قراءة الفقاعات الإنجليزية بنموذج Florence-2...")
+                            matched_jp = en_vlm_pg.recognize(crop)
+                        if not matched_jp and b_idx in prefetched_latin:
+                            l_txt, l_sc = prefetched_latin[b_idx]
+                            cand_l = l_txt if (l_txt and l_sc >= 0.30) else ""
+                            matched_jp = "" if _is_non_english_noise(cand_l) else cand_l
+                        # إذا كان نصًّا حرًّا/مؤثرًا ولم يُنتج Florence-2 نصًّا إنجليزيًّا سليمًا، نجرّب الياباني
+                        if not matched_jp and is_ft and ocr_lang == "auto" and crop is not None and crop.size > 0:
+                            if ocr_engine is None:
+                                ocr_engine = MangaOCROnnx.get_instance()
+                            jp_sfx = ocr_engine(crop, ocr_lang="jp")
+                            if not _is_degenerate_jp_ocr(jp_sfx) and _EN_JP_REAL_CHAR_RE.search(jp_sfx or ""):
+                                matched_jp = jp_sfx
                 else:
                     if ocr_engine is None:
                         if progress_cb:
@@ -4886,7 +5027,7 @@ def extract_chapter_bubbles_with_cache(
             "punct_records": punct_records,
             "printed_ft_v": 1 if detect_printed_free_texts_fn is not None else 0,
             "compound_split_v": 2,
-            "en_ocr_v": 5,
+            "en_ocr_v": 6,
             "ocr_lang": ocr_lang,
         }
         cache_dirty = True
