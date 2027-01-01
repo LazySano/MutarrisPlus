@@ -24,7 +24,12 @@ import urllib.parse
 import urllib.request
 import uuid
 
-from PyQt5.QtCore import QThread, pyqtSignal
+from qt_runtime import USE_QT6
+
+if USE_QT6:
+    from PySide6.QtCore import QThread, Signal as pyqtSignal
+else:
+    from PyQt5.QtCore import QThread, pyqtSignal
 
 
 API_TRANSLATION_CONFIG_PATH = os.path.expanduser(

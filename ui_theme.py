@@ -1,5 +1,5 @@
 """
-المُطَرِّس بلس — Unified Studio Dark Design System & SVG Icon Library.
+المُطَرِّس بلس — Unified Material Expressive Design System & SVG Icon Library.
 
 Zero external dependencies beyond PyQt5 (including PyQt5.QtSvg) and stdlib.
 """
@@ -13,21 +13,44 @@ import sys
 import tempfile
 import types
 
-from PyQt5.QtCore import QByteArray, QEvent, QLocale, QObject, QPoint, QPointF, QRect, QRectF, QSize, QStorageInfo, Qt, QThread, QTimer, QUrl, pyqtSignal
-from PyQt5.QtGui import (
-    QBrush, QColor, QCursor, QDesktopServices, QFont, QFontDatabase, QFontMetrics, QIcon, QImage, QImageReader, QLinearGradient,
-    QPainter, QPalette, QPen, QPixmap, QPolygonF, QRadialGradient,
-)
-from PyQt5.QtSvg import QSvgRenderer
-from PyQt5.QtWidgets import (
-    QAbstractButton, QAbstractItemView, QAction, QApplication, QColorDialog, QDialog, QDialogButtonBox, QFileDialog, QFrame,
-    QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLayout, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox,
-    QPushButton, QSizePolicy, QSlider, QSpinBox, QSplitter, QStackedWidget, QStyle, QStyleOptionButton,
-    QStylePainter, QToolTip, QVBoxLayout, QWidget, QWidgetAction,
-)
+from qt_runtime import USE_QT6
 
-PRIMARY_FONT_FAMILY = "Noto Sans Arabic UI"
-FONT_STACK = "'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', 'DejaVu Sans', sans-serif"
+if USE_QT6:
+    from PySide6.QtCore import QByteArray, QEvent, QLocale, QObject, QPoint, QPointF, QRect, QRectF, QSize, QStorageInfo, Qt, QThread, QTimer, QUrl, Signal as pyqtSignal
+else:
+    from PyQt5.QtCore import QByteArray, QEvent, QLocale, QObject, QPoint, QPointF, QRect, QRectF, QSize, QStorageInfo, Qt, QThread, QTimer, QUrl, pyqtSignal
+if USE_QT6:
+    from PySide6.QtGui import (
+        QBrush, QColor, QCursor, QDesktopServices, QFont, QFontDatabase, QFontMetrics, QIcon, QImage, QImageReader, QLinearGradient,
+        QPainter, QPalette, QPen, QPixmap, QPolygonF, QRadialGradient,
+    )
+else:
+    from PyQt5.QtGui import (
+        QBrush, QColor, QCursor, QDesktopServices, QFont, QFontDatabase, QFontMetrics, QIcon, QImage, QImageReader, QLinearGradient,
+        QPainter, QPalette, QPen, QPixmap, QPolygonF, QRadialGradient,
+    )
+if USE_QT6:
+    from PySide6.QtSvg import QSvgRenderer
+else:
+    from PyQt5.QtSvg import QSvgRenderer
+if USE_QT6:
+    from PySide6.QtWidgets import (
+        QAbstractButton, QAbstractItemView,  QApplication, QColorDialog, QDialog, QDialogButtonBox, QFileDialog, QFrame,
+        QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLayout, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox,
+        QPushButton, QSizePolicy, QSlider, QSpinBox, QSplitter, QStackedWidget, QStyle, QStyleOptionButton,
+        QStylePainter, QToolTip, QVBoxLayout, QWidget, QWidgetAction,
+    )
+    from PySide6.QtGui import QAction
+else:
+    from PyQt5.QtWidgets import (
+        QAbstractButton, QAbstractItemView, QAction, QApplication, QColorDialog, QDialog, QDialogButtonBox, QFileDialog, QFrame,
+        QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLayout, QLineEdit, QListWidget, QListWidgetItem, QMenu, QMessageBox,
+        QPushButton, QSizePolicy, QSlider, QSpinBox, QSplitter, QStackedWidget, QStyle, QStyleOptionButton,
+        QStylePainter, QToolTip, QVBoxLayout, QWidget, QWidgetAction,
+    )
+
+PRIMARY_FONT_FAMILY = "Tajawal"
+FONT_STACK = "'Tajawal', 'Tajawal Medium', 'Noto Sans Arabic UI', 'Segoe UI', 'Tahoma', 'DejaVu Sans', sans-serif"
 
 _CACHED_JP_FONT_FAMILY = None
 
@@ -80,28 +103,28 @@ def make_japanese_font(pixel_size: int = 16, bold: bool = False) -> QFont:
         f.setBold(True)
     return f
 
-# Studio Dark palette tokens
-C_BG_WINDOW = "#16171d"
-C_BG_CANVAS = "#111217"
-C_BG_CARD = "#1e2029"
-C_BG_INPUT = "#14161c"
-C_BG_CONTROL = "#252836"
-C_BG_CONTROL_HOVER = "#2f3345"
-C_BORDER_CARD = "#2c2f3e"
-C_BORDER_INPUT = "#32374a"
-C_BORDER_CONTROL = "#363b4f"
+# Material Expressive palette tokens
+C_BG_WINDOW = "#121018"
+C_BG_CANVAS = "#0d0b11"
+C_BG_CARD = "#211e29"
+C_BG_INPUT = "#18151f"
+C_BG_CONTROL = "#322e3e"
+C_BG_CONTROL_HOVER = "#443e54"
+C_BORDER_CARD = "#393543"
+C_BORDER_INPUT = "#514b61"
+C_BORDER_CONTROL = "#50495f"
 
-C_TEXT_PRIMARY = "#edf1f7"
-C_TEXT_SECONDARY = "#9aa4b8"
-C_TEXT_MUTED = "#6c758a"
+C_TEXT_PRIMARY = "#f4effa"
+C_TEXT_SECONDARY = "#cbc4d9"
+C_TEXT_MUTED = "#aaa3b9"
 
-C_ACCENT_BLUE = "#2563eb"
-C_ACCENT_BLUE_HOVER = "#3b82f6"
-C_ACCENT_BLUE_PRESSED = "#1d4ed8"
+C_ACCENT_BLUE = "#6546ad"
+C_ACCENT_BLUE_HOVER = "#7858bd"
+C_ACCENT_BLUE_PRESSED = "#50358f"
 
-C_ACCENT_GREEN = "#15803d"
-C_ACCENT_GREEN_HOVER = "#16a34a"
-C_ACCENT_GREEN_PRESSED = "#166534"
+C_ACCENT_GREEN = "#146958"
+C_ACCENT_GREEN_HOVER = "#217862"
+C_ACCENT_GREEN_PRESSED = "#085046"
 
 C_ACCENT_RED = "#b91c1c"
 C_ACCENT_RED_HOVER = "#dc2626"
@@ -118,11 +141,11 @@ C_ACCENT_AMBER_DARK = "#9a3412"
 C_ACCENT_AMBER_DARK_HOVER = "#c2410c"
 C_ACCENT_AMBER_DARK_PRESSED = "#7c2d12"
 
-C_ACCENT_PURPLE = "#6d28d9"
-C_ACCENT_PURPLE_HOVER = "#7c3aed"
-C_ACCENT_PURPLE_PRESSED = "#5b21b6"
-C_ACCENT_PURPLE_DARK = "#5b21b6"
-C_ACCENT_PURPLE_DARK_HOVER = "#6d28d9"
+C_ACCENT_PURPLE = "#78416c"
+C_ACCENT_PURPLE_HOVER = "#904e80"
+C_ACCENT_PURPLE_PRESSED = "#613359"
+C_ACCENT_PURPLE_DARK = "#613359"
+C_ACCENT_PURPLE_DARK_HOVER = "#78416c"
 C_ACCENT_PURPLE_DARK_PRESSED = "#4c1d95"
 
 # Clean 24x24 Lucide-style stroke SVG icon bodies
@@ -519,7 +542,7 @@ def _ensure_qss_svg_assets() -> str:
             ),
             "combo_down.svg": (
                 '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 8">'
-                '<polyline points="2,2 6,6 10,2" fill="none" stroke="#9aa4b8" '
+                '<polyline points="2,2 6,6 10,2" fill="none" stroke="#cbc4d9" '
                 'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>'
             ),
             "check_white.svg": (
@@ -553,7 +576,8 @@ def style_color_swatch(btn, qcolor: QColor, text_mode: bool = False):
     """Style color swatch buttons cleanly with accessible contrast and crisp borders."""
     if btn is None or qcolor is None or not qcolor.isValid():
         return
-    fg = "#ffffff" if qcolor.lightness() < 140 else "#111217"
+    btn.setProperty("swatchColor", qcolor.name())
+    fg = "#ffffff" if qcolor.lightness() < 140 else "#0d0b11"
     if text_mode:
         btn.setStyleSheet(
             f"QPushButton {{ background-color: {qcolor.name()}; color: {fg}; "
@@ -567,6 +591,9 @@ def style_color_swatch(btn, qcolor: QColor, text_mode: bool = False):
             f"border: 1px solid #58607a; border-radius: 5px; padding: 0; }}"
             f"QPushButton:hover {{ border-color: #93c5fd; }}"
         )
+    sync_cb = getattr(btn, "quick_sync", None)
+    if callable(sync_cb):
+        sync_cb()
 
 
 def normalize_fill_gradient(grad):
@@ -634,7 +661,7 @@ def style_gradient_swatch(btn, grad, text_mode: bool = True):
     else:
         avg_l = 128
         stops_css = f"stop:0 {g['color1']}, stop:1 {g['color2']}"
-    fg = "#ffffff" if avg_l < 145 else "#111217"
+    fg = "#ffffff" if avg_l < 145 else "#0d0b11"
     if g["type"] == "radial":
         rad_f = max(0.15, min(1.5, float(g.get("radius", 55.0)) / 100.0))
         bg_css = (
@@ -961,7 +988,7 @@ def install_rtl_button_icon_fix(root_widget):
 
 
 def build_master_qss() -> str:
-    """Return the single unified Studio Dark QSS stylesheet for Mutarris."""
+    """Return the single unified Material Expressive QSS stylesheet for Mutarris."""
     asset_dir = _ensure_qss_svg_assets()
     up_url = f"{asset_dir}/spin_up.svg"
     down_url = f"{asset_dir}/spin_down.svg"
@@ -975,11 +1002,11 @@ def build_master_qss() -> str:
             background-color: {C_BG_WINDOW};
             color: {C_TEXT_PRIMARY};
             font-family: {FONT_STACK};
-            font-size: 11px;
+            font-size: 13px;
         }}
         QWidget {{
             font-family: {FONT_STACK};
-            font-size: 11px;
+            font-size: 13px;
             color: {C_TEXT_PRIMARY};
         }}
         #centralWidget, #left_panel, #right_panel, #canvas_container {{
@@ -991,45 +1018,45 @@ def build_master_qss() -> str:
             border-top: 1px solid {C_BORDER_CARD};
         }}
         #canvas_toolbar {{
-            background-color: #181920;
-            border: 1px solid #282b38;
-            border-radius: 6px;
+            background-color: #211e29;
+            border: 1px solid #393543;
+            border-radius: 12px;
         }}
 
         /* Tabs — identical font-weight on selected/unselected prevents Arabic clipping in Qt5 */
         QTabWidget::pane {{
             border: 1px solid {C_BORDER_CARD};
-            border-radius: 6px;
+            border-radius: 12px;
             background-color: {C_BG_WINDOW};
             top: -1px;
         }}
         QTabBar {{
-            font-size: 11px;
+            font-size: 13px;
             font-weight: 600;
         }}
         QTabBar::tab {{
-            background-color: #121318;
+            background-color: #18151f;
             color: {C_TEXT_SECONDARY};
-            font-size: 11px;
+            font-size: 13px;
             font-weight: 600;
             padding: 6px 18px;
             min-width: 108px;
             margin-left: 2px;
-            border-top-left-radius: 5px;
-            border-top-right-radius: 5px;
+            border-radius: 14px;
+            margin-bottom: 4px;
             border: 1px solid transparent;
             border-bottom: 2px solid transparent;
         }}
         QTabBar::tab:hover:!selected {{
             color: {C_TEXT_PRIMARY};
-            background-color: #1b1d26;
+            background-color: #322e3e;
         }}
         QTabBar::tab:selected {{
             background-color: {C_BG_CARD};
             color: #ffffff;
             font-weight: 600;
             border-color: {C_BORDER_CARD};
-            border-bottom: 2px solid {C_ACCENT_BLUE_HOVER};
+            background-color: #503d76; border-color: #735b9f;
         }}
 
         /* Scroll areas */
@@ -1045,10 +1072,10 @@ def build_master_qss() -> str:
         QFrame[card="true"] {{
             background-color: {C_BG_CARD};
             border: 1px solid {C_BORDER_CARD};
-            border-radius: 7px;
+            border-radius: 14px;
         }}
         QFrame[cardAccent="blue"] {{
-            border-right: 2px solid #3b82f6;
+            border-right: 2px solid #7858bd;
         }}
         QFrame[cardAccent="teal"] {{
             border-right: 2px solid #14b8a6;
@@ -1062,10 +1089,10 @@ def build_master_qss() -> str:
         QGroupBox {{
             background-color: {C_BG_CARD};
             border: 1px solid {C_BORDER_CARD};
-            border-radius: 7px;
+            border-radius: 14px;
             margin-top: 10px;
             padding-top: 12px;
-            font-size: 11px;
+            font-size: 13px;
             font-weight: 600;
             color: #cbd5e1;
         }}
@@ -1080,16 +1107,16 @@ def build_master_qss() -> str:
         QLabel {{
             background: transparent;
             border: none;
-            font-size: 11px;
+            font-size: 13px;
             font-weight: 600;
         }}
         QLabel[role="section-title"] {{
-            font-size: 11px;
+            font-size: 13px;
             font-weight: 600;
             color: #cbd5e1;
         }}
         QLabel[role="muted"] {{
-            font-size: 10px;
+            font-size: 12px;
             font-weight: 500;
             color: {C_TEXT_SECONDARY};
         }}
@@ -1097,13 +1124,13 @@ def build_master_qss() -> str:
             background-color: {C_BG_INPUT};
             color: #f1f5f9;
             border: 1px solid {C_BORDER_CARD};
-            border-radius: 5px;
+            border-radius: 8px;
             padding: 4px 7px;
             font-size: 12px;
             font-weight: 600;
         }}
         QLabel[role="progress"] {{
-            font-size: 10px;
+            font-size: 12px;
             font-weight: 600;
             color: #93c5fd;
             padding: 2px 2px;
@@ -1112,15 +1139,15 @@ def build_master_qss() -> str:
             background-color: {C_BG_INPUT};
             color: {C_TEXT_SECONDARY};
             border: 1px solid {C_BORDER_CARD};
-            border-radius: 5px;
+            border-radius: 8px;
             padding: 5px 8px;
-            font-size: 11px;
+            font-size: 13px;
             font-weight: 600;
         }}
         QLabel[role="counter"][active="true"] {{
             background-color: #2e1065;
             color: #e9d5ff;
-            border: 1px solid #7c3aed;
+            border: 1px solid #904e80;
         }}
 
         /* Base button */
@@ -1128,9 +1155,9 @@ def build_master_qss() -> str:
             background-color: {C_BG_CONTROL};
             color: #e2e8f0;
             border: 1px solid {C_BORDER_CONTROL};
-            border-radius: 5px;
+            border-radius: 8px;
             padding: 2px 5px;
-            font-size: 11px;
+            font-size: 13px;
             font-weight: 600;
         }}
         QPushButton:hover {{
@@ -1144,14 +1171,14 @@ def build_master_qss() -> str:
         QPushButton:disabled {{
             background-color: #191b24;
             color: #52596f;
-            border-color: #252836;
+            border-color: #322e3e;
         }}
 
         /* Button semantic variants */
         QPushButton[variant="primary"] {{
             background-color: {C_ACCENT_BLUE};
             color: #ffffff;
-            border: 1px solid #3b82f6;
+            border: 1px solid #7858bd;
         }}
         QPushButton[variant="primary"]:hover {{
             background-color: {C_ACCENT_BLUE_HOVER};
@@ -1227,7 +1254,7 @@ def build_master_qss() -> str:
         QPushButton[variant="purple-dark"] {{
             background-color: {C_ACCENT_PURPLE_DARK};
             color: #ffffff;
-            border: 1px solid #7c3aed;
+            border: 1px solid #904e80;
         }}
         QPushButton[variant="purple-dark"]:hover {{
             background-color: {C_ACCENT_PURPLE_DARK_HOVER};
@@ -1289,7 +1316,7 @@ def build_master_qss() -> str:
             background-color: {C_BG_CONTROL};
             color: #cbd5e1;
             border: 1px solid {C_BORDER_CONTROL};
-            border-radius: 5px;
+            border-radius: 8px;
             padding: 0;
         }}
         QPushButton[variant="icon"]:hover {{
@@ -1302,7 +1329,7 @@ def build_master_qss() -> str:
             background-color: {C_ACCENT_GREEN};
             color: #ffffff;
             border: 1px solid #22c55e;
-            border-radius: 5px;
+            border-radius: 8px;
             padding: 0;
         }}
         QPushButton[variant="icon-success"]:hover {{
@@ -1310,7 +1337,7 @@ def build_master_qss() -> str:
             border-color: #4ade80;
         }}
         QPushButton[variant="icon-success"]:disabled {{
-            background-color: #1b1d26;
+            background-color: #322e3e;
             color: #4f566b;
             border-color: #2c3142;
         }}
@@ -1319,7 +1346,7 @@ def build_master_qss() -> str:
             background-color: #2b2026;
             color: #fca5a5;
             border: 1px solid #593239;
-            border-radius: 5px;
+            border-radius: 8px;
             padding: 0;
         }}
         QPushButton[variant="icon-danger"]:hover {{
@@ -1328,7 +1355,7 @@ def build_master_qss() -> str:
             border-color: #ef4444;
         }}
         QPushButton[variant="icon-danger"]:disabled {{
-            background-color: #1b1d26;
+            background-color: #322e3e;
             color: #4f566b;
             border-color: #2c3142;
         }}
@@ -1337,9 +1364,9 @@ def build_master_qss() -> str:
             background-color: {C_BG_INPUT};
             color: #cbd5e1;
             border: 1px solid {C_BORDER_INPUT};
-            border-radius: 5px;
+            border-radius: 8px;
             padding: 0;
-            font-size: 11px;
+            font-size: 13px;
             font-weight: 700;
         }}
         QPushButton[variant="toggle"]:hover {{
@@ -1359,7 +1386,7 @@ def build_master_qss() -> str:
             border: 1px solid #353950;
             border-radius: 4px;
             padding: 1px 4px;
-            font-size: 11px;
+            font-size: 13px;
             font-weight: 600;
         }}
         QPushButton[variant="chip"]:hover {{
@@ -1376,9 +1403,9 @@ def build_master_qss() -> str:
         QPushButton[variant="save-main"] {{
             background-color: {C_ACCENT_BLUE};
             color: #ffffff;
-            border: 1px solid #3b82f6;
-            border-radius: 5px;
-            font-size: 11px;
+            border: 1px solid #7858bd;
+            border-radius: 8px;
+            font-size: 13px;
             font-weight: 600;
             padding: 2px 5px;
         }}
@@ -1394,8 +1421,8 @@ def build_master_qss() -> str:
             background-color: #162b22;
             color: #86efac;
             border: 1px solid #1f5c3a;
-            border-radius: 5px;
-            font-size: 11px;
+            border-radius: 8px;
+            font-size: 13px;
             font-weight: 600;
             padding: 2px 5px;
         }}
@@ -1409,8 +1436,8 @@ def build_master_qss() -> str:
             background-color: #251b3d;
             color: #d8b4fe;
             border: 1px solid #553294;
-            border-radius: 5px;
-            font-size: 11px;
+            border-radius: 8px;
+            font-size: 13px;
             font-weight: 600;
             padding: 2px 5px;
         }}
@@ -1425,9 +1452,9 @@ def build_master_qss() -> str:
             background-color: {C_BG_INPUT};
             color: #f8fafc;
             border: 1px solid {C_BORDER_INPUT};
-            border-radius: 5px;
+            border-radius: 8px;
             padding: 0px 2px 0px 3px;
-            font-size: 11px;
+            font-size: 13px;
             font-weight: 600;
         }}
         QSpinBox:focus, QDoubleSpinBox:focus {{
@@ -1479,9 +1506,9 @@ def build_master_qss() -> str:
             background-color: {C_BG_INPUT};
             color: #f8fafc;
             border: 1px solid {C_BORDER_INPUT};
-            border-radius: 5px;
+            border-radius: 8px;
             padding: 2px 6px 2px 18px;
-            font-size: 11px;
+            font-size: 13px;
             font-weight: 600;
         }}
         QComboBox:hover {{
@@ -1518,7 +1545,7 @@ def build_master_qss() -> str:
         QCheckBox, QRadioButton {{
             spacing: 5px;
             color: #e2e8f0;
-            font-size: 11px;
+            font-size: 13px;
             font-weight: 600;
         }}
         QCheckBox::indicator {{
@@ -1540,7 +1567,7 @@ def build_master_qss() -> str:
             width: 14px;
             height: 14px;
             border: 1px solid #4a526b;
-            border-radius: 7px;
+            border-radius: 14px;
             background-color: {C_BG_INPUT};
         }}
         QRadioButton::indicator:hover {{
@@ -1550,9 +1577,9 @@ def build_master_qss() -> str:
             width: 14px;
             height: 14px;
             border: 1.5px solid #60a5fa;
-            border-radius: 7px;
+            border-radius: 14px;
             background-color: qradialgradient(cx:0.5, cy:0.5, radius:0.45, fx:0.5, fy:0.5,
-                stop:0 #60a5fa, stop:0.55 #3b82f6, stop:0.6 {C_BG_INPUT}, stop:1 {C_BG_INPUT});
+                stop:0 #60a5fa, stop:0.55 #7858bd, stop:0.6 {C_BG_INPUT}, stop:1 {C_BG_INPUT});
         }}
 
         /* Text inputs & list widget */
@@ -1560,9 +1587,9 @@ def build_master_qss() -> str:
             background-color: {C_BG_INPUT};
             color: #f8fafc;
             border: 1px solid {C_BORDER_INPUT};
-            border-radius: 5px;
+            border-radius: 8px;
             padding: 3px 7px;
-            font-size: 11px;
+            font-size: 13px;
             font-weight: 600;
             selection-background-color: {C_ACCENT_BLUE};
             selection-color: #ffffff;
@@ -1577,10 +1604,10 @@ def build_master_qss() -> str:
         QListWidget {{
             background-color: {C_BG_INPUT};
             border: 1px solid {C_BORDER_CARD};
-            border-radius: 6px;
+            border-radius: 12px;
             padding: 4px;
             color: {C_TEXT_PRIMARY};
-            font-size: 11px;
+            font-size: 13px;
             outline: 0;
         }}
         QListWidget::item {{
@@ -1600,7 +1627,7 @@ def build_master_qss() -> str:
         QGraphicsView {{
             background-color: {C_BG_CANVAS};
             border: 1px solid {C_BORDER_CARD};
-            border-radius: 6px;
+            border-radius: 12px;
         }}
         QSplitter::handle {{
             background-color: #222532;
@@ -1609,14 +1636,14 @@ def build_master_qss() -> str:
             width: 3px;
         }}
         QSplitter::handle:hover {{
-            background-color: #3b82f6;
+            background-color: #7858bd;
         }}
 
         /* Status bar */
         QStatusBar {{
             background-color: #121319;
             color: {C_TEXT_SECONDARY};
-            font-size: 11px;
+            font-size: 13px;
             border-top: 1px solid {C_BORDER_CARD};
             padding: 2px 6px;
         }}
@@ -1662,14 +1689,14 @@ def build_master_qss() -> str:
 
         /* Menus, tooltips, message boxes */
         QToolTip {{
-            background-color: #1e2029;
+            background-color: #211e29;
             color: {C_TEXT_PRIMARY};
             border: 1px solid #3d4359;
             padding: 5px 8px;
-            font-size: 11px;
+            font-size: 13px;
         }}
         QMenu {{
-            background-color: #1e2029;
+            background-color: #211e29;
             color: {C_TEXT_PRIMARY};
             border: 1px solid #3a4054;
             padding: 4px;
@@ -1689,14 +1716,70 @@ def build_master_qss() -> str:
         QMessageBox QLabel {{
             color: {C_TEXT_PRIMARY};
         }}
+        #workspaceHeader, #left_panel, #right_panel {{
+            background-color: #1b1823;
+            border-radius: 16px;
+        }}
+        #workspaceBrand {{
+            font-size: 21px;
+            font-weight: 700;
+            color: #d6baff;
+        }}
+        #workspaceHeader QPushButton {{
+            min-height: 32px;
+            padding: 0 10px;
+            border-radius: 16px;
+            background-color: #332d41;
+            color: #eee4ff;
+            border: 1px solid transparent;
+            font-size: 14px;
+            font-weight: 600;
+        }}
+        #workspaceHeader QPushButton:hover {{ background-color: #504367; }}
+        #workspaceHeader QPushButton:pressed {{ background-color: #635283; border-radius: 8px; }}
+        #workspaceHeader #focusMode {{ background-color: #d2bcff; color: #32185b; }}
+        #workspaceHeader #focusMode:hover {{ background-color: #e5d6ff; }}
+        #workspaceHeader #focusMode:checked {{ background-color: #88e6cf; color: #00382e; }}
+        #right_footer QPushButton {{ border-radius: 16px; font-weight: 600; }}
+        QPushButton:focus, #workspaceHeader QPushButton:focus,
+        QLineEdit:focus, QComboBox:focus, QPlainTextEdit:focus {{
+            border-color: #dbbeff;
+        }}
+        QSplitter::handle:hover {{ background-color: #9576ce; border-radius: 2px; }}
+        QMenu::item:selected {{ background-color: #503d76; color: #ffffff; }}
+        QPushButton[canvasTool="true"] {{
+            background-color: #332e40;
+            border: 1px solid transparent;
+            border-radius: 12px;
+            padding: 0;
+        }}
+        QPushButton[canvasTool="true"]:hover {{
+            background-color: #49405e;
+            border-color: #ab95cf;
+        }}
+        QPushButton[canvasTool="true"]:checked {{
+            background-color: #564080;
+            border: 2px solid #d9c1ff;
+            border-radius: 17px;
+        }}
+        QPushButton[canvasTool="true"]:pressed {{
+            background-color: #604c82;
+            border-radius: 8px;
+        }}
+        QPushButton[canvasTool="true"]:disabled {{ background-color: #221f29; }}
     """
 
 
 def apply_app_theme(app: QApplication):
-    """Apply the unified Studio Dark theme, font, palette, and Western digit locale to QApplication."""
+    """Apply the unified Material Expressive theme, font, palette, and Western digit locale to QApplication."""
     if app is None:
         return
     QLocale.setDefault(QLocale(QLocale.English, QLocale.UnitedStates))
+    if not app.property("uiFontsLoaded"):
+        root = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+        for weight in ("Medium", "Bold"):
+            QFontDatabase.addApplicationFont(os.path.join(root, "ui_fonts", f"Tajawal-{weight}.ttf"))
+        app.setProperty("uiFontsLoaded", True)
     avail_fams = set(QFontDatabase().families())
     if PRIMARY_FONT_FAMILY in avail_fams:
         chosen_fam = PRIMARY_FONT_FAMILY
@@ -1705,7 +1788,7 @@ def apply_app_theme(app: QApplication):
     else:
         chosen_fam = "DejaVu Sans" if "DejaVu Sans" in avail_fams else PRIMARY_FONT_FAMILY
     ui_font = QFont(chosen_fam)
-    ui_font.setPixelSize(11)
+    ui_font.setPixelSize(13)
     app.setFont(ui_font)
     app.setStyle("Fusion")
 
@@ -1743,14 +1826,14 @@ def apply_app_theme(app: QApplication):
 RECENT_COLORS_PATH = os.path.join(APP_CONFIG_DIR, "recent_colors.json")
 MAX_RECENT_COLORS = 16
 DEFAULT_RECENT_COLORS = [
-    "#000000", "#ffffff", "#dc2626", "#2563eb",
-    "#16a34a", "#f59e0b", "#7c3aed", "#6b7280",
+    "#000000", "#ffffff", "#dc2626", "#6546ad",
+    "#217862", "#f59e0b", "#904e80", "#6b7280",
 ]
 QUICK_PALETTE_COLORS = [
     ("#000000", "أسود"), ("#1f2937", "فحمي"), ("#4b5563", "رمادي غامق"), ("#9ca3af", "رمادي"),
     ("#d1d5db", "رمادي فاتح"), ("#f3f4f6", "أبيض مائل"), ("#ffffff", "أبيض"), ("#dc2626", "أحمر"),
     ("#ef4444", "أحمر فاتح"), ("#ea580c", "برتقالي"), ("#f59e0b", "ذهبي"), ("#fef08a", "أصفر فاتح"),
-    ("#16a34a", "أخضر"), ("#0284c7", "سماوي"), ("#2563eb", "أزرق"), ("#7c3aed", "بنفسجي"),
+    ("#217862", "أخضر"), ("#0284c7", "سماوي"), ("#6546ad", "أزرق"), ("#904e80", "بنفسجي"),
 ]
 
 _RECENT_COLORS_CACHE = None
@@ -1854,9 +1937,9 @@ def open_color_dialog_with_recents(initial_color, parent=None, title: str = "ا�
 
 QUICK_GRADIENT_PRESETS = [
     ([{"pos": 0.0, "color": "#dc2626"}, {"pos": 0.5, "color": "#f97316"}, {"pos": 1.0, "color": "#fde047"}], 90, "ناري"),
-    ([{"pos": 0.0, "color": "#1d4ed8"}, {"pos": 0.5, "color": "#38bdf8"}, {"pos": 1.0, "color": "#e0f2fe"}], 90, "جليدي"),
+    ([{"pos": 0.0, "color": "#50358f"}, {"pos": 0.5, "color": "#38bdf8"}, {"pos": 1.0, "color": "#e0f2fe"}], 90, "جليدي"),
     ([{"pos": 0.0, "color": "#92400e"}, {"pos": 0.48, "color": "#facc15"}, {"pos": 1.0, "color": "#fef9c3"}], 90, "ذهبي"),
-    ([{"pos": 0.0, "color": "#7c3aed"}, {"pos": 0.5, "color": "#ec4899"}, {"pos": 1.0, "color": "#fb923c"}], 45, "غروب"),
+    ([{"pos": 0.0, "color": "#904e80"}, {"pos": 0.5, "color": "#ec4899"}, {"pos": 1.0, "color": "#fb923c"}], 45, "غروب"),
     ([{"pos": 0.0, "color": "#0f172a"}, {"pos": 0.5, "color": "#475569"}, {"pos": 1.0, "color": "#cbd5e1"}], 90, "معدني"),
     ([{"pos": 0.0, "color": "#065f46"}, {"pos": 0.5, "color": "#10b981"}, {"pos": 1.0, "color": "#a7f3d0"}], 90, "زمردي"),
 ]
@@ -2495,7 +2578,7 @@ class QuickColorPopup(QFrame):
                 border-radius: 8px;
             }}
             #quickColorPopup QLabel {{
-                color: #9aa4b8;
+                color: #cbc4d9;
                 font-size: 10px;
                 font-weight: 600;
             }}
@@ -2553,7 +2636,7 @@ class QuickColorPopup(QFrame):
                         padding: 0 8px; font-size: 11px; font-weight: 700;
                     }
                     QPushButton:hover { background-color: #2e3448; border-color: #60a5fa; }
-                    QPushButton:checked { background-color: #1d4ed8; color: #ffffff; border-color: #93c5fd; }
+                    QPushButton:checked { background-color: #50358f; color: #ffffff; border-color: #93c5fd; }
                 """)
                 mb.clicked.connect(lambda _=False, k=m_key: self._set_mode(k))
                 mode_row.addWidget(mb, 1)
@@ -2753,7 +2836,7 @@ class QuickColorPopup(QFrame):
         self._btn_eyedropper.setStyleSheet(
             "QPushButton { background-color: #232736; border: 1px solid #3a4158; border-radius: 4px; padding: 0; }"
             "QPushButton:hover { background-color: #2e3650; border-color: #60a5fa; }"
-            "QPushButton:pressed { background-color: #1d4ed8; border-color: #93c5fd; }"
+            "QPushButton:pressed { background-color: #50358f; border-color: #93c5fd; }"
         )
         self._btn_eyedropper.clicked.connect(self._start_eyedropper)
         self._hex_edit = QLineEdit(self._active_target_color().name().upper())
@@ -3182,7 +3265,10 @@ class QuickColorPopup(QFrame):
         elif self.isVisible():
             g_pos = self.pos()
         else:
-            from PyQt5.QtGui import QCursor
+            if USE_QT6:
+                from PySide6.QtGui import QCursor
+            else:
+                from PyQt5.QtGui import QCursor
             g_pos = QCursor.pos()
         screen = QApplication.screenAt(g_pos) or QApplication.primaryScreen()
         if screen is not None:
@@ -3270,7 +3356,10 @@ def confirm_ai_first_use(tool_key, parent=None, title=None, message=None) -> boo
     dlg_title = title or def_title
     dlg_msg = message or def_msg
 
-    from PyQt5.QtWidgets import QCheckBox, QDialog
+    if USE_QT6:
+        from PySide6.QtWidgets import QCheckBox, QDialog
+    else:
+        from PyQt5.QtWidgets import QCheckBox, QDialog
 
     dlg = QDialog(parent)
     dlg.setLayoutDirection(Qt.RightToLeft)
@@ -3344,7 +3433,10 @@ def confirm_ai_first_use(tool_key, parent=None, title=None, message=None) -> boo
 
 def layout_furigana_lines(runs, max_width, base_font, ruby_font):
     """تقسيم مقاطع الفوريغانا إلى أسطر قابلة للعرض مع إبقاء كل كلمة كانجي وقراءتها كتلةً واحدة."""
-    from PyQt5.QtGui import QFontMetricsF
+    if USE_QT6:
+        from PySide6.QtGui import QFontMetricsF
+    else:
+        from PyQt5.QtGui import QFontMetricsF
 
     base_fm = QFontMetricsF(base_font)
     ruby_fm = QFontMetricsF(ruby_font)
@@ -3460,8 +3552,14 @@ def paint_furigana_runs(
     pad_x=8.0,
 ):
     """رسم النص الياباني مع الفوريغانا فوق الكانجي بلون واضح مع تمييز الفوارق الحمراء والمرادفات/الحشو الخضراء."""
-    from PyQt5.QtGui import QBrush, QFont, QFontMetricsF, QPen
-    from PyQt5.QtCore import QPointF, QRectF
+    if USE_QT6:
+        from PySide6.QtGui import QBrush, QFont, QFontMetricsF, QPen
+    else:
+        from PyQt5.QtGui import QBrush, QFont, QFontMetricsF, QPen
+    if USE_QT6:
+        from PySide6.QtCore import QPointF, QRectF
+    else:
+        from PyQt5.QtCore import QPointF, QRectF
 
     if diff_color is None:
         diff_color = QColor("#ff5252")
@@ -4226,7 +4324,7 @@ class MutarrisFileDialog(QDialog):
         places_l.setContentsMargins(0, 0, 0, 0)
         places_l.setSpacing(4)
         lbl_pl = QLabel("الأماكن")
-        lbl_pl.setStyleSheet("color: #9aa4b8; font-size: 11px; font-weight: 700; padding: 0 4px;")
+        lbl_pl.setStyleSheet("color: #cbc4d9; font-size: 11px; font-weight: 700; padding: 0 4px;")
         places_l.addWidget(lbl_pl)
         self.places_list = QListWidget()
         self.places_list.setLayoutDirection(Qt.RightToLeft)
@@ -4272,13 +4370,13 @@ class MutarrisFileDialog(QDialog):
         prev_l.setSpacing(6)
         lbl_pr_t = QLabel("معاينة")
         lbl_pr_t.setAlignment(Qt.AlignCenter)
-        lbl_pr_t.setStyleSheet("color: #9aa4b8; font-size: 11px; font-weight: 700; border: none;")
+        lbl_pr_t.setStyleSheet("color: #cbc4d9; font-size: 11px; font-weight: 700; border: none;")
         prev_l.addWidget(lbl_pr_t)
 
         self.preview_lbl = QLabel("اختر صورة للمعاينة")
         self.preview_lbl.setAlignment(Qt.AlignCenter)
         self.preview_lbl.setMinimumHeight(240)
-        self.preview_lbl.setStyleSheet("background-color: #11131a; color: #6c758a; border: 1px solid #2b3145; border-radius: 5px; font-size: 11px;")
+        self.preview_lbl.setStyleSheet("background-color: #11131a; color: #aaa3b9; border: 1px solid #2b3145; border-radius: 5px; font-size: 11px;")
         prev_l.addWidget(self.preview_lbl, 1)
 
         self.preview_info = QLabel("")
@@ -4315,7 +4413,7 @@ class MutarrisFileDialog(QDialog):
         bottom.setSpacing(6)
         init_status = "اختيار المجلد الحالي أو مجلد محدّد" if self._mode == "select_dir" else ("اكتب اسم الملف أو اختر ملفًا" if self._mode == "save_file" else "لم يُحدّد أي عنصر")
         self.status_lbl = QLabel(init_status)
-        self.status_lbl.setStyleSheet("color: #9aa4b8; font-size: 11px; font-weight: 600;")
+        self.status_lbl.setStyleSheet("color: #cbc4d9; font-size: 11px; font-weight: 600;")
         bottom.addWidget(self.status_lbl, 1)
 
         if self._multi:
@@ -4349,6 +4447,13 @@ class MutarrisFileDialog(QDialog):
         btn_cancel.clicked.connect(self.reject)
         bottom.addWidget(btn_cancel)
         root.addLayout(bottom)
+        if USE_QT6:
+            from quick_workspace import commands
+            commands(self, bottom, [
+                (primary_txt, "folder_open", self.btn_open),
+                ("نافذة النظام", "open_with", btn_native),
+                ("إلغاء", "close", btn_cancel),
+            ])
 
     def _apply_list_view_metrics(self):
         if self._view_mode == "grid":

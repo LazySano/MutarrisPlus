@@ -14,44 +14,90 @@ import sys
 
 import cv2
 import numpy as np
-from PyQt5.QtCore import Qt, QSize, QThread, pyqtSignal
-from PyQt5.QtGui import (
-    QColor,
-    QFont,
-    QFontMetricsF,
-    QImage,
-    QPainter,
-    QPen,
-    QPixmap,
-    QTextBlockFormat,
-    QTextCharFormat,
-    QTextCursor,
-    QTextDocument,
-    QTextOption,
-    QTransform,
-)
-from PyQt5.QtWidgets import (
-    QAbstractItemView,
-    QApplication,
-    QCheckBox,
-    QColorDialog,
-    QComboBox,
-    QDialog,
-    QFrame,
-    QHBoxLayout,
-    QHeaderView,
-    QLabel,
-    QLineEdit,
-    QMessageBox,
-    QPlainTextEdit,
-    QPushButton,
-    QSizePolicy,
-    QSplitter,
-    QTableWidget,
-    QTableWidgetItem,
-    QVBoxLayout,
-    QWidget,
-)
+from qt_runtime import USE_QT6
+
+if USE_QT6:
+    from PySide6.QtCore import Qt, QSize, QThread, Signal as pyqtSignal
+else:
+    from PyQt5.QtCore import Qt, QSize, QThread, pyqtSignal
+if USE_QT6:
+    from PySide6.QtGui import (
+        QColor,
+        QFont,
+        QFontMetricsF,
+        QImage,
+        QPainter,
+        QPen,
+        QPixmap,
+        QTextBlockFormat,
+        QTextCharFormat,
+        QTextCursor,
+        QTextDocument,
+        QTextOption,
+        QTransform,
+    )
+else:
+    from PyQt5.QtGui import (
+        QColor,
+        QFont,
+        QFontMetricsF,
+        QImage,
+        QPainter,
+        QPen,
+        QPixmap,
+        QTextBlockFormat,
+        QTextCharFormat,
+        QTextCursor,
+        QTextDocument,
+        QTextOption,
+        QTransform,
+    )
+if USE_QT6:
+    from PySide6.QtWidgets import (
+        QAbstractItemView,
+        QApplication,
+        QCheckBox,
+        QColorDialog,
+        QComboBox,
+        QDialog,
+        QFrame,
+        QHBoxLayout,
+        QHeaderView,
+        QLabel,
+        QLineEdit,
+        QMessageBox,
+        QPlainTextEdit,
+        QPushButton,
+        QSizePolicy,
+        QSplitter,
+        QTableWidget,
+        QTableWidgetItem,
+        QVBoxLayout,
+        QWidget,
+    )
+else:
+    from PyQt5.QtWidgets import (
+        QAbstractItemView,
+        QApplication,
+        QCheckBox,
+        QColorDialog,
+        QComboBox,
+        QDialog,
+        QFrame,
+        QHBoxLayout,
+        QHeaderView,
+        QLabel,
+        QLineEdit,
+        QMessageBox,
+        QPlainTextEdit,
+        QPushButton,
+        QSizePolicy,
+        QSplitter,
+        QTableWidget,
+        QTableWidgetItem,
+        QVBoxLayout,
+        QWidget,
+    )
 
 try:
     import api_translator
@@ -247,7 +293,7 @@ def fit_display_text_to_box(
         bf = QTextBlockFormat()
         bf.setAlignment(Qt.AlignCenter)
         bf.setLayoutDirection(Qt.RightToLeft)
-        bf.setLineHeight(max(60, int(line_spacing)), QTextBlockFormat.ProportionalHeight)
+        bf.setLineHeight(max(60, int(line_spacing)), QTextBlockFormat.LineHeightTypes.ProportionalHeight.value if USE_QT6 else QTextBlockFormat.ProportionalHeight)
         cur.setBlockFormat(bf)
         cf = QTextCharFormat()
         cf.setFont(f)
@@ -477,7 +523,7 @@ def render_items_live_preview_bgr(crop_bgr, items, region_rect, page_w=None, pag
             bf = QTextBlockFormat()
             bf.setAlignment(align_val)
             bf.setLayoutDirection(Qt.RightToLeft)
-            bf.setLineHeight(88, QTextBlockFormat.ProportionalHeight)
+            bf.setLineHeight(88, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value if USE_QT6 else QTextBlockFormat.ProportionalHeight)
             cur.setBlockFormat(bf)
             cf = QTextCharFormat()
             cf.setFont(f)
@@ -534,7 +580,8 @@ def render_items_live_preview_bgr(crop_bgr, items, region_rect, page_w=None, pag
     rgba_q = qimg.convertToFormat(QImage.Format_RGBA8888)
     bpl = rgba_q.bytesPerLine()
     ptr = rgba_q.constBits()
-    ptr.setsize(ch * bpl)
+    if not USE_QT6:
+        ptr.setsize(ch * bpl)
     raw = np.frombuffer(ptr, dtype=np.uint8).reshape((ch, bpl))
     rgb_out = raw[:, :cw * 4].reshape((ch, cw, 4))[:, :, :3]
     return cv2.cvtColor(rgb_out, cv2.COLOR_RGB2BGR).copy()
@@ -1183,6 +1230,14 @@ class AIRegionToolDialog(QDialog):
         btn_close.clicked.connect(self.reject)
         bottom_l.addWidget(btn_close)
         root.addLayout(bottom_l)
+        if USE_QT6:
+            from quick_workspace import commands
+            commands(self, bottom_l, [
+                ("تنزيل النصوص", "text_fields", self.btn_vision_apply),
+                ("تطبيق التبييض", "brush", self.btn_apply_clean),
+                ("حذف الصف", "ink_eraser", btn_del_row),
+                ("إغلاق", "close", btn_close),
+            ])
         if install_rtl_button_icon_fix:
             install_rtl_button_icon_fix(self)
         self._update_bridge_controls_visibility()

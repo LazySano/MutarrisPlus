@@ -18,20 +18,42 @@ import urllib.error
 import urllib.request
 import zipfile
 
-from PyQt5.QtCore import Qt, QThread, QUrl, pyqtSignal
-from PyQt5.QtGui import QDesktopServices
-from PyQt5.QtWidgets import (
-    QApplication,
-    QDialog,
-    QFrame,
-    QHBoxLayout,
-    QLabel,
-    QMessageBox,
-    QProgressBar,
-    QPushButton,
-    QTextBrowser,
-    QVBoxLayout,
-)
+from qt_runtime import USE_QT6
+
+if USE_QT6:
+    from PySide6.QtCore import Qt, QThread, QUrl, Signal as pyqtSignal
+else:
+    from PyQt5.QtCore import Qt, QThread, QUrl, pyqtSignal
+if USE_QT6:
+    from PySide6.QtGui import QDesktopServices
+else:
+    from PyQt5.QtGui import QDesktopServices
+if USE_QT6:
+    from PySide6.QtWidgets import (
+        QApplication,
+        QDialog,
+        QFrame,
+        QHBoxLayout,
+        QLabel,
+        QMessageBox,
+        QProgressBar,
+        QPushButton,
+        QTextBrowser,
+        QVBoxLayout,
+    )
+else:
+    from PyQt5.QtWidgets import (
+        QApplication,
+        QDialog,
+        QFrame,
+        QHBoxLayout,
+        QLabel,
+        QMessageBox,
+        QProgressBar,
+        QPushButton,
+        QTextBrowser,
+        QVBoxLayout,
+    )
 
 from ui_theme import (
     C_BG_WINDOW,
@@ -40,11 +62,11 @@ from ui_theme import (
     svg_icon,
 )
 
-APP_VERSION = "1.0.11"
-GITHUB_REPO = "adil7sai7/Mutarris"
-UPDATE_PREFS_PATH = os.path.expanduser("~/.config/Mutarris/update_prefs.json")
+APP_VERSION = "1.1.0"
+GITHUB_REPO = "LazySano/MutarrisPlus"
+UPDATE_PREFS_PATH = os.path.expanduser("~/.config/MutarrisPlus/update_prefs.json")
 
-_VER_TAG_RE = re.compile(r"^v?(\d+(?:\.\d+)*)")
+_VER_TAG_RE = re.compile(r"^[vV]?(\d+(?:\.\d+){1,3})$")
 
 
 def get_current_version() -> str:
@@ -59,7 +81,7 @@ def get_current_version() -> str:
     for p in candidates:
         try:
             if os.path.exists(p):
-                with open(p, "r", encoding="utf-8") as f:
+                with open(p, "r", encoding="utf-8-sig") as f:
                     raw = f.read().strip().lstrip("vV")
                 if raw and _VER_TAG_RE.match(raw):
                     return raw
@@ -180,6 +202,8 @@ def fetch_latest_release(timeout: float = 8.0) -> dict:
         tag = str(rel.get("tag_name") or "").strip()
         if not _VER_TAG_RE.match(tag):
             continue
+        if getattr(sys, "frozen", False) and not select_platform_asset(rel.get("assets"))[0]:
+            continue
         candidates.append(rel)
 
     if not candidates:
@@ -196,6 +220,8 @@ def fetch_latest_release(timeout: float = 8.0) -> dict:
         "notes": str(best.get("body") or "").strip(),
         "html_url": str(best.get("html_url") or f"https://github.com/{GITHUB_REPO}/releases").strip(),
         "download_url": dl_url,
+        "digest": next((a.get("digest") or "" for a in best.get("assets") or []
+                        if isinstance(a, dict) and a.get("name") == asset_name), ""),
         "asset_name": asset_name,
         "asset_size": asset_size,
         "is_patch": is_patch,
@@ -251,6 +277,8 @@ class UpdateDownloadWorker(QThread):
         self.download_url = download_url
         self.expected_size = int(expected_size or 0)
         self._cancelled = False
+        self.digest = ""
+        self.version = ""
 
     def cancel(self):
         self._cancelled = True
@@ -291,12 +319,28 @@ class UpdateDownloadWorker(QThread):
             if self._cancelled:
                 raise RuntimeError("أُلغي التنزيل.")
 
+            if self.expected_size and downloaded != self.expected_size:
+                raise ValueError("حجم حزمة التحديث غير مطابق.")
+            if self.digest:
+                import hashlib
+                hasher = hashlib.sha256()
+                with open(zip_path, "rb") as stream:
+                    for block in iter(lambda: stream.read(1024 * 1024), b""):
+                        hasher.update(block)
+                if "sha256:" + hasher.hexdigest() != self.digest.lower():
+                    raise ValueError("لم تتطابق بصمة التحديث مع الإصدار المنشور.")
             self.progress_changed.emit(downloaded, downloaded, "جارٍ تجهيز ملفات التحديث...")
             safe_extract_zip(zip_path, extract_dir)
             stage_root = _locate_stage_root(extract_dir)
             if not stage_root:
                 raise RuntimeError("حزمة التحديث لا تحتوي على الملف التنفيذي للمُطَرِّس.")
 
+            if self.version:
+                with open(os.path.join(stage_root, "version.txt"), encoding="utf-8-sig") as f:
+                    if parse_version(f.read().strip()) != parse_version(self.version):
+                        raise ValueError("رقم إصدار الحزمة غير مطابق.")
+            if self._cancelled:
+                raise RuntimeError("أُلغي التنزيل.")
             self.download_ready.emit(stage_root, tmp_dir)
         except Exception as e:
             if tmp_dir and os.path.isdir(tmp_dir):
@@ -441,7 +485,43 @@ class UpdateDialog(QDialog):
         self.setWindowTitle("تحديث المُطَرِّس بلس")
         self.setMinimumWidth(460)
         self.setStyleSheet(f"QDialog {{ background-color: {C_BG_WINDOW}; color: {C_TEXT_PRIMARY}; }}")
-        self._build_ui()
+        if USE_QT6:
+            from quick_workspace import dialog_surface
+            self.setMinimumSize(480, 420)
+            data = self.release_info
+            package = ("تحديث خفيف" if data.get("is_patch") else "حزمة كاملة")
+            if data.get("asset_size"):
+                package += " · " + _format_size_mb(data["asset_size"])
+            if not self._is_frozen:
+                package = "نسخة المصدر"
+            self.surface = dialog_surface(self, "Update.qml", {
+                "version": data.get("version", ""), "installed": get_current_version(),
+                "title": data.get("name") or "ما الجديد؟",
+                "notes": data.get("notes") or "لم تُضف ملاحظات إلى هذا الإصدار.",
+                "packageInfo": package,
+                "canInstall": bool(self._is_frozen and data.get("download_url") or self._has_git)
+            }, 560, 540)
+            self.surface.install.connect(self._start_update)
+            self.surface.skip.connect(self._skip)
+            self.surface.later.connect(self._on_close_or_cancel)
+            self.surface.browse.connect(self._open_release_page)
+        else:
+            self._build_ui()
+
+    def _skip(self):
+        save_skipped_version(self.release_info["tag"])
+        self.reject()
+
+    def _progress(self, message, percent=-1, failed=False):
+        if USE_QT6:
+            self.surface.setProperty("status", message)
+            self.surface.setProperty("fraction", percent / 100)
+            self.surface.setProperty("failure", failed)
+            self.surface.setProperty("busy", not failed)
+        else:
+            self.progress_bar.setRange(0, 100 if percent >= 0 else 0)
+            self.progress_bar.setValue(max(0, percent))
+            self.status_lbl.setText(message)
 
     def _build_ui(self):
         cur_v = get_current_version()
@@ -547,61 +627,51 @@ class UpdateDialog(QDialog):
         QDesktopServices.openUrl(QUrl(url))
 
     def _start_update(self):
-        self.btn_update.setEnabled(False)
-        self.btn_skip.setEnabled(False)
-        self.btn_close.setText("إلغاء")
-        self.progress_bar.setVisible(True)
-        self.status_lbl.setVisible(True)
+        if not USE_QT6:
+            self.btn_update.setEnabled(False)
+            self.btn_skip.setEnabled(False)
+            self.btn_close.setText("إلغاء")
+            self.progress_bar.setVisible(True)
+            self.status_lbl.setVisible(True)
 
         if self._is_frozen:
             dl_url = self.release_info.get("download_url", "")
             if not dl_url:
                 self._on_update_failed("لم يُعثر على حزمة تحديث متوافقة مع جهازك في هذا الإصدار.")
                 return
-            self.progress_bar.setRange(0, 100)
-            self.progress_bar.setValue(0)
-            self.status_lbl.setText("جارٍ بدء التنزيل...")
+            self._progress("جارٍ بدء التنزيل...", 0)
             self._dl_worker = UpdateDownloadWorker(
                 dl_url,
                 expected_size=int(self.release_info.get("asset_size") or 0),
                 parent=self,
             )
+            self._dl_worker.digest = self.release_info.get("digest", "")
+            self._dl_worker.version = self.release_info.get("version", "")
             self._dl_worker.progress_changed.connect(self._on_download_progress)
             self._dl_worker.download_ready.connect(self._on_download_ready)
             self._dl_worker.download_failed.connect(self._on_update_failed)
             self._dl_worker.start()
         elif self._has_git:
-            self.progress_bar.setRange(0, 0)
-            self.status_lbl.setText("جارٍ جلب التحديثات من GitHub...")
+            self._progress("جارٍ جلب التحديثات من GitHub...")
             self._git_worker = GitSourceUpdateWorker(self._repo_dir, parent=self)
             self._git_worker.finished_result.connect(self._on_git_finished)
             self._git_worker.start()
 
     def _on_download_progress(self, downloaded: int, total: int, msg: str):
-        if total > 0:
-            pct = max(0, min(100, int(round(downloaded * 100.0 / total))))
-            self.progress_bar.setRange(0, 100)
-            self.progress_bar.setValue(pct)
-        else:
-            self.progress_bar.setRange(0, 0)
-        self.status_lbl.setText(msg)
+        self._progress(msg, min(100, round(downloaded * 100 / total)) if total else -1)
 
     def _on_download_ready(self, stage_root: str, temp_root: str):
-        self.progress_bar.setRange(0, 100)
-        self.progress_bar.setValue(100)
-        self.status_lbl.setText("جارٍ تطبيق التحديث وإعادة تشغيل المُطَرِّس بلس...")
+        self._progress("جارٍ تطبيق التحديث وإعادة التشغيل...", 100)
         ok, err = apply_update_and_restart(stage_root, temp_root, main_window=self.main_window)
         if not ok:
             shutil.rmtree(temp_root, ignore_errors=True)
             self._on_update_failed(err)
 
     def _on_git_finished(self, ok: bool, msg: str):
-        self.progress_bar.setRange(0, 100)
         if not ok:
             self._on_update_failed(f"تعذّر التحديث:\n{msg}")
             return
-        self.progress_bar.setValue(100)
-        self.status_lbl.setText("اكتمل التحديث. جارٍ إعادة التشغيل...")
+        self._progress("اكتمل التحديث. جارٍ إعادة التشغيل...", 100)
         _save_app_state_before_restart(self.main_window)
         QApplication.processEvents()
         try:
@@ -610,6 +680,9 @@ class UpdateDialog(QDialog):
             self._on_update_failed(f"اكتمل جلب التحديثات، أعد تشغيل البرنامج يدويًّا.\n{e}")
 
     def _on_update_failed(self, err_msg: str):
+        if USE_QT6:
+            self._progress(err_msg, failed=True)
+            return
         self.btn_update.setEnabled(True)
         self.btn_skip.setEnabled(True)
         self.btn_close.setText("إغلاق")
@@ -620,14 +693,12 @@ class UpdateDialog(QDialog):
             QMessageBox.warning(self, "تحديث المُطَرِّس بلس", err_msg)
 
     def _on_close_or_cancel(self):
-        if self._dl_worker is not None and self._dl_worker.isRunning():
-            self._dl_worker.cancel()
-            self._dl_worker.wait(1000)
-            return
         self.reject()
 
-    def closeEvent(self, event):
-        if self._dl_worker is not None and self._dl_worker.isRunning():
+    def reject(self):
+        if self._dl_worker and self._dl_worker.isRunning():
             self._dl_worker.cancel()
-            self._dl_worker.wait(1000)
-        super().closeEvent(event)
+            return
+        if self._git_worker and self._git_worker.isRunning():
+            return
+        super().reject()

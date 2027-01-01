@@ -73,30 +73,63 @@ if sys.platform == "win32":
     except Exception:
         pass
 
-from PyQt5.QtCore import Qt, QPoint, QPointF, QRect, QRectF, QSize, pyqtSignal, QThread, QTimer, QEvent, QObject, QItemSelectionModel, QUrl
-from PyQt5.QtGui import (
-    QImage, QPixmap, QColor, QPen, QBrush, QPolygonF,
-    QPainter, QKeySequence, QTextDocument, QTextOption,
-    QTextCursor, QTextBlockFormat, QTextCharFormat, QFont,
-    QFontMetrics, QFontMetricsF, QPainterPath, QFontDatabase, QCursor,
-    QTransform, QIcon, QPalette, QDesktopServices,
-    QLinearGradient, QRadialGradient,
-)
-from PyQt5.QtWidgets import (
-    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QPushButton, QListWidget, QListWidgetItem, QGraphicsView,
-    QGraphicsScene, QGraphicsPolygonItem, QGraphicsPathItem,
-    QGraphicsTextItem, QGraphicsItem, QFileDialog, QMessageBox,
-    QLabel, QSplitter, QStatusBar, QShortcut,
-    QFrame, QSpinBox, QSlider, QTabWidget, QComboBox, QCheckBox,
-    QGridLayout, QLineEdit, QPlainTextEdit, QTextEdit, QButtonGroup, QStyle,
-    QDialog, QGroupBox, QAbstractItemView, QMenu, QScrollArea,
-    QLayout, QSizePolicy, QAbstractSpinBox, QInputDialog,
-    QRadioButton, QFormLayout, QDialogButtonBox, QGraphicsPixmapItem,
-    QDoubleSpinBox, QTableWidget, QTableWidgetItem, QHeaderView,
-    QStyledItemDelegate, QProgressBar, QStyleOptionViewItem, QStackedWidget,
-    QToolTip
-)
+from qt_runtime import USE_QT6
+
+if USE_QT6:
+    from PySide6.QtCore import Qt, QPoint, QPointF, QRect, QRectF, QSize, Signal as pyqtSignal, QThread, QTimer, QEvent, QObject, QItemSelectionModel, QUrl
+else:
+    from PyQt5.QtCore import Qt, QPoint, QPointF, QRect, QRectF, QSize, pyqtSignal, QThread, QTimer, QEvent, QObject, QItemSelectionModel, QUrl
+if USE_QT6:
+    from PySide6.QtGui import (
+        QImage, QPixmap, QColor, QPen, QBrush, QPolygonF,
+        QPainter, QKeySequence, QTextDocument, QTextOption,
+        QTextCursor, QTextBlockFormat, QTextCharFormat, QFont,
+        QFontMetrics, QFontMetricsF, QPainterPath, QFontDatabase, QCursor,
+        QTransform, QIcon, QPalette, QDesktopServices,
+        QLinearGradient, QRadialGradient,
+    )
+else:
+    from PyQt5.QtGui import (
+        QImage, QPixmap, QColor, QPen, QBrush, QPolygonF,
+        QPainter, QKeySequence, QTextDocument, QTextOption,
+        QTextCursor, QTextBlockFormat, QTextCharFormat, QFont,
+        QFontMetrics, QFontMetricsF, QPainterPath, QFontDatabase, QCursor,
+        QTransform, QIcon, QPalette, QDesktopServices,
+        QLinearGradient, QRadialGradient,
+    )
+if USE_QT6:
+    from PySide6.QtWidgets import (
+        QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+        QPushButton, QListWidget, QListWidgetItem, QGraphicsView,
+        QGraphicsScene, QGraphicsPolygonItem, QGraphicsPathItem,
+        QGraphicsTextItem, QGraphicsItem, QFileDialog, QMessageBox,
+        QLabel, QSplitter, QStatusBar,
+        QFrame, QSpinBox, QSlider, QTabWidget, QComboBox, QCheckBox,
+        QGridLayout, QLineEdit, QPlainTextEdit, QTextEdit, QButtonGroup, QStyle,
+        QDialog, QGroupBox, QAbstractItemView, QMenu, QScrollArea,
+        QLayout, QSizePolicy, QAbstractSpinBox, QInputDialog,
+        QRadioButton, QFormLayout, QDialogButtonBox, QGraphicsPixmapItem,
+        QDoubleSpinBox, QTableWidget, QTableWidgetItem, QHeaderView,
+        QStyledItemDelegate, QProgressBar, QStyleOptionViewItem, QStackedWidget,
+        QToolTip
+    )
+    from PySide6.QtGui import QShortcut
+else:
+    from PyQt5.QtWidgets import (
+        QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+        QPushButton, QListWidget, QListWidgetItem, QGraphicsView,
+        QGraphicsScene, QGraphicsPolygonItem, QGraphicsPathItem,
+        QGraphicsTextItem, QGraphicsItem, QFileDialog, QMessageBox,
+        QLabel, QSplitter, QStatusBar, QShortcut,
+        QFrame, QSpinBox, QSlider, QTabWidget, QComboBox, QCheckBox,
+        QGridLayout, QLineEdit, QPlainTextEdit, QTextEdit, QButtonGroup, QStyle,
+        QDialog, QGroupBox, QAbstractItemView, QMenu, QScrollArea,
+        QLayout, QSizePolicy, QAbstractSpinBox, QInputDialog,
+        QRadioButton, QFormLayout, QDialogButtonBox, QGraphicsPixmapItem,
+        QDoubleSpinBox, QTableWidget, QTableWidgetItem, QHeaderView,
+        QStyledItemDelegate, QProgressBar, QStyleOptionViewItem, QStackedWidget,
+        QToolTip
+    )
 from idml_importer import IDMLDocument
 from script_parser import UniversalScriptParser
 from ui_theme import (
@@ -1981,7 +2014,8 @@ def extract_bubbles_from_masks(bleach_qimg=None, preview_qimg=None, min_area_rat
                 h, w = qh, qw
                 combined_mask = np.zeros((h, w), dtype=np.uint8)
             ptr = qimg.bits()
-            ptr.setsize(qh * qw * 4)
+            if not USE_QT6:
+                ptr.setsize(qh * qw * 4)
             arr = np.frombuffer(ptr, np.uint8).reshape((qh, qw, 4))
             alpha = arr[:, :, 3]
             combined_mask[alpha > 20] = 255
@@ -2931,7 +2965,8 @@ def _composite_premul_qimage_onto_bgr(img_bgr, qimg):
     q_argb = qimg if qimg.format() == QImage.Format_ARGB32_Premultiplied else qimg.convertToFormat(QImage.Format_ARGB32_Premultiplied)
     bpl = q_argb.bytesPerLine()
     ptr = q_argb.constBits()
-    ptr.setsize(h * bpl)
+    if not USE_QT6:
+        ptr.setsize(h * bpl)
     raw = np.frombuffer(ptr, dtype=np.uint8).reshape((h, bpl))
     arr = raw[:, :w * 4].reshape((h, w, 4))
     alpha = arr[:, :, 3]
@@ -3226,7 +3261,8 @@ def apply_modesty_paint_to_layer(modesty_qimg, orig_bgr, stroke_mask, fill_bgr_t
 
     bpl = modesty_qimg.bytesPerLine()
     ptr = modesty_qimg.bits()
-    ptr.setsize(h * bpl)
+    if not USE_QT6:
+        ptr.setsize(h * bpl)
     raw = np.frombuffer(ptr, dtype=np.uint8).reshape((h, bpl))
     arr = raw[:, :w * 4].reshape((h, w, 4))
     dst_sub = arr[y1:y2, x1:x2]
@@ -4101,14 +4137,20 @@ class MangaTypesetPreviewBubbleItem(QGraphicsPolygonItem):
 
             # 3. النقر على دائرة الرقم: فتح قائمة الترتيب
             if self.number_badge_rect.contains(pos):
-                from PyQt5.QtGui import QCursor
+                if USE_QT6:
+                    from PySide6.QtGui import QCursor
+                else:
+                    from PyQt5.QtGui import QCursor
                 self.show_reorder_menu(QCursor.pos())
                 event.accept()
                 return
 
             # 3. النقر على شارة الخط أو جسم الشارة: فتح القائمة المنسدلة للخطوط
             if self.font_badge_rect.contains(pos) or (self.badge_rect.contains(pos) and not self.number_badge_rect.contains(pos)):
-                from PyQt5.QtGui import QCursor
+                if USE_QT6:
+                    from PySide6.QtGui import QCursor
+                else:
+                    from PyQt5.QtGui import QCursor
                 self.show_font_menu(QCursor.pos())
                 event.accept()
                 return
@@ -4237,9 +4279,15 @@ class MangaTypesetPreviewBubbleItem(QGraphicsPolygonItem):
 
     def show_font_menu(self, global_pos=None):
         if global_pos is None:
-            from PyQt5.QtGui import QCursor
+            if USE_QT6:
+                from PySide6.QtGui import QCursor
+            else:
+                from PyQt5.QtGui import QCursor
             global_pos = QCursor.pos()
-        from PyQt5.QtWidgets import QMenu
+        if USE_QT6:
+            from PySide6.QtWidgets import QMenu
+        else:
+            from PyQt5.QtWidgets import QMenu
         menu = QMenu()
         menu.setStyleSheet("""
             QMenu {
@@ -4302,9 +4350,15 @@ class MangaTypesetPreviewBubbleItem(QGraphicsPolygonItem):
 
     def show_reorder_menu(self, global_pos=None):
         if global_pos is None:
-            from PyQt5.QtGui import QCursor
+            if USE_QT6:
+                from PySide6.QtGui import QCursor
+            else:
+                from PyQt5.QtGui import QCursor
             global_pos = QCursor.pos()
-        from PyQt5.QtWidgets import QMenu, QInputDialog
+        if USE_QT6:
+            from PySide6.QtWidgets import QMenu, QInputDialog
+        else:
+            from PyQt5.QtWidgets import QMenu, QInputDialog
         menu = QMenu()
         menu.setStyleSheet("""
             QMenu {
@@ -4413,7 +4467,10 @@ class MangaTypesetPreviewBubbleItem(QGraphicsPolygonItem):
             self.app_ref.status_bar.showMessage(f"تم تحديث نص الفقاعة #{self.bubble_index}.", 2500)
 
     def edit_text_dialog(self):
-        from PyQt5.QtWidgets import QInputDialog
+        if USE_QT6:
+            from PySide6.QtWidgets import QInputDialog
+        else:
+            from PyQt5.QtWidgets import QInputDialog
         parent_win = self.app_ref if (self.app_ref and hasattr(self.app_ref, 'isVisible')) else None
         new_val, ok = QInputDialog.getMultiLineText(
             parent_win,
@@ -5234,7 +5291,10 @@ def _font_has_real_glyph(font_family, ch):
     if key in _FONT_GLYPH_SUPPORT_CACHE:
         return _FONT_GLYPH_SUPPORT_CACHE[key]
     try:
-        from PyQt5.QtGui import QRawFont
+        if USE_QT6:
+            from PySide6.QtGui import QRawFont
+        else:
+            from PyQt5.QtGui import QRawFont
         raw = QRawFont.fromFont(QFont(str(font_family), 24))
         if not raw.isValid() or not raw.supportsCharacter(ch):
             _FONT_GLYPH_SUPPORT_CACHE[key] = False
@@ -5515,7 +5575,7 @@ def _apply_text_dict_to_document(doc, d, clean_txt=None):
     bfmt = QTextBlockFormat()
     bfmt.setAlignment(alignment)
     bfmt.setLayoutDirection(text_dir)
-    bfmt.setLineHeight(line_height, QTextBlockFormat.ProportionalHeight)
+    bfmt.setLineHeight(line_height, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value if USE_QT6 else QTextBlockFormat.ProportionalHeight)
     cursor.setBlockFormat(bfmt)
 
     cfmt = QTextCharFormat()
@@ -5535,7 +5595,7 @@ def _apply_text_dict_to_document(doc, d, clean_txt=None):
             if k_str in line_spacings or k_str in line_alignments:
                 bf = b.blockFormat()
                 if k_str in line_spacings:
-                    bf.setLineHeight(int(line_spacings[k_str]), QTextBlockFormat.ProportionalHeight)
+                    bf.setLineHeight(int(line_spacings[k_str]), QTextBlockFormat.LineHeightTypes.ProportionalHeight.value if USE_QT6 else QTextBlockFormat.ProportionalHeight)
                 if k_str in line_alignments:
                     bf.setAlignment(_normalize_rtl_alignment(line_alignments[k_str]))
                 bf.setLayoutDirection(text_dir)
@@ -6183,7 +6243,8 @@ def _draw_warped_text_document(painter, fill_doc, stroke_w, stroke_col, stroke_p
 
     bpl = src_img.bytesPerLine()
     ptr = src_img.constBits()
-    ptr.setsize(src_ph * bpl)
+    if not USE_QT6:
+        ptr.setsize(src_ph * bpl)
     raw_buf = np.frombuffer(ptr, dtype=np.uint8).reshape((src_ph, bpl))
     src_arr = np.ascontiguousarray(raw_buf[:, :src_pw * 4].reshape((src_ph, src_pw, 4)))
 
@@ -6307,7 +6368,8 @@ def _qimage_to_bgra_array(qimg):
     h, w = qimg.height(), qimg.width()
     bpl = qimg.bytesPerLine()
     ptr = qimg.constBits()
-    ptr.setsize(h * bpl)
+    if not USE_QT6:
+        ptr.setsize(h * bpl)
     raw = np.frombuffer(ptr, dtype=np.uint8).reshape((h, bpl))
     return np.ascontiguousarray(raw[:, :w * 4].reshape((h, w, 4)))
 
@@ -6863,8 +6925,14 @@ def get_hand_cursor(closed=False):
     if (not closed) and _CACHED_OPEN_HAND_CURSOR is not None:
         return _CACHED_OPEN_HAND_CURSOR
 
-    from PyQt5.QtSvg import QSvgRenderer
-    from PyQt5.QtCore import QByteArray
+    if USE_QT6:
+        from PySide6.QtSvg import QSvgRenderer
+    else:
+        from PyQt5.QtSvg import QSvgRenderer
+    if USE_QT6:
+        from PySide6.QtCore import QByteArray
+    else:
+        from PyQt5.QtCore import QByteArray
 
     if closed:
         svg_str = (
@@ -7838,6 +7906,8 @@ def _is_text_input_widget(w):
     """فحص آمن لمعرفة ما إذا كان التركيز حاليًا داخل حقل إدخال نصي أو رقمي."""
     cur = w
     while cur is not None:
+        if USE_QT6 and isinstance(cur, QWidget) and cur.property("editorInput"):
+            return True
         if isinstance(cur, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox)):
             return True
         if isinstance(cur, QComboBox) and cur.isEditable():
@@ -8724,9 +8794,52 @@ class MangaCanvasView(QGraphicsView):
     def update_eraser_cursor(self):
         self.update_tool_cursor()
 
+    def _draw_empty_workspace(self, painter):
+        bounds = self.viewport().rect()
+        if bounds.height() < 210 or bounds.width() < 260:
+            return
+        painter.save()
+        painter.resetTransform()
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.translate(bounds.center())
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor("#34274f"))
+        painter.drawEllipse(QPoint(0, -32), 60, 60)
+        painter.save()
+        painter.rotate(-12)
+        painter.setBrush(QColor("#9981c2"))
+        painter.drawRoundedRect(QRectF(-34, -70, 56, 72), 6, 6)
+        painter.restore()
+        painter.setBrush(QColor("#e4d4ff"))
+        painter.drawRoundedRect(QRectF(-25, -68, 56, 72), 6, 6)
+        painter.setBrush(QColor("#493663"))
+        for panel in (QRectF(-19, -62, 44, 24), QRectF(-19, -34, 17, 32),
+                      QRectF(2, -34, 23, 32)):
+            painter.drawRoundedRect(panel, 2, 2)
+        painter.setBrush(QColor("#91ead2"))
+        painter.drawEllipse(QPoint(22, -35), 19, 13)
+        painter.setBrush(QColor("#18493e"))
+        for x in (15, 22, 29):
+            painter.drawEllipse(QPoint(x, -35), 2, 2)
+        font = QApplication.font()
+        for y, size, color, label in (
+            (34, 19, "#eee4ff", "ابدأ فصلًا جديدًا"),
+            (65, 13, "#c8bfd6", "أضف صورًا أو افتح مجلد فصل من لوحة الصفحات"),
+        ):
+            font.setPixelSize(size)
+            font.setBold(size > 14)
+            painter.setFont(font)
+            painter.setPen(QColor(color))
+            painter.drawText(QRectF(-bounds.width()/2, y, bounds.width(), 30),
+                             Qt.AlignCenter, label)
+        painter.restore()
+
     def drawForeground(self, painter, rect):
         super().drawForeground(painter, rect)
         win = self.window()
+        if not getattr(win, "images_list", True) and self.scene() and not self.scene().items():
+            self._draw_empty_workspace(painter)
+
 
         # شارة خفيفة توضّح تفعيل وضع «عرض الأصل فقط» دون حجب أي أداة
         if win and getattr(win, '_show_original_only', False):
@@ -8844,7 +8957,10 @@ class MangaCanvasView(QGraphicsView):
                     try:
                         base_pm = self._get_clone_preview_pixmap(win)
                         if base_pm is not None and not base_pm.isNull():
-                            from PyQt5.QtGui import QPainterPath
+                            if USE_QT6:
+                                from PySide6.QtGui import QPainterPath
+                            else:
+                                from PyQt5.QtGui import QPainterPath
                             clip_path = QPainterPath()
                             clip_path.addEllipse(center, r, r)
                             painter.save()
@@ -9136,7 +9252,8 @@ class MangaCanvasView(QGraphicsView):
 
         bpl = inp_layer.bytesPerLine()
         ptr = inp_layer.bits()
-        ptr.setsize(h_i * bpl)
+        if not USE_QT6:
+            ptr.setsize(h_i * bpl)
         raw = np.frombuffer(ptr, dtype=np.uint8).reshape((h_i, bpl))
         arr = raw[:, :w_i * 4].reshape((h_i, w_i, 4))
 
@@ -9252,7 +9369,8 @@ class MangaCanvasView(QGraphicsView):
         if bl_qimg is not None and base_bl is not None and not bl_qimg.isNull() and bl_qimg.width() == w_i and bl_qimg.height() == h_i:
             bl_bpl = bl_qimg.bytesPerLine()
             bl_ptr = bl_qimg.bits()
-            bl_ptr.setsize(h_i * bl_bpl)
+            if not USE_QT6:
+                bl_ptr.setsize(h_i * bl_bpl)
             bl_raw = np.frombuffer(bl_ptr, dtype=np.uint8).reshape((h_i, bl_bpl))
             bl_arr = bl_raw[:, :w_i * 4].reshape((h_i, w_i, 4))
             b_bl_sub = base_bl[dy1:dy2, dx1:dx2]
@@ -9365,7 +9483,8 @@ class MangaCanvasView(QGraphicsView):
                             q_il = inp_layer if inp_layer.format() == QImage.Format_ARGB32_Premultiplied else inp_layer.convertToFormat(QImage.Format_ARGB32_Premultiplied)
                             bpl_il = q_il.bytesPerLine()
                             ptr_il = q_il.constBits()
-                            ptr_il.setsize(h_i * bpl_il)
+                            if not USE_QT6:
+                                ptr_il.setsize(h_i * bpl_il)
                             raw_il = np.frombuffer(ptr_il, dtype=np.uint8).reshape((h_i, bpl_il))
                             arr_il = raw_il[:, :w_i * 4].reshape((h_i, w_i, 4))
                             sub_il = arr_il[y1_b:y2_b, x1_b:x2_b]
@@ -9755,7 +9874,10 @@ class MangaCanvasView(QGraphicsView):
         if event.button() == Qt.MiddleButton:
             self._is_middle_panning = True
             self.setDragMode(QGraphicsView.ScrollHandDrag)
-            from PyQt5.QtGui import QMouseEvent
+            if USE_QT6:
+                from PySide6.QtGui import QMouseEvent
+            else:
+                from PyQt5.QtGui import QMouseEvent
             synthetic = QMouseEvent(
                 QMouseEvent.MouseButtonPress,
                 event.pos(),
@@ -9852,7 +9974,10 @@ class MangaCanvasView(QGraphicsView):
                 except RuntimeError:
                     ri_valid = False
             if not ri_valid:
-                from PyQt5.QtWidgets import QGraphicsRectItem
+                if USE_QT6:
+                    from PySide6.QtWidgets import QGraphicsRectItem
+                else:
+                    from PyQt5.QtWidgets import QGraphicsRectItem
                 self._ai_region_rect_item = QGraphicsRectItem()
                 self._ai_region_rect_item.setPen(QPen(QColor(250, 204, 21, 240), 2.0, Qt.DashLine))
                 self._ai_region_rect_item.setBrush(QBrush(QColor(56, 189, 248, 42)))
@@ -9904,7 +10029,8 @@ class MangaCanvasView(QGraphicsView):
                         win.inpaint_layers[cur_file] = inp_l
                     bpl = inp_l.bytesPerLine()
                     ptr = inp_l.bits()
-                    ptr.setsize(h_i * bpl)
+                    if not USE_QT6:
+                        ptr.setsize(h_i * bpl)
                     self._clone_base_inp = np.frombuffer(ptr, dtype=np.uint8).reshape((h_i, bpl))[:, :w_i * 4].reshape((h_i, w_i, 4)).copy()
                 bl_qimg = getattr(win, 'bleach_mask_qimg', None)
                 if bl_qimg is not None and not bl_qimg.isNull() and bl_qimg.width() == w_i and bl_qimg.height() == h_i:
@@ -9913,7 +10039,8 @@ class MangaCanvasView(QGraphicsView):
                         win.bleach_mask_qimg = bl_qimg
                     bl_bpl = bl_qimg.bytesPerLine()
                     bl_ptr = bl_qimg.bits()
-                    bl_ptr.setsize(h_i * bl_bpl)
+                    if not USE_QT6:
+                        bl_ptr.setsize(h_i * bl_bpl)
                     self._clone_base_bleach = np.frombuffer(bl_ptr, dtype=np.uint8).reshape((h_i, bl_bpl))[:, :w_i * 4].reshape((h_i, w_i, 4)).copy()
                 else:
                     self._clone_base_bleach = None
@@ -10001,7 +10128,10 @@ class MangaCanvasView(QGraphicsView):
         if event.button() == Qt.MiddleButton:
             self._is_middle_panning = True
             self.setDragMode(QGraphicsView.ScrollHandDrag)
-            from PyQt5.QtGui import QMouseEvent
+            if USE_QT6:
+                from PySide6.QtGui import QMouseEvent
+            else:
+                from PyQt5.QtGui import QMouseEvent
             synthetic = QMouseEvent(
                 QMouseEvent.MouseButtonPress,
                 event.pos(),
@@ -10041,7 +10171,10 @@ class MangaCanvasView(QGraphicsView):
                 if _ctrl_prev_it is None and not isinstance(_ctrl_hit_it, (MangaTextItem, FreeTextTypesetPreviewItem, TextClipMaskOverlayItem, MangaWatermarkPixmapItem)):
                     self._is_drawing_manual = True
                     self._manual_points = [scene_pos]
-                    from PyQt5.QtGui import QPainterPath
+                    if USE_QT6:
+                        from PySide6.QtGui import QPainterPath
+                    else:
+                        from PyQt5.QtGui import QPainterPath
                     path = QPainterPath()
                     path.moveTo(scene_pos)
                     self._preview_item = self.scene().addPath(
@@ -10068,12 +10201,18 @@ class MangaCanvasView(QGraphicsView):
                 else:
                     item_local = prev_it.mapFromScene(scene_pos)
                     if prev_it.number_badge_rect.contains(item_local):
-                        from PyQt5.QtGui import QCursor
+                        if USE_QT6:
+                            from PySide6.QtGui import QCursor
+                        else:
+                            from PyQt5.QtGui import QCursor
                         prev_it.show_reorder_menu(QCursor.pos())
                         event.accept()
                         return
                     elif prev_it.font_badge_rect.contains(item_local) or (prev_it.badge_rect.contains(item_local) and not prev_it.number_badge_rect.contains(item_local)):
-                        from PyQt5.QtGui import QCursor
+                        if USE_QT6:
+                            from PySide6.QtGui import QCursor
+                        else:
+                            from PyQt5.QtGui import QCursor
                         prev_it.show_font_menu(QCursor.pos())
                         event.accept()
                         return
@@ -10102,7 +10241,10 @@ class MangaCanvasView(QGraphicsView):
                     except RuntimeError:
                         rb_valid = False
                 if not rb_valid:
-                    from PyQt5.QtWidgets import QGraphicsRectItem
+                    if USE_QT6:
+                        from PySide6.QtWidgets import QGraphicsRectItem
+                    else:
+                        from PyQt5.QtWidgets import QGraphicsRectItem
                     self._rubberband_item = QGraphicsRectItem()
                     self._rubberband_item.setPen(QPen(QColor(0, 229, 255, 230), 1.5, Qt.DashLine))
                     self._rubberband_item.setBrush(QBrush(QColor(0, 229, 255, 45)))
@@ -10338,7 +10480,10 @@ class MangaCanvasView(QGraphicsView):
             scene_pos = self.mapToScene(event.pos())
             self._manual_points.append(scene_pos)
             if self._preview_item is not None and len(self._manual_points) > 1:
-                from PyQt5.QtGui import QPainterPath
+                if USE_QT6:
+                    from PySide6.QtGui import QPainterPath
+                else:
+                    from PyQt5.QtGui import QPainterPath
                 path = QPainterPath()
                 path.moveTo(self._manual_points[0])
                 for pt in self._manual_points[1:]:
@@ -10448,7 +10593,10 @@ class MangaCanvasView(QGraphicsView):
 
         if event.button() == Qt.MiddleButton:
             self._is_middle_panning = False
-            from PyQt5.QtGui import QMouseEvent
+            if USE_QT6:
+                from PySide6.QtGui import QMouseEvent
+            else:
+                from PyQt5.QtGui import QMouseEvent
             synthetic = QMouseEvent(
                 QMouseEvent.MouseButtonRelease,
                 event.pos(),
@@ -10887,6 +11035,15 @@ class ManageFontsDialog(QDialog):
 
         self.populate_list()
 
+        if USE_QT6:
+            from quick_forms import Form
+            self.quick_form = Form(self, [
+                ("خطوط المانغا", None), ("", "list_widget"), ("تحريك للأعلى", "btn_up"),
+                ("تحريك للأسفل", "btn_down"), ("حذف الخط المحدّد", "btn_remove"),
+                ("خطوط النظام", None), ("", "system_fonts_combo"), ("", "btn_add"),
+                ("", "btn_reset")
+            ], [("حفظ وتطبيق", "save", self.btn_save), ("إلغاء", "close", self.btn_cancel)])
+
     def populate_list(self):
         self.list_widget.clear()
         for idx, f in enumerate(self.fonts_list):
@@ -11246,6 +11403,21 @@ class EditPresetDialog(QDialog):
         btn_box.rejected.connect(self.reject)
         layout.addWidget(btn_box)
 
+        if USE_QT6:
+            from quick_forms import Form
+            fields = [("", btn_import)] if self.current_settings else []
+            self.quick_form = Form(self, fields + [
+                ("اسم القالب", "name_edit"), ("الخط", None), ("", "font_combo"),
+                ("", "bold_cb"), ("", "italic_cb"), ("", "preview_lbl"),
+                ("تباعد الأسطر", "lsp_spin"), ("التمدد الأفقي", "stretch_spin"),
+                ("التمدد الرأسي", "v_stretch_spin"), ("", "stroke_cb"),
+                ("سُمك الحد", "stroke_w_spin"), ("", "colors_cb"),
+                ("لون النص", "btn_text_col"), ("لون الحد", "btn_stroke_col"),
+                ("المحاذاة", None), ("", "align_combo"), ("فرق الحجم", "delta_spin"),
+                ("وصف القالب", "tooltip_edit")
+            ], [("حفظ القالب", "save", btn_box.button(QDialogButtonBox.Ok)),
+                ("إلغاء", "close", btn_box.button(QDialogButtonBox.Cancel))])
+
     def _import_current_settings(self):
         s = self.current_settings
         if "font_family" in s:
@@ -11418,6 +11590,14 @@ class ManagePresetsDialog(QDialog):
         btn_box.accepted.connect(self.accept)
         btn_box.rejected.connect(self.reject)
         layout.addWidget(btn_box)
+
+        if USE_QT6:
+            from quick_forms import Form
+            self.quick_form = Form(self, [
+                ("قوالب التنسيق", None), ("", "list_widget"), ("", btn_add), ("", btn_edit),
+                ("", btn_up), ("", btn_down), ("", btn_delete), ("", btn_reset)
+            ], [("حفظ التغييرات", "save", btn_box.button(QDialogButtonBox.Save)),
+                ("إلغاء", "close", btn_box.button(QDialogButtonBox.Cancel))])
 
     def _populate_list(self):
         self.list_widget.clear()
@@ -11602,6 +11782,19 @@ class ImageExportDialog(QDialog):
         install_rtl_button_icon_fix(self)
         self._update_preview_path()
         self._update_quality_visibility()
+
+        if USE_QT6:
+            from quick_forms import Form
+            self.quick_form = Form(self, [
+                ("الصفحات", None), ("", "radio_scope_all"), ("", "radio_scope_mod"),
+                ("", "radio_scope_cur"), ("صيغة الصورة", None), ("", "fmt_combo"),
+                ("الجودة %", "qual_spin"), ("", "fmt_hint_lbl"),
+                ("وجهة التصدير", None), ("", "radio_dir_timestamp"),
+                ("", "radio_dir_overwrite"), ("", "radio_dir_custom"),
+                ("مجلد الحفظ", "custom_dir_edit"), ("", "btn_browse"),
+                ("", "preview_path_lbl"), ("", "chk_seq_numbering"), ("", "chk_open_folder"),
+                ("", "progress_bar"), ("", "status_lbl"),
+            ], [("تصدير الصور", "download", self.btn_export), ("إلغاء", "close", self.btn_cancel)])
 
     def _get_chapter_base_info(self):
         imgs = self.main_window.images_list or self.modified_files
@@ -12160,6 +12353,19 @@ class MangaFolderExportDialog(QDialog):
         btn_row.addWidget(self.btn_export, 1)
         btn_row.addWidget(self.btn_cancel)
         root.addLayout(btn_row)
+
+        if USE_QT6:
+            from quick_forms import Form
+            self.quick_form = Form(self, [
+                ("الفصول", None), ("", "chapters_chk_list"), ("", btn_all),
+                ("", btn_saved), ("", btn_none), ("صيغة الصور", None),
+                ("", "fmt_combo"), ("الجودة %", "qual_spin"), ("وجهة التصدير", None),
+                ("", "radio_grouped"), ("", "radio_per_chapter"), ("", "radio_custom"),
+                ("مسار الحفظ", "custom_dir_edit"), ("", "btn_browse_custom"),
+                ("", "preview_dir_lbl"), ("", "chk_archive"), ("", "archive_fmt_combo"),
+                ("", "chk_seq_numbering"), ("", "chk_open_folder"),
+                ("", "progress_bar"), ("", "status_lbl"),
+            ], [("تصدير الفصول", "download", self.btn_export), ("إلغاء", "close", self.btn_cancel)])
 
     def _set_checks(self, mode):
         for i in range(self.chapters_chk_list.count()):
@@ -13423,6 +13629,20 @@ class WatermarkSettingsDialog(QDialog):
         btn_box.rejected.connect(self.reject)
         main_layout.addWidget(btn_box)
 
+        if USE_QT6:
+            from quick_forms import Form
+            self.quick_form = Form(self, [
+                ("", "rb_text"), ("", "rb_image"), ("نص الشعار", "text_edit"),
+                ("", "preview_label"), ("", "font_combo"), ("حجم الخط", "font_sz_spin"),
+                ("", "bold_cb"), ("", "italic_cb"), ("لون النص", "btn_color"),
+                ("سمك الحد", "stroke_w_spin"), ("لون الحد", "btn_stroke_col"),
+                ("تمدد رأسي", "v_stretch_spin"), ("تمدد أفقي", "stretch_spin"),
+                ("تباعد الحروف", "letter_spacing_spin"), ("", "allow_vert_cb"),
+                ("مسار الصورة", "img_path_edit"), ("اختيار الصورة", btn_browse),
+                ("العرض", "img_w_spin"), ("الارتفاع", "img_h_spin"), ("التعتيم %", "opacity_spin")
+            ], [("حفظ الإعدادات", "save", btn_box.button(QDialogButtonBox.Save)),
+                ("إلغاء", "close", btn_box.button(QDialogButtonBox.Cancel))])
+
     def _update_color_btn(self, btn, col):
         btn.setStyleSheet(
             f"background-color: {col.name()}; "
@@ -13501,6 +13721,8 @@ class WatermarkSettingsDialog(QDialog):
         is_text = self.rb_text.isChecked()
         self.text_group.setVisible(is_text)
         self.image_group.setVisible(not is_text)
+        if USE_QT6:
+            return
         if self.layout() is not None:
             self.layout().activate()
         self.setMinimumHeight(0)
@@ -14688,7 +14910,8 @@ class BackgroundAllPagesFreeTextPreviewDetector(QThread):
             ph, pw = prev_qimg.height(), prev_qimg.width()
             h_ref = ph
             ptr = prev_qimg.bits()
-            ptr.setsize(ph * pw * 4)
+            if not USE_QT6:
+                ptr.setsize(ph * pw * 4)
             arr = np.frombuffer(ptr, np.uint8).reshape((ph, pw, 4))
             binary = (arr[:, :, 3] > 20).astype(np.uint8)
             if np.any(binary):
@@ -14706,7 +14929,8 @@ class BackgroundAllPagesFreeTextPreviewDetector(QThread):
             ih, iw = inp_qimg.height(), inp_qimg.width()
             h_ref = ih
             iptr = inp_qimg.bits()
-            iptr.setsize(ih * iw * 4)
+            if not USE_QT6:
+                iptr.setsize(ih * iw * 4)
             iarr = np.frombuffer(iptr, np.uint8).reshape((ih, iw, 4))
             ialpha = iarr[:, :, 3]
             if np.any(ialpha > 20):
@@ -15258,6 +15482,20 @@ class FindReplaceDialog(QDialog):
         self._last_found_index = -1
         self._last_found_key = None
         self._setup_ui()
+
+        if USE_QT6:
+            from quick_forms import Form
+            self.quick_form = Form(self, [
+                ("النص المطلوب", "txt_find"), ("النص البديل", "txt_replace"),
+                ("خيارات المطابقة", None), ("تجاهل التشكيل والتطويل", "cb_ignore_tashkeel"),
+                ("", "cb_whole_word"), ("", "cb_match_case"), ("", "cb_all_pages"),
+                ("", "lbl_status"),
+            ], [
+                ("بحث عن التالي", "search", self.btn_find_next),
+                ("استبدال المحدّد", "edit_note", self.btn_replace_current),
+                ("استبدال في الصفحة", "format_paint", self.btn_replace_page),
+                ("استبدال في الفصل", "menu_book", self.btn_replace_all_pages),
+            ], (540, 560))
 
     def _setup_ui(self):
         layout = QVBoxLayout(self)
@@ -16186,6 +16424,20 @@ class ApiTranslationSettingsDialog(QDialog):
         btn_row.addWidget(self.btn_save)
         lay.addLayout(btn_row)
         install_rtl_button_icon_fix(self)
+
+        if USE_QT6:
+            from quick_forms import Form
+            self.quick_form = Form(self, [
+                ("تفعيل اقتراح الترجمة عبر API", "chk_enabled"), ("المزوّد", None),
+                ("", "cmb_provider"), ("مفتاح API", "txt_key"),
+                ("إظهار المفتاح أو إخفاؤه", "btn_toggle_key"), ("", "lbl_key_link"),
+                ("", "lbl_url"), ("رابط الخادم", "txt_url"), ("", "lbl_model"),
+                ("", "cmb_model"), ("", "btn_fetch_models"), ("أسلوب الترجمة", None),
+                ("", "cmb_style"), ("اللغة الهدف", "txt_custom_lang"),
+                ("السطور السابقة", "spin_before"), ("السطور التالية", "spin_after"),
+                ("تعليمات الترجمة", None), ("", "txt_prompt"), ("", "btn_reset_prompt"),
+                ("", "chk_fallback"), ("", "lbl_status"), ("", self.btn_test)
+            ], [("حفظ", "save", self.btn_save), ("إلغاء", "close", btn_cancel)], (600, 670))
 
     def _on_toggle_key_visibility(self, checked):
         self.txt_key.setEchoMode(QLineEdit.Normal if checked else QLineEdit.Password)
@@ -19209,6 +19461,15 @@ class SubtitleAlignmentDialog(QDialog):
         bottom_row.addWidget(self.btn_apply_page)
         bottom_row.addWidget(self.btn_apply_all)
         main_layout.addWidget(self.bottom_bar_widget)
+        if USE_QT6:
+            from quick_workspace import commands
+            commands(self, bottom_row, [
+                ("حفظ", "save", self.btn_save_align),
+                ("تصدير النص", "download", self.btn_export_txt),
+                ("المحدّد", "edit_note", self.btn_apply_selected),
+                ("الصفحة", "format_paint", self.btn_apply_page),
+                ("الفصل", "menu_book", self.btn_apply_all),
+            ])
 
         self.hint_lbl = QLabel("")
         self.hint_lbl.setVisible(False)
@@ -22666,6 +22927,46 @@ class ResponsiveCluster(QWidget):
             self.c2.show()
 
 
+class InspectorControl:
+    """Synchronize views after a programmatic update with signals blocked."""
+    quick_sync = None
+
+    def blockSignals(self, block):
+        old = super().blockSignals(block)
+        if old and not block and self.quick_sync:
+            self.quick_sync()
+        return old
+
+
+class MetricSpin(InspectorControl, QSpinBox):
+    pass
+
+
+class InspectorCombo(InspectorControl, QComboBox):
+    pass
+
+
+class InspectorCheck(InspectorControl, QCheckBox):
+    pass
+
+
+class TransformButton(InspectorControl, QPushButton):
+    pass
+
+
+class OperationButton(QPushButton):
+    """Notify the quick controls when an action changes into a stop button."""
+    presentationChanged = pyqtSignal()
+
+    def setText(self, value):
+        super().setText(value)
+        self.presentationChanged.emit()
+
+    def setIcon(self, icon):
+        super().setIcon(icon)
+        self.presentationChanged.emit()
+
+
 class MutarrisApp(QMainWindow):
     """النافذة الرئيسية لبرنامج المُطَرِّس بلس"""
 
@@ -22796,6 +23097,10 @@ class MutarrisApp(QMainWindow):
         self._setup_ui()
         self._setup_shortcuts()
         self._apply_dark_theme()
+        self._update_check_worker = None
+        self._onboarding_overlay = None
+        if q_app.property("packagingTest"):
+            return
 
         # مراقبة الحافظة لجلب النصوص المنسوخة تلقائيًا
         QApplication.clipboard().dataChanged.connect(self.on_clipboard_changed)
@@ -22805,12 +23110,10 @@ class MutarrisApp(QMainWindow):
         self._load_startup_defaults()
 
         # فحص صامت للتحديثات بعد تشغيل البرنامج بوقت قصير
-        self._update_check_worker = None
         if updater is not None:
             QTimer.singleShot(3500, lambda: self.check_for_updates(manual=False))
 
         # تشغيل الجولة التعريفية تلقائيًّا في أول تشغيل فقط
-        self._onboarding_overlay = None
         if onboarding_tour is not None and not onboarding_tour.is_onboarding_seen():
             QTimer.singleShot(900, self._maybe_auto_start_onboarding_tour)
 
@@ -22837,7 +23140,8 @@ class MutarrisApp(QMainWindow):
         if qimg is None or qimg.isNull():
             return None
         ptr = qimg.constBits()
-        ptr.setsize(qimg.byteCount())
+        if not USE_QT6:
+            ptr.setsize(qimg.byteCount())
         return hashlib.blake2b(memoryview(ptr), digest_size=8).hexdigest()
 
     def save_session(self, immediate=False):
@@ -23217,7 +23521,10 @@ class MutarrisApp(QMainWindow):
     def _load_startup_defaults(self):
         """استعادة آخر جلسة عمل سابقة كان المستخدم يعمل عليها، دون تحميل أي ملفات أو نصوص تجريبية تلقائية"""
         if self.restore_session():
-            from PyQt5.QtCore import QTimer
+            if USE_QT6:
+                from PySide6.QtCore import QTimer
+            else:
+                from PyQt5.QtCore import QTimer
             QTimer.singleShot(250, self.fit_in_view)
             return
 
@@ -23228,14 +23535,26 @@ class MutarrisApp(QMainWindow):
         main_widget = QWidget()
         main_widget.setObjectName("centralWidget")
         self.setCentralWidget(main_widget)
-        main_layout = QHBoxLayout(main_widget)
-        main_layout.setContentsMargins(6, 6, 6, 6)
+        main_layout = QVBoxLayout(main_widget)
+        main_layout.setContentsMargins(8, 6, 8, 6)
         main_layout.setSpacing(6)
+        header = QFrame()
+        header.setObjectName("workspaceHeader")
+        header.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        header.setLayoutDirection(Qt.RightToLeft)
+        actions = QHBoxLayout(header)
+        actions.setContentsMargins(10, 4, 10, 4)
+        actions.setSpacing(6)
+        brand = QLabel("المُطَرِّس بلس")
+        brand.setObjectName("workspaceBrand")
+        actions.addWidget(brand)
+        actions.addSpacing(10)
+        main_layout.addWidget(header)
 
         outer_h_splitter = QSplitter(Qt.Horizontal)
         outer_h_splitter.setLayoutDirection(Qt.LeftToRight)
         outer_h_splitter.setChildrenCollapsible(False)
-        main_layout.addWidget(outer_h_splitter)
+        main_layout.addWidget(outer_h_splitter, 1)
         self.outer_h_splitter = outer_h_splitter
 
         self.outer_v_splitter = QSplitter(Qt.Vertical)
@@ -23256,14 +23575,14 @@ class MutarrisApp(QMainWindow):
         left_layout.setContentsMargins(5, 5, 5, 5)
         left_layout.setSpacing(5)
 
-        _lp_btn_ss = "QPushButton { font-size: 11px; padding: 2px 4px; }"
+        _lp_btn_ss = "QPushButton { font-size: 13px; padding: 2px 4px; }"
 
         file_btns = QHBoxLayout()
         file_btns.setSpacing(4)
         btn_add_files = QPushButton("إضافة صور")
         btn_add_files.setIcon(svg_icon("image-plus", "#e2e8f0", 13))
         btn_add_files.setIconSize(QSize(13, 13))
-        btn_add_files.setFixedHeight(26)
+        btn_add_files.setFixedHeight(32)
         btn_add_files.setMinimumWidth(34)
         btn_add_files.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         btn_add_files.setStyleSheet(_lp_btn_ss)
@@ -23274,7 +23593,7 @@ class MutarrisApp(QMainWindow):
         btn_add_folder = QPushButton("مجلد فصل")
         btn_add_folder.setIcon(svg_icon("folder", "#e2e8f0", 13))
         btn_add_folder.setIconSize(QSize(13, 13))
-        btn_add_folder.setFixedHeight(26)
+        btn_add_folder.setFixedHeight(32)
         btn_add_folder.setMinimumWidth(34)
         btn_add_folder.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         btn_add_folder.setStyleSheet(_lp_btn_ss)
@@ -23287,12 +23606,15 @@ class MutarrisApp(QMainWindow):
 
         file_btns.addWidget(btn_add_files, 1)
         file_btns.addWidget(btn_add_folder, 1)
+        pages_title = QLabel("الصفحات والفصول")
+        pages_title.setProperty("role", "section-title")
+        left_layout.addWidget(pages_title)
         left_layout.addLayout(file_btns)
 
         self.btn_open_manga_folder = QPushButton("مجلد مانغا")
         self.btn_open_manga_folder.setIcon(svg_icon("book-open", "#99f6e4", 13))
         self.btn_open_manga_folder.setIconSize(QSize(13, 13))
-        self.btn_open_manga_folder.setFixedHeight(26)
+        self.btn_open_manga_folder.setFixedHeight(32)
         self.btn_open_manga_folder.setMinimumWidth(34)
         self.btn_open_manga_folder.setStyleSheet(_lp_btn_ss)
         self.btn_open_manga_folder.setToolTip("فتح مجلد مانغا للتنقّل بين فصوله مع إبقاء كل فصل مستقلًّا تمامًا")
@@ -23316,7 +23638,7 @@ class MutarrisApp(QMainWindow):
             #activeChapterBar {
                 background-color: #16242b;
                 border: 1px solid #2a4a57;
-                border-radius: 5px;
+                border-radius: 9px;
             }
         """)
         ach_l = QHBoxLayout(self.active_chapter_bar)
@@ -23336,7 +23658,7 @@ class MutarrisApp(QMainWindow):
                 color: #90caf9;
                 border: 1px solid #2f5161;
                 border-radius: 4px;
-                font-size: 11px;
+                font-size: 13px;
                 font-weight: bold;
                 padding: 0 7px;
             }
@@ -23349,7 +23671,7 @@ class MutarrisApp(QMainWindow):
         self.btn_back_to_chapters.clicked.connect(self.show_chapters_browser)
 
         self.active_chapter_lbl = QLabel("")
-        self.active_chapter_lbl.setStyleSheet("color: #e0f2f1; font-size: 11px; font-weight: bold;")
+        self.active_chapter_lbl.setStyleSheet("color: #e0f2f1; font-size: 13px; font-weight: bold;")
         self.active_chapter_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.active_chapter_lbl.setMinimumWidth(0)
 
@@ -23417,7 +23739,7 @@ class MutarrisApp(QMainWindow):
             #chaptersHeaderBar {
                 background-color: #16202a;
                 border: 1px solid #2b3a4a;
-                border-radius: 5px;
+                border-radius: 9px;
             }
         """)
         ch_hdr_l = QHBoxLayout(chapters_hdr)
@@ -23498,7 +23820,7 @@ class MutarrisApp(QMainWindow):
         # تبويبات الأدوات
         self.tool_tabs = QTabWidget()
         self.tool_tabs.setElideMode(Qt.ElideNone)
-        self.tool_tabs.setUsesScrollButtons(False)
+        self.tool_tabs.setUsesScrollButtons(True)
         _tb_font = QFont(self.tool_tabs.tabBar().font())
         _tb_font.setPixelSize(11)
         _tb_font.setWeight(QFont.DemiBold)
@@ -23579,14 +23901,14 @@ class MutarrisApp(QMainWindow):
         bleach_row.setContentsMargins(0, 0, 0, 0)
         bleach_row.setSpacing(3)
 
-        self.btn_auto_detect = QPushButton("تبييض صفحة")
+        self.btn_auto_detect = OperationButton("تبييض صفحة")
         self.btn_auto_detect.setFixedHeight(24)
         self.btn_auto_detect.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.btn_auto_detect.setToolTip("كشف وتحديد فقاعات الصفحة المعروضة حاليًا (Ctrl+D)")
         set_widget_variant(self.btn_auto_detect, "teal")
         self.btn_auto_detect.clicked.connect(self.auto_detect_all_bubbles)
 
-        self.btn_confirm_batch = QPushButton()
+        self.btn_confirm_batch = OperationButton()
         self.btn_confirm_batch.setIcon(svg_icon("check", "#ffffff", 13))
         self.btn_confirm_batch.setIconSize(QSize(13, 13))
         self.btn_confirm_batch.setFixedSize(23, 24)
@@ -23595,7 +23917,7 @@ class MutarrisApp(QMainWindow):
         self.btn_confirm_batch.setEnabled(False)
         self.btn_confirm_batch.clicked.connect(self.confirm_batch_bleach)
 
-        self.btn_clear_preview = QPushButton()
+        self.btn_clear_preview = OperationButton()
         self.btn_clear_preview.setIcon(svg_icon("x", "#cbd5e1", 12))
         self.btn_clear_preview.setIconSize(QSize(12, 12))
         self.btn_clear_preview.setFixedSize(23, 24)
@@ -23604,14 +23926,14 @@ class MutarrisApp(QMainWindow):
         self.btn_clear_preview.setEnabled(False)
         self.btn_clear_preview.clicked.connect(lambda: self.clear_preview_bubbles(silent=False))
 
-        self.btn_detect_all_pages = QPushButton("تبييض الكل")
+        self.btn_detect_all_pages = OperationButton("تبييض الكل")
         self.btn_detect_all_pages.setFixedHeight(24)
         self.btn_detect_all_pages.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.btn_detect_all_pages.setToolTip("بدء كشف فقاعات كافة الصفحات في الخلفية بسلاسة دون تعطيل البرنامج (Ctrl+Shift+D)")
         set_widget_variant(self.btn_detect_all_pages, "primary")
         self.btn_detect_all_pages.clicked.connect(self.toggle_batch_detect_all_pages)
 
-        self.btn_confirm_all = QPushButton()
+        self.btn_confirm_all = OperationButton()
         self.btn_confirm_all.setIcon(svg_icon("check", "#ffffff", 13))
         self.btn_confirm_all.setIconSize(QSize(13, 13))
         self.btn_confirm_all.setFixedSize(23, 24)
@@ -23620,7 +23942,7 @@ class MutarrisApp(QMainWindow):
         self.btn_confirm_all.setEnabled(False)
         self.btn_confirm_all.clicked.connect(self.confirm_all_pages_bleach)
 
-        self.btn_clear_all_previews = QPushButton()
+        self.btn_clear_all_previews = OperationButton()
         self.btn_clear_all_previews.setIcon(svg_icon("x", "#cbd5e1", 12))
         self.btn_clear_all_previews.setIconSize(QSize(12, 12))
         self.btn_clear_all_previews.setFixedSize(23, 24)
@@ -23643,14 +23965,14 @@ class MutarrisApp(QMainWindow):
         inp_row.setContentsMargins(0, 0, 0, 0)
         inp_row.setSpacing(3)
 
-        self.btn_detect_inpaint_page = QPushButton("ترميم صفحة")
+        self.btn_detect_inpaint_page = OperationButton("ترميم صفحة")
         self.btn_detect_inpaint_page.setFixedHeight(24)
         self.btn_detect_inpaint_page.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.btn_detect_inpaint_page.setToolTip("كشف وتحديد كافة النصوص الحرة والمؤثرات خارج الفقاعات في هذه الصفحة وإظهار معاينتها البنفسجية")
         set_widget_variant(self.btn_detect_inpaint_page, "purple")
         self.btn_detect_inpaint_page.clicked.connect(self.detect_page_free_texts)
 
-        self.btn_confirm_inpaint_page = QPushButton()
+        self.btn_confirm_inpaint_page = OperationButton()
         self.btn_confirm_inpaint_page.setIcon(svg_icon("check", "#ffffff", 13))
         self.btn_confirm_inpaint_page.setIconSize(QSize(13, 13))
         self.btn_confirm_inpaint_page.setFixedSize(23, 24)
@@ -23659,7 +23981,7 @@ class MutarrisApp(QMainWindow):
         self.btn_confirm_inpaint_page.setEnabled(False)
         self.btn_confirm_inpaint_page.clicked.connect(self.confirm_page_inpaint)
 
-        self.btn_clear_inpaint_preview = QPushButton()
+        self.btn_clear_inpaint_preview = OperationButton()
         self.btn_clear_inpaint_preview.setIcon(svg_icon("x", "#cbd5e1", 12))
         self.btn_clear_inpaint_preview.setIconSize(QSize(12, 12))
         self.btn_clear_inpaint_preview.setFixedSize(23, 24)
@@ -23668,14 +23990,14 @@ class MutarrisApp(QMainWindow):
         self.btn_clear_inpaint_preview.setEnabled(False)
         self.btn_clear_inpaint_preview.clicked.connect(lambda: self.clear_inpaint_preview(silent=False))
 
-        self.btn_detect_inpaint_all = QPushButton("ترميم الكل")
+        self.btn_detect_inpaint_all = OperationButton("ترميم الكل")
         self.btn_detect_inpaint_all.setFixedHeight(24)
         self.btn_detect_inpaint_all.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.btn_detect_inpaint_all.setToolTip("بدء كشف النصوص الحرة والمؤثرات في كافة الصفحات بالخلفية دون تعطيل البرنامج")
         set_widget_variant(self.btn_detect_inpaint_all, "purple-dark")
         self.btn_detect_inpaint_all.clicked.connect(self.toggle_batch_detect_all_free_texts)
 
-        self.btn_confirm_inpaint_all = QPushButton()
+        self.btn_confirm_inpaint_all = OperationButton()
         self.btn_confirm_inpaint_all.setIcon(svg_icon("check", "#ffffff", 13))
         self.btn_confirm_inpaint_all.setIconSize(QSize(13, 13))
         self.btn_confirm_inpaint_all.setFixedSize(23, 24)
@@ -23684,7 +24006,7 @@ class MutarrisApp(QMainWindow):
         self.btn_confirm_inpaint_all.setEnabled(False)
         self.btn_confirm_inpaint_all.clicked.connect(self.toggle_batch_confirm_all_inpaint)
 
-        self.btn_clear_all_inpaint_previews = QPushButton()
+        self.btn_clear_all_inpaint_previews = OperationButton()
         self.btn_clear_all_inpaint_previews.setIcon(svg_icon("x", "#cbd5e1", 12))
         self.btn_clear_all_inpaint_previews.setIconSize(QSize(12, 12))
         self.btn_clear_all_inpaint_previews.setFixedSize(23, 24)
@@ -23735,7 +24057,7 @@ class MutarrisApp(QMainWindow):
         self.queue_status_lbl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.queue_status_lbl.setMinimumWidth(0)
 
-        btn_prev_text = QPushButton()
+        btn_prev_text = OperationButton()
         btn_prev_text.setIcon(svg_icon("chevron-right", "#cbd5e1", 13))
         btn_prev_text.setIconSize(QSize(13, 13))
         btn_prev_text.setFixedSize(24, 24)
@@ -23743,7 +24065,7 @@ class MutarrisApp(QMainWindow):
         set_widget_variant(btn_prev_text, "icon")
         btn_prev_text.clicked.connect(lambda: self.advance_queue(-1))
 
-        btn_next_text = QPushButton()
+        btn_next_text = OperationButton()
         btn_next_text.setIcon(svg_icon("chevron-left", "#cbd5e1", 13))
         btn_next_text.setIconSize(QSize(13, 13))
         btn_next_text.setFixedSize(24, 24)
@@ -23751,7 +24073,7 @@ class MutarrisApp(QMainWindow):
         set_widget_variant(btn_next_text, "icon")
         btn_next_text.clicked.connect(lambda: self.advance_queue(1))
 
-        btn_reset_queue = QPushButton()
+        btn_reset_queue = OperationButton()
         btn_reset_queue.setIcon(svg_icon("refresh", "#cbd5e1", 13))
         btn_reset_queue.setIconSize(QSize(13, 13))
         btn_reset_queue.setFixedSize(24, 24)
@@ -23788,7 +24110,7 @@ class MutarrisApp(QMainWindow):
         # سطر 3: استيراد + لصق + جدول الترجمة + تنسيق فوري في صف واحد مضغوط
         s_btns_row = QHBoxLayout()
         s_btns_row.setSpacing(3)
-        self.btn_import_script = QPushButton("استيراد")
+        self.btn_import_script = OperationButton("استيراد")
         self.btn_import_script.setIcon(svg_icon("file-text", "#ffffff", 12))
         self.btn_import_script.setIconSize(QSize(12, 12))
         self.btn_import_script.setFixedHeight(24)
@@ -23796,7 +24118,7 @@ class MutarrisApp(QMainWindow):
         self.btn_import_script.setToolTip("استيراد ملف نصي (.txt)، ملف ترجمة (.ass / .srt)، أو مشروع إنديزاين (.idml)")
         self.btn_import_script.clicked.connect(self.import_script_dialog)
 
-        self.btn_paste_script = QPushButton("لصق")
+        self.btn_paste_script = OperationButton("لصق")
         self.btn_paste_script.setIcon(svg_icon("clipboard", "#e2e8f0", 12))
         self.btn_paste_script.setIconSize(QSize(12, 12))
         self.btn_paste_script.setFixedHeight(24)
@@ -23804,7 +24126,7 @@ class MutarrisApp(QMainWindow):
         self.btn_paste_script.setToolTip("لصق نص ترجمة الفصل مباشرة من الحافظة مع الكشف التلقائي عن الصفحات")
         self.btn_paste_script.clicked.connect(self.paste_script_dialog)
 
-        self.btn_subtitle_align = QPushButton("جدول الترجمة")
+        self.btn_subtitle_align = OperationButton("جدول الترجمة")
         self.btn_subtitle_align.setIcon(svg_icon("sparkles", "#ffffff", 12))
         self.btn_subtitle_align.setIconSize(QSize(12, 12))
         self.btn_subtitle_align.setFixedHeight(24)
@@ -23814,7 +24136,7 @@ class MutarrisApp(QMainWindow):
         )
         self.btn_subtitle_align.clicked.connect(self.open_subtitle_alignment_dialog)
 
-        self.btn_typeset_current_page = QPushButton("تنسيق فوري")
+        self.btn_typeset_current_page = OperationButton("تنسيق فوري")
         self.btn_typeset_current_page.setIcon(svg_icon("bolt", "#ffffff", 12))
         self.btn_typeset_current_page.setIconSize(QSize(12, 12))
         self.btn_typeset_current_page.setFixedHeight(24)
@@ -23849,14 +24171,14 @@ class MutarrisApp(QMainWindow):
         bubbles_row.setContentsMargins(0, 0, 0, 0)
         bubbles_row.setSpacing(3)
 
-        self.btn_preview_typeset = QPushButton("ترقيم الفقاعات")
+        self.btn_preview_typeset = OperationButton("ترقيم الفقاعات")
         self.btn_preview_typeset.setFixedHeight(26)
         self.btn_preview_typeset.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         set_widget_variant(self.btn_preview_typeset, "primary")
         self.btn_preview_typeset.setToolTip("كشف وترقيم فقاعات هذه الصفحة (1، 2، 3...) للمعاينة والتعديل قبل التنفيذ")
         self.btn_preview_typeset.clicked.connect(self.detect_and_preview_current_page_typeset)
 
-        self.btn_confirm_typeset = QPushButton()
+        self.btn_confirm_typeset = OperationButton()
         self.btn_confirm_typeset.setIcon(svg_icon("check", "#ffffff", 14))
         self.btn_confirm_typeset.setIconSize(QSize(14, 14))
         self.btn_confirm_typeset.setFixedSize(24, 26)
@@ -23865,7 +24187,7 @@ class MutarrisApp(QMainWindow):
         self.btn_confirm_typeset.setToolTip("تطبيق النصوص والخطوط المعتمدة على فقاعات هذه الصفحة")
         self.btn_confirm_typeset.clicked.connect(self.confirm_current_page_typeset)
 
-        self.btn_clear_typeset_preview = QPushButton()
+        self.btn_clear_typeset_preview = OperationButton()
         self.btn_clear_typeset_preview.setIcon(svg_icon("x", "#cbd5e1", 13))
         self.btn_clear_typeset_preview.setIconSize(QSize(13, 13))
         self.btn_clear_typeset_preview.setFixedSize(24, 26)
@@ -23874,14 +24196,14 @@ class MutarrisApp(QMainWindow):
         self.btn_clear_typeset_preview.setToolTip("مسح شارات معاينة وترقيم الفقاعات من هذه الصفحة")
         self.btn_clear_typeset_preview.clicked.connect(self.on_clear_typeset_preview_clicked)
 
-        self.btn_detect_all_pages_typeset = QPushButton("ترقيم الكل")
+        self.btn_detect_all_pages_typeset = OperationButton("ترقيم الكل")
         self.btn_detect_all_pages_typeset.setFixedHeight(26)
         self.btn_detect_all_pages_typeset.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         set_widget_variant(self.btn_detect_all_pages_typeset, "purple")
         self.btn_detect_all_pages_typeset.setToolTip("كشف وترقيم فقاعات جميع الصفحات في الخلفية — تنقّل بين الصفحات وعدّل الترقيم ثم أكّد الجميع")
         self.btn_detect_all_pages_typeset.clicked.connect(self.detect_all_pages_typeset)
 
-        self.btn_confirm_all_pages_typeset = QPushButton()
+        self.btn_confirm_all_pages_typeset = OperationButton()
         self.btn_confirm_all_pages_typeset.setIcon(svg_icon("check", "#ffffff", 14))
         self.btn_confirm_all_pages_typeset.setIconSize(QSize(14, 14))
         self.btn_confirm_all_pages_typeset.setFixedSize(24, 26)
@@ -23890,7 +24212,7 @@ class MutarrisApp(QMainWindow):
         self.btn_confirm_all_pages_typeset.setToolTip("تطبيق كافة الترقيمات والخطوط المعتمدة على جميع الصفحات دفعة واحدة")
         self.btn_confirm_all_pages_typeset.clicked.connect(self.confirm_all_pages_typeset)
 
-        self.btn_clear_all_typeset_preview = QPushButton()
+        self.btn_clear_all_typeset_preview = OperationButton()
         self.btn_clear_all_typeset_preview.setIcon(svg_icon("x", "#cbd5e1", 13))
         self.btn_clear_all_typeset_preview.setIconSize(QSize(13, 13))
         self.btn_clear_all_typeset_preview.setFixedSize(24, 26)
@@ -23913,14 +24235,14 @@ class MutarrisApp(QMainWindow):
         ft_row.setContentsMargins(0, 0, 0, 0)
         ft_row.setSpacing(3)
 
-        self.btn_preview_free_texts = QPushButton("مؤثرات صفحة")
+        self.btn_preview_free_texts = OperationButton("مؤثرات صفحة")
         self.btn_preview_free_texts.setFixedHeight(26)
         self.btn_preview_free_texts.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.btn_preview_free_texts.setToolTip("كشف وترقيم النصوص الحرة والمؤثرات في هذه الصفحة كصناديق برتقالية مرقمة (1، 2، 3...) لتعديل الخطوط والأرقام")
         set_widget_variant(self.btn_preview_free_texts, "amber")
         self.btn_preview_free_texts.clicked.connect(self.detect_and_preview_free_texts_typeset)
 
-        self.btn_confirm_free_texts = QPushButton()
+        self.btn_confirm_free_texts = OperationButton()
         self.btn_confirm_free_texts.setIcon(svg_icon("check", "#ffffff", 14))
         self.btn_confirm_free_texts.setIconSize(QSize(14, 14))
         self.btn_confirm_free_texts.setFixedSize(24, 26)
@@ -23929,7 +24251,7 @@ class MutarrisApp(QMainWindow):
         set_widget_variant(self.btn_confirm_free_texts, "icon-success")
         self.btn_confirm_free_texts.clicked.connect(self.confirm_free_texts_typeset)
 
-        self.btn_clear_free_texts = QPushButton()
+        self.btn_clear_free_texts = OperationButton()
         self.btn_clear_free_texts.setIcon(svg_icon("x", "#cbd5e1", 13))
         self.btn_clear_free_texts.setIconSize(QSize(13, 13))
         self.btn_clear_free_texts.setFixedSize(24, 26)
@@ -23938,14 +24260,14 @@ class MutarrisApp(QMainWindow):
         set_widget_variant(self.btn_clear_free_texts, "icon-danger")
         self.btn_clear_free_texts.clicked.connect(lambda: self.clear_free_text_preview(record_undo=True, keep_cache=False))
 
-        self.btn_detect_all_free_texts_typeset = QPushButton("مؤثرات الكل")
+        self.btn_detect_all_free_texts_typeset = OperationButton("مؤثرات الكل")
         self.btn_detect_all_free_texts_typeset.setFixedHeight(26)
         self.btn_detect_all_free_texts_typeset.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.btn_detect_all_free_texts_typeset.setToolTip("كشف وترقيم النصوص الحرة والمؤثرات في جميع صفحات الفصل بالخلفية للمراجعة والتعديل ثم التأكيد")
         set_widget_variant(self.btn_detect_all_free_texts_typeset, "amber-dark")
         self.btn_detect_all_free_texts_typeset.clicked.connect(self.detect_all_pages_free_texts_typeset)
 
-        self.btn_confirm_all_free_texts_typeset = QPushButton()
+        self.btn_confirm_all_free_texts_typeset = OperationButton()
         self.btn_confirm_all_free_texts_typeset.setIcon(svg_icon("check", "#ffffff", 14))
         self.btn_confirm_all_free_texts_typeset.setIconSize(QSize(14, 14))
         self.btn_confirm_all_free_texts_typeset.setFixedSize(24, 26)
@@ -23954,7 +24276,7 @@ class MutarrisApp(QMainWindow):
         set_widget_variant(self.btn_confirm_all_free_texts_typeset, "icon-success")
         self.btn_confirm_all_free_texts_typeset.clicked.connect(self.confirm_all_pages_free_texts_typeset)
 
-        self.btn_clear_all_free_texts_preview = QPushButton()
+        self.btn_clear_all_free_texts_preview = OperationButton()
         self.btn_clear_all_free_texts_preview.setIcon(svg_icon("x", "#cbd5e1", 13))
         self.btn_clear_all_free_texts_preview.setIconSize(QSize(13, 13))
         self.btn_clear_all_free_texts_preview.setFixedSize(24, 26)
@@ -24021,7 +24343,7 @@ class MutarrisApp(QMainWindow):
         # السطر 1: نوع الخط وإدارته + أزرار المحاذاة الخمسة
         row1 = QHBoxLayout()
         row1.setSpacing(3)
-        self.font_combo = QComboBox()
+        self.font_combo = InspectorCombo()
         self.font_combo.setFixedHeight(24)
         self.font_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.font_combo.setMinimumContentsLength(8)
@@ -24030,7 +24352,7 @@ class MutarrisApp(QMainWindow):
         self.font_combo.currentTextChanged.connect(self.on_font_family_combo_changed)
         row1.addWidget(self.font_combo, 1)
 
-        self.btn_manage_fonts = QPushButton()
+        self.btn_manage_fonts = TransformButton()
         self.btn_manage_fonts.setIcon(svg_icon("settings", "#cbd5e1", 13))
         self.btn_manage_fonts.setIconSize(QSize(13, 13))
         self.btn_manage_fonts.setFixedSize(24, 24)
@@ -24042,7 +24364,7 @@ class MutarrisApp(QMainWindow):
         self.align_group = QButtonGroup(self)
         self.align_group.setExclusive(True)
 
-        self.align_btn_right = QPushButton()
+        self.align_btn_right = TransformButton()
         self.align_btn_right.setIcon(make_align_icon("right"))
         self.align_btn_right.setIconSize(QSize(13, 13))
         self.align_btn_right.setFixedSize(22, 24)
@@ -24051,7 +24373,7 @@ class MutarrisApp(QMainWindow):
         set_widget_variant(self.align_btn_right, "toggle")
         self.align_btn_right.clicked.connect(lambda: self.set_alignment(Qt.AlignRight))
 
-        self.align_btn_center = QPushButton()
+        self.align_btn_center = TransformButton()
         self.align_btn_center.setIcon(make_align_icon("center"))
         self.align_btn_center.setIconSize(QSize(13, 13))
         self.align_btn_center.setFixedSize(22, 24)
@@ -24061,7 +24383,7 @@ class MutarrisApp(QMainWindow):
         set_widget_variant(self.align_btn_center, "toggle")
         self.align_btn_center.clicked.connect(lambda: self.set_alignment(Qt.AlignCenter))
 
-        self.align_btn_justify = QPushButton()
+        self.align_btn_justify = TransformButton()
         self.align_btn_justify.setIcon(make_align_icon("justify"))
         self.align_btn_justify.setIconSize(QSize(13, 13))
         self.align_btn_justify.setFixedSize(22, 24)
@@ -24070,7 +24392,7 @@ class MutarrisApp(QMainWindow):
         set_widget_variant(self.align_btn_justify, "toggle")
         self.align_btn_justify.clicked.connect(lambda: self.set_alignment(Qt.AlignJustify, justify_all=False))
 
-        self.align_btn_justify_all = QPushButton()
+        self.align_btn_justify_all = TransformButton()
         self.align_btn_justify_all.setIcon(make_align_icon("justify_all"))
         self.align_btn_justify_all.setIconSize(QSize(13, 13))
         self.align_btn_justify_all.setFixedSize(22, 24)
@@ -24079,7 +24401,7 @@ class MutarrisApp(QMainWindow):
         set_widget_variant(self.align_btn_justify_all, "toggle")
         self.align_btn_justify_all.clicked.connect(lambda: self.set_alignment(Qt.AlignJustify, justify_all=True))
 
-        self.align_btn_left = QPushButton()
+        self.align_btn_left = TransformButton()
         self.align_btn_left.setIcon(make_align_icon("left"))
         self.align_btn_left.setIconSize(QSize(13, 13))
         self.align_btn_left.setFixedSize(22, 24)
@@ -24100,9 +24422,10 @@ class MutarrisApp(QMainWindow):
 
         lbl_aa = QLabel("Aa")
         lbl_aa.setProperty("role", "section-title")
-        row2.addWidget(lbl_aa)
+        if not USE_QT6:
+            row2.addWidget(lbl_aa)
 
-        self.font_size_spin = QSpinBox()
+        self.font_size_spin = MetricSpin()
         self.font_size_spin.setRange(1, 999)
         self.font_size_spin.setValue(32)
         configure_spinbox(self.font_size_spin, min_w=52, height=22)
@@ -24111,7 +24434,7 @@ class MutarrisApp(QMainWindow):
         self.font_size_spin.valueChanged.connect(self.on_font_setting_changed)
         row2.addWidget(self.font_size_spin)
 
-        self.btn_bold = QPushButton("B")
+        self.btn_bold = TransformButton("B")
         self.btn_bold.setCheckable(True)
         self.btn_bold.setChecked(True)
         self.btn_bold.setFixedSize(22, 22)
@@ -24120,7 +24443,7 @@ class MutarrisApp(QMainWindow):
         self.btn_bold.toggled.connect(self.on_font_setting_changed)
         row2.addWidget(self.btn_bold)
 
-        self.btn_italic = QPushButton("I")
+        self.btn_italic = TransformButton("I")
         self.btn_italic.setCheckable(True)
         self.btn_italic.setFixedSize(22, 22)
         f_it = self.btn_italic.font()
@@ -24133,13 +24456,13 @@ class MutarrisApp(QMainWindow):
 
         row2.addSpacing(2)
 
-        self.auto_fit_cb = QCheckBox("تلقائي")
+        self.auto_fit_cb = InspectorCheck("تلقائي")
         self.auto_fit_cb.setChecked(True)
         self.auto_fit_cb.setToolTip("حساب حجم الخط تلقائيًّا لملء قلب الفقاعة بشكل متناسق")
         self.auto_fit_cb.toggled.connect(self.on_font_setting_changed)
         row2.addWidget(self.auto_fit_cb)
 
-        self.barrel_fit_cb = QCheckBox("بيضاوي")
+        self.barrel_fit_cb = InspectorCheck("بيضاوي")
         self.barrel_fit_cb.setChecked(True)
         self.barrel_fit_cb.setToolTip("تنسيق الأسطر تلقائيًّا على شكل دائري/بيضاوي للفقاعات الدائرية")
         self.barrel_fit_cb.toggled.connect(self.on_font_setting_changed)
@@ -24149,7 +24472,7 @@ class MutarrisApp(QMainWindow):
 
         row2.addStretch()
 
-        self.btn_text_color = QPushButton("لون")
+        self.btn_text_color = TransformButton("لون")
         self.btn_text_color.setIcon(svg_icon("palette", "#e2e8f0", 12))
         self.btn_text_color.setIconSize(QSize(12, 12))
         self.btn_text_color.setFixedHeight(22)
@@ -24179,32 +24502,37 @@ class MutarrisApp(QMainWindow):
             lbl = QLabel(lbl_text)
             lbl.setProperty("role", "muted")
             lbl.setToolTip(tooltip)
+            if USE_QT6:
+                lbl.hide()
+                lbl.setParent(ed_box)
+                spin.setParent(ed_box)
+                return
             base_c = col_pair * 2
             metrics_grid.addWidget(lbl, row_i, base_c, Qt.AlignRight | Qt.AlignVCenter)
             metrics_grid.addWidget(spin, row_i, base_c + 1)
 
-        self.line_spacing_spin = QSpinBox()
+        self.line_spacing_spin = MetricSpin()
         _setup_metric(0, 0, "أسطر", self.line_spacing_spin, 40, 220, 75, 5, "%", "تباعد الأسطر", w=56)
 
-        self.letter_spacing_spin = QSpinBox()
+        self.letter_spacing_spin = MetricSpin()
         _setup_metric(0, 1, "حروف", self.letter_spacing_spin, -10, 30, 0, 1, "px", "تباعد الحروف", w=56)
 
-        self.text_width_spin = QSpinBox()
+        self.text_width_spin = MetricSpin()
         _setup_metric(0, 2, "مربع", self.text_width_spin, 40, 1200, 150, 5, "px", "عرض مربع النص", w=60)
 
-        self.rotation_spin = QSpinBox()
+        self.rotation_spin = MetricSpin()
         _setup_metric(0, 3, "دور", self.rotation_spin, -180, 180, 0, 1, "°", "تدوير النص", w=52)
 
-        self.stretch_spin = QSpinBox()
+        self.stretch_spin = MetricSpin()
         _setup_metric(1, 0, "عرض", self.stretch_spin, 50, 150, 100, 5, "%", "تمدد الخط أو تكثيفه أفقيًّا", w=56)
 
-        self.v_stretch_spin = QSpinBox()
+        self.v_stretch_spin = MetricSpin()
         _setup_metric(1, 1, "مطّ", self.v_stretch_spin, 50, 250, 100, 5, "%", "المطّ العمودي للكلام", w=56)
 
-        self.skew_x_spin = QSpinBox()
+        self.skew_x_spin = MetricSpin()
         _setup_metric(1, 2, "ميلX", self.skew_x_spin, -60, 60, 0, 1, "°", "إمالة النص أفقيًّا للشاشات والأسطح المائلة", w=52)
 
-        self.skew_y_spin = QSpinBox()
+        self.skew_y_spin = MetricSpin()
         _setup_metric(1, 3, "ميلY", self.skew_y_spin, -60, 60, 0, 1, "°", "إمالة النص عموديًّا لمطابقة زاوية المنظور", w=52)
 
         metrics_row_wrap = QHBoxLayout()
@@ -24218,7 +24546,7 @@ class MutarrisApp(QMainWindow):
         row_adv_transform.setContentsMargins(0, 0, 0, 0)
         row_adv_transform.setSpacing(3)
 
-        self.btn_perspective_mode = QPushButton("منظور حر")
+        self.btn_perspective_mode = TransformButton("منظور حر")
         self.btn_perspective_mode.setCheckable(True)
         self.btn_perspective_mode.setFixedHeight(22)
         set_widget_variant(self.btn_perspective_mode, "toggle")
@@ -24226,7 +24554,7 @@ class MutarrisApp(QMainWindow):
         self.btn_perspective_mode.toggled.connect(self.toggle_text_perspective_mode)
         row_adv_transform.addWidget(self.btn_perspective_mode, 1)
 
-        self.btn_clip_mask = QPushButton("قناع قصّ")
+        self.btn_clip_mask = TransformButton("قناع قصّ")
         self.btn_clip_mask.setCheckable(True)
         self.btn_clip_mask.setFixedHeight(22)
         set_widget_variant(self.btn_clip_mask, "toggle")
@@ -24234,7 +24562,7 @@ class MutarrisApp(QMainWindow):
         self.btn_clip_mask.toggled.connect(self.toggle_text_clip_mask_editor)
         row_adv_transform.addWidget(self.btn_clip_mask, 1)
 
-        self.btn_clip_mask_invert = QPushButton("عكس القناع")
+        self.btn_clip_mask_invert = TransformButton("عكس القناع")
         self.btn_clip_mask_invert.setCheckable(True)
         self.btn_clip_mask_invert.setFixedHeight(22)
         set_widget_variant(self.btn_clip_mask_invert, "toggle")
@@ -24242,7 +24570,7 @@ class MutarrisApp(QMainWindow):
         self.btn_clip_mask_invert.toggled.connect(self.toggle_text_clip_mask_invert)
         row_adv_transform.addWidget(self.btn_clip_mask_invert, 1)
 
-        self.btn_reset_transform_mask = QPushButton()
+        self.btn_reset_transform_mask = TransformButton()
         self.btn_reset_transform_mask.setIcon(svg_icon("rotate-ccw", "#cbd5e1", 12))
         self.btn_reset_transform_mask.setIconSize(QSize(12, 12))
         self.btn_reset_transform_mask.setFixedSize(22, 22)
@@ -24258,7 +24586,7 @@ class MutarrisApp(QMainWindow):
         row_warp.setContentsMargins(0, 0, 0, 0)
         row_warp.setSpacing(3)
 
-        self.warp_style_combo = QComboBox()
+        self.warp_style_combo = InspectorCombo()
         self.warp_style_combo.setFixedHeight(22)
         self.warp_style_combo.setMinimumWidth(84)
         self.warp_style_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -24270,7 +24598,7 @@ class MutarrisApp(QMainWindow):
         row_warp.addWidget(self.warp_style_combo, 2)
 
         def _make_warp_spin(prefix, tip):
-            sp = QSpinBox()
+            sp = MetricSpin()
             sp.setRange(-100, 100)
             sp.setValue(0)
             sp.setSuffix("%")
@@ -24295,13 +24623,13 @@ class MutarrisApp(QMainWindow):
         row5.setContentsMargins(0, 0, 0, 0)
         row5.setSpacing(3)
 
-        self.stroke_cb = QCheckBox("حد")
+        self.stroke_cb = InspectorCheck("حد")
         self.stroke_cb.setChecked(False)
         self.stroke_cb.setToolTip("تفعيل الحدّ الأول")
         self.stroke_cb.toggled.connect(self.on_font_setting_changed)
         row5.addWidget(self.stroke_cb)
 
-        self.stroke_spin = QSpinBox()
+        self.stroke_spin = MetricSpin()
         self.stroke_spin.setRange(1, 40)
         self.stroke_spin.setValue(2)
         self.stroke_spin.setSuffix("px")
@@ -24310,14 +24638,14 @@ class MutarrisApp(QMainWindow):
         self.stroke_spin.valueChanged.connect(self.on_font_setting_changed)
         row5.addWidget(self.stroke_spin)
 
-        self.btn_stroke_color = QPushButton()
+        self.btn_stroke_color = TransformButton()
         self.btn_stroke_color.setFixedSize(18, 22)
         style_color_swatch(self.btn_stroke_color, self.current_stroke_color)
         self.btn_stroke_color.setToolTip("لون الحدّ الأول")
         self.btn_stroke_color.clicked.connect(self.choose_stroke_color)
         row5.addWidget(self.btn_stroke_color)
 
-        self.stroke_pos_combo = QComboBox()
+        self.stroke_pos_combo = InspectorCombo()
         self.stroke_pos_combo.setFixedWidth(88)
         self.stroke_pos_combo.setFixedHeight(22)
         self.stroke_pos_combo.addItem("خارجي", "outside")
@@ -24330,13 +24658,13 @@ class MutarrisApp(QMainWindow):
 
         row5.addSpacing(2)
 
-        self.stroke2_cb = QCheckBox("2")
+        self.stroke2_cb = InspectorCheck("2")
         self.stroke2_cb.setChecked(False)
         self.stroke2_cb.setToolTip("تفعيل الحدّ الثاني الخارجي")
         self.stroke2_cb.toggled.connect(self.on_font_setting_changed)
         row5.addWidget(self.stroke2_cb)
 
-        self.stroke2_spin = QSpinBox()
+        self.stroke2_spin = MetricSpin()
         self.stroke2_spin.setRange(1, 40)
         self.stroke2_spin.setValue(3)
         self.stroke2_spin.setSuffix("px")
@@ -24346,7 +24674,7 @@ class MutarrisApp(QMainWindow):
         self.stroke2_spin.valueChanged.connect(self.on_font_setting_changed)
         row5.addWidget(self.stroke2_spin)
 
-        self.btn_stroke2_color = QPushButton()
+        self.btn_stroke2_color = TransformButton()
         self.btn_stroke2_color.setFixedSize(18, 22)
         style_color_swatch(self.btn_stroke2_color, self.current_stroke2_color)
         self.btn_stroke2_color.setToolTip("لون الحدّ الثاني")
@@ -24368,7 +24696,7 @@ class MutarrisApp(QMainWindow):
         self._recent_color_btns = []
         for _rc_i in range(9):
             rc_btn = QPushButton()
-            rc_btn.setFixedSize(18, 18)
+            rc_btn.setFixedSize(24 if USE_QT6 else 18, 24 if USE_QT6 else 18)
             rc_btn.setCursor(Qt.PointingHandCursor)
             rc_btn.setContextMenuPolicy(Qt.CustomContextMenu)
             rc_btn.clicked.connect(lambda _=False, idx=_rc_i: self._on_recent_swatch_clicked(idx, is_stroke=False))
@@ -24391,7 +24719,7 @@ class MutarrisApp(QMainWindow):
         opt_ed.setAlignment(Qt.AlignRight | Qt.AlignAbsolute)
         opt_ed.setTextDirection(Qt.RightToLeft)
         self.selected_text_edit.document().setDefaultTextOption(opt_ed)
-        ui_ed_font = QFont("Noto Sans Arabic UI")
+        ui_ed_font = QFont("Tajawal")
         ui_ed_font.setPixelSize(13)
         self.selected_text_edit.setFont(ui_ed_font)
         self.selected_text_edit.document().setDefaultFont(ui_ed_font)
@@ -24457,14 +24785,14 @@ class MutarrisApp(QMainWindow):
         self.btn_apply_format.clicked.connect(self.apply_copied_formatting_to_selected)
         row_text_actions.addWidget(self.btn_apply_format)
 
-        btn_delete_text = QPushButton("")
-        btn_delete_text.setIcon(svg_icon("trash", "#fca5a5", 13))
-        btn_delete_text.setIconSize(QSize(13, 13))
-        btn_delete_text.setFixedSize(28, 24)
-        btn_delete_text.setToolTip("حذف النص المحدد (أو اضغط زر Delete)")
-        set_widget_variant(btn_delete_text, "danger-ghost")
-        btn_delete_text.clicked.connect(self.delete_selected_text)
-        row_text_actions.addWidget(btn_delete_text)
+        self.btn_delete_text = QPushButton("")
+        self.btn_delete_text.setIcon(svg_icon("trash", "#fca5a5", 13))
+        self.btn_delete_text.setIconSize(QSize(13, 13))
+        self.btn_delete_text.setFixedSize(28, 24)
+        self.btn_delete_text.setToolTip("حذف النص المحدد (أو اضغط زر Delete)")
+        set_widget_variant(self.btn_delete_text, "danger-ghost")
+        self.btn_delete_text.clicked.connect(self.delete_selected_text)
+        row_text_actions.addWidget(self.btn_delete_text)
 
         ed_layout.addLayout(row_text_actions)
 
@@ -24478,9 +24806,9 @@ class MutarrisApp(QMainWindow):
         wm_row.setContentsMargins(6, 4, 6, 4)
         wm_row.setSpacing(3)
 
-        wm_title_lbl = QLabel("الشعار:")
-        wm_title_lbl.setProperty("role", "section-title")
-        wm_row.addWidget(wm_title_lbl)
+        self.wm_title_lbl = QLabel("الشعار:")
+        self.wm_title_lbl.setProperty("role", "section-title")
+        wm_row.addWidget(self.wm_title_lbl)
 
         self.btn_apply_wm_page = QPushButton("بالصفحة")
         self.btn_apply_wm_page.setFixedHeight(23)
@@ -24659,9 +24987,9 @@ class MutarrisApp(QMainWindow):
                 background-color: #1f2432;
                 color: #cbd5e1;
                 border: 1px solid #374151;
-                border-radius: 5px;
+                border-radius: 9px;
                 padding: 0px 10px;
-                font-size: 11px;
+                font-size: 13px;
                 font-weight: 600;
             }
             QPushButton:hover { border-color: #67e8f9; color: #f1f5f9; }
@@ -24696,7 +25024,7 @@ class MutarrisApp(QMainWindow):
         self.btn_adv_team_pack.clicked.connect(self.open_team_pack_dialog)
         at_layout.addWidget(self.btn_adv_team_pack)
 
-        cur_ver_lbl = updater.get_current_version() if updater is not None else "1.0.11"
+        cur_ver_lbl = updater.get_current_version() if updater is not None else "1.1.0"
         self.btn_adv_check_updates = QPushButton("التحقق من التحديثات")
         self.btn_adv_check_updates.setIcon(svg_icon("download", "#86efac", 13))
         self.btn_adv_check_updates.setIconSize(QSize(13, 13))
@@ -24734,7 +25062,7 @@ class MutarrisApp(QMainWindow):
 
         self.lbl_api_cfg_summary = QLabel("")
         self.lbl_api_cfg_summary.setWordWrap(True)
-        self.lbl_api_cfg_summary.setStyleSheet("color: #90a4ae; font-size: 11px;")
+        self.lbl_api_cfg_summary.setStyleSheet("color: #90a4ae; font-size: 13px;")
         api_c_layout.addWidget(self.lbl_api_cfg_summary)
 
         self.btn_open_api_cfg_tab3 = QPushButton("إعدادات API الترجمة...")
@@ -24769,6 +25097,50 @@ class MutarrisApp(QMainWindow):
 
         self.tool_tabs.addTab(typesetter_scroll, "التبييض والتنسيق")
         self.tool_tabs.addTab(settings_scroll, "الأدوات المتقدمة")
+        self.tool_tabs.tabBar().setExpanding(True)
+
+        focus = QPushButton("وضع التركيز")
+        focus.setObjectName("focusMode")
+        focus.setCheckable(True)
+        focus.setIcon(svg_icon("crosshair", "#32185b", 18))
+        QShortcut(QKeySequence("Ctrl+Shift+F12"), self, focus.click)
+        focus.setToolTip("إخفاء اللوحتين الجانبيتين أو إظهارهما (Ctrl+Shift+F12)")
+
+        def toggle_focus(active):
+            left_panel.setVisible(not active)
+            right_panel.setVisible(not active)
+            focus.setText("إظهار اللوحات" if active else "وضع التركيز")
+
+        focus.toggled.connect(toggle_focus)
+
+        def jump_to(page, section):
+            focus.setChecked(False)
+            self.tool_tabs.setCurrentWidget(page)
+            # Wait for the splitter and scroll viewport to settle after switching.
+            def reveal():
+                top = 0 if USE_QT6 else section.mapTo(page.widget(), QPoint(0, 0)).y()
+                page.verticalScrollBar().setValue(top)
+            QTimer.singleShot(0, reveal)
+
+        destinations = []
+        for label, icon, page, section in (
+            ("التبييض", "brush", typesetter_scroll, bleach_hub_box),
+            ("النصوص", "file-text", typesetter_scroll, queue_box),
+            ("التنسيق", "palette", typesetter_scroll, ed_box),
+            ("المراجعة", "file-check", settings_scroll, adv_tools_box),
+            ("الترجمة", "scan-text", settings_scroll, api_cfg_box),
+            ("الخطوط", "type", settings_scroll, font_prof_box),
+        ):
+            jump = QPushButton(label)
+            jump.setProperty("navigation", True)
+            jump.setIcon(svg_icon(icon, "#dbbfff", 17))
+            jump.setIconSize(QSize(17, 17))
+            jump.clicked.connect(lambda _, p=page, w=section: jump_to(p, w))
+            actions.addWidget(jump)
+            destinations.append(jump)
+        actions.addStretch()
+        actions.addWidget(focus)
+
         self.tool_tabs.setCurrentIndex(0)
         right_layout.addWidget(self.tool_tabs, 1)
 
@@ -24781,7 +25153,7 @@ class MutarrisApp(QMainWindow):
         self.btn_save_project = QPushButton("حفظ المشروع")
         self.btn_save_project.setIcon(svg_icon("save", "#ffffff", 13))
         self.btn_save_project.setIconSize(QSize(13, 13))
-        self.btn_save_project.setFixedHeight(28)
+        self.btn_save_project.setFixedHeight(34)
         self.btn_save_project.setToolTip("حفظ نصوص وطبقات الفصل في ملف مشروع قابل للتعديل لاحقًا (project.mutarris) — اختصار (Ctrl+S)")
         set_widget_variant(self.btn_save_project, "save-main")
         self.btn_save_project.clicked.connect(lambda: self.save_current_project(show_msg=True))
@@ -24789,7 +25161,7 @@ class MutarrisApp(QMainWindow):
         self.btn_save = QPushButton("تصدير الصور")
         self.btn_save.setIcon(svg_icon("export", "#86efac", 12))
         self.btn_save.setIconSize(QSize(12, 12))
-        self.btn_save.setFixedHeight(28)
+        self.btn_save.setFixedHeight(34)
         self.btn_save.setToolTip("تصدير الصور المنسقة (Ctrl+Shift+S) — اختيار الصيغة (PNG / JPEG / WebP) وتنظيم مجلد التصدير")
         set_widget_variant(self.btn_save, "export-img")
         self.btn_save.clicked.connect(self.save_all_images)
@@ -24797,7 +25169,7 @@ class MutarrisApp(QMainWindow):
         self.btn_export_psd = QPushButton("تصدير PSD")
         self.btn_export_psd.setIcon(svg_icon("layers", "#d8b4fe", 12))
         self.btn_export_psd.setIconSize(QSize(12, 12))
-        self.btn_export_psd.setFixedHeight(28)
+        self.btn_export_psd.setFixedHeight(34)
         self.btn_export_psd.setToolTip("تصدير صفحات الفصل كملفات فوتوشوب PSD بطبقات نصوص حرة ومستقلة")
         set_widget_variant(self.btn_export_psd, "export-psd")
         self.btn_export_psd.clicked.connect(self.export_to_psd_dialog)
@@ -24820,7 +25192,7 @@ class MutarrisApp(QMainWindow):
         canvas_toolbar_widget = FlowContainerWidget()
         canvas_toolbar_widget.setObjectName("canvas_toolbar")
         canvas_toolbar_widget.setLayoutDirection(Qt.LeftToRight)
-        view_tools = FlowLayout(canvas_toolbar_widget, margin=2, h_spacing=3, v_spacing=3)
+        view_tools = FlowLayout(canvas_toolbar_widget, margin=6, h_spacing=5, v_spacing=4)
 
         # زر سهم البداية (بنفس تصميم سهم أحجام الفرشاة) لطيّ/توسيع الأدوات الإضافية في نفس السطر
         self.btn_toggle_basic_tools = QPushButton()
@@ -24831,7 +25203,7 @@ class MutarrisApp(QMainWindow):
         self.btn_toggle_basic_tools.setIconSize(QSize(13, 13))
         self.btn_toggle_basic_tools.setToolTip("إظهار أو إخفاء الأدوات الإضافية في بداية الشريط العلوي")
         self.btn_toggle_basic_tools.setStyleSheet("""
-            QPushButton { background-color: #212930; border: 1px solid #4a5560; border-radius: 5px; padding: 0; }
+            QPushButton { background-color: #212930; border: 1px solid #4a5560; border-radius: 9px; padding: 0; }
             QPushButton:hover { background-color: #2f3a44; border-color: #ffb74d; }
             QPushButton:checked { background-color: #4e342e; border-color: #ffe082; }
         """)
@@ -24849,27 +25221,19 @@ class MutarrisApp(QMainWindow):
         self.btn_undo_canvas = QPushButton()
         self.btn_undo_canvas.setIcon(create_custom_tool_icon("undo", "^Z", QSize(36, 24), "#90caf9"))
         self.btn_undo_canvas.setIconSize(QSize(36, 24))
-        self.btn_undo_canvas.setFixedSize(40, 30)
+        self.btn_undo_canvas.setFixedSize(48, 36)
         self.btn_undo_canvas.setEnabled(False)
         self.btn_undo_canvas.setToolTip("تراجع عن آخر عملية (Ctrl+Z)")
-        self.btn_undo_canvas.setStyleSheet("""
-            QPushButton { background-color: #252833; border-radius: 5px; padding: 0; border: 1px solid #3f4454; }
-            QPushButton:hover { background-color: #363b4b; border-color: #64b5f6; }
-            QPushButton:disabled { background-color: #1c1e25; border-color: #2a2d36; }
-        """)
+        self.btn_undo_canvas.setProperty("canvasTool", True)
         self.btn_undo_canvas.clicked.connect(self.undo_last_action)
 
         self.btn_redo_canvas = QPushButton()
         self.btn_redo_canvas.setIcon(create_custom_tool_icon("redo", "^Y", QSize(36, 24), "#90caf9"))
         self.btn_redo_canvas.setIconSize(QSize(36, 24))
-        self.btn_redo_canvas.setFixedSize(40, 30)
+        self.btn_redo_canvas.setFixedSize(48, 36)
         self.btn_redo_canvas.setEnabled(False)
         self.btn_redo_canvas.setToolTip("إعادة / تقدم للعملية المتراجع عنها (Ctrl+Y / Ctrl+Shift+Z)")
-        self.btn_redo_canvas.setStyleSheet("""
-            QPushButton { background-color: #252833; border-radius: 5px; padding: 0; border: 1px solid #3f4454; }
-            QPushButton:hover { background-color: #363b4b; border-color: #64b5f6; }
-            QPushButton:disabled { background-color: #1c1e25; border-color: #2a2d36; }
-        """)
+        self.btn_redo_canvas.setProperty("canvasTool", True)
         self.btn_redo_canvas.clicked.connect(self.redo_last_action)
 
         undo_grp_l.addWidget(self.btn_undo_canvas)
@@ -24883,7 +25247,7 @@ class MutarrisApp(QMainWindow):
         zoom_grp_l.setSpacing(3)
 
         zoom_btn_ss = """
-            QPushButton { background-color: #252833; border: 1px solid #3f4454; border-radius: 5px; padding: 0; }
+            QPushButton { background-color: #252833; border: 1px solid #3f4454; border-radius: 9px; padding: 0; }
             QPushButton:hover { background-color: #363b4b; border-color: #80deea; }
             QPushButton:pressed { background-color: #2c3e50; }
         """
@@ -24945,52 +25309,36 @@ class MutarrisApp(QMainWindow):
         self.btn_select_canvas.setChecked(True)
         self.btn_select_canvas.setIcon(create_custom_tool_icon("select", "V", QSize(36, 24), "#90caf9"))
         self.btn_select_canvas.setIconSize(QSize(36, 24))
-        self.btn_select_canvas.setFixedSize(36, 30)
+        self.btn_select_canvas.setFixedSize(44, 36)
         self.btn_select_canvas.setToolTip("أداة التحديد والمؤشر الافتراضي (V / ر / Esc)")
-        self.btn_select_canvas.setStyleSheet("""
-            QPushButton { background-color: #252833; border: 1px solid #3f4454; border-radius: 5px; padding: 0; }
-            QPushButton:hover { background-color: #363b4b; border-color: #90caf9; }
-            QPushButton:checked { background-color: #1565c0; border: 1.5px solid #64b5f6; }
-        """)
+        self.btn_select_canvas.setProperty("canvasTool", True)
         self.btn_select_canvas.clicked.connect(lambda _=False: self.view.set_select_mode())
 
         self.btn_pan_canvas = QPushButton()
         self.btn_pan_canvas.setCheckable(True)
         self.btn_pan_canvas.setIcon(create_custom_tool_icon("pan", "H", QSize(36, 24), "#ffcc80"))
         self.btn_pan_canvas.setIconSize(QSize(36, 24))
-        self.btn_pan_canvas.setFixedSize(36, 30)
+        self.btn_pan_canvas.setFixedSize(44, 36)
         self.btn_pan_canvas.setToolTip("أداة اليد لتحريك الصفحة وسحبها (H / أ، أو الاستمرار بالضغط على Space)")
-        self.btn_pan_canvas.setStyleSheet("""
-            QPushButton { background-color: #252833; border: 1px solid #4e3b2b; border-radius: 5px; padding: 0; }
-            QPushButton:hover { background-color: #3f3328; border-color: #ffb74d; }
-            QPushButton:checked { background-color: #ef6c00; border: 1.5px solid #ffe082; }
-        """)
+        self.btn_pan_canvas.setProperty("canvasTool", True)
         self.btn_pan_canvas.toggled.connect(lambda chk: self.view.set_pan_mode(chk))
 
         self.btn_compare_canvas = QPushButton()
         self.btn_compare_canvas.setCheckable(True)
         self.btn_compare_canvas.setIcon(create_custom_tool_icon("compare", "C", QSize(36, 24), "#80deea"))
         self.btn_compare_canvas.setIconSize(QSize(36, 24))
-        self.btn_compare_canvas.setFixedSize(36, 30)
+        self.btn_compare_canvas.setFixedSize(44, 36)
         self.btn_compare_canvas.setToolTip("أداة الخط الفاصل (قبل / بعد) (C / ؤ): اسحب يمينًا ويسارًا للمقارنة بين الصفحة الخام وبعد التعديلات (نقر مزدوج للتوسيط)")
-        self.btn_compare_canvas.setStyleSheet("""
-            QPushButton { background-color: #1f2b30; border: 1px solid #2e5a66; border-radius: 5px; padding: 0; }
-            QPushButton:hover { background-color: #27414a; border-color: #00e5ff; }
-            QPushButton:checked { background-color: #00838f; border: 1.5px solid #84ffff; }
-        """)
+        self.btn_compare_canvas.setProperty("canvasTool", True)
         self.btn_compare_canvas.toggled.connect(lambda chk: self.view.set_compare_mode(chk))
 
         self.btn_show_original_canvas = QPushButton()
         self.btn_show_original_canvas.setCheckable(True)
         self.btn_show_original_canvas.setIcon(create_custom_tool_icon("show_original", "O", QSize(36, 24), "#a5f3fc"))
         self.btn_show_original_canvas.setIconSize(QSize(36, 24))
-        self.btn_show_original_canvas.setFixedSize(36, 30)
+        self.btn_show_original_canvas.setFixedSize(44, 36)
         self.btn_show_original_canvas.setToolTip("إخفاء النصوص والتنسيقات وعرض الصفحة الأصلية (O / خ) — تعمل باقي الأدوات طبيعيًّا أثناء تفعيله")
-        self.btn_show_original_canvas.setStyleSheet("""
-            QPushButton { background-color: #1b2430; border: 1px solid #2f5568; border-radius: 5px; padding: 0; }
-            QPushButton:hover { background-color: #253647; border-color: #67e8f9; }
-            QPushButton:checked { background-color: #0e7490; border: 1.5px solid #a5f3fc; }
-        """)
+        self.btn_show_original_canvas.setProperty("canvasTool", True)
         self.btn_show_original_canvas.toggled.connect(self.set_show_original_only)
 
         nav_grp_l.addWidget(self.btn_select_canvas)
@@ -25016,17 +25364,8 @@ class MutarrisApp(QMainWindow):
         self.btn_brush_canvas.setCheckable(True)
         self.btn_brush_canvas.setIcon(create_custom_tool_icon("bleach_brush", "B", QSize(36, 24), "#ef9a9a"))
         self.btn_brush_canvas.setIconSize(QSize(36, 24))
-        self.btn_brush_canvas.setFixedSize(36, 30)
-        self.btn_brush_canvas.setStyleSheet("""
-            QPushButton {
-                background-color: #2c2427;
-                border: 1px solid #5c3a3a;
-                border-radius: 5px;
-                padding: 0;
-            }
-            QPushButton:hover { background-color: #453232; border-color: #ef5350; }
-            QPushButton:checked { background-color: #c62828; border: 1.5px solid #ff8a80; }
-        """)
+        self.btn_brush_canvas.setFixedSize(44, 36)
+        self.btn_brush_canvas.setProperty("canvasTool", True)
         self.btn_brush_canvas.setToolTip("فرشاة التبييض (B / ل): ترسم وتوسّع منطقة التبييض الحمراء فقط دون المساس بالترميم")
         self.btn_brush_canvas.toggled.connect(lambda chk: self.view.set_bleach_brush_mode(chk))
 
@@ -25034,17 +25373,8 @@ class MutarrisApp(QMainWindow):
         self.btn_eraser_canvas.setCheckable(True)
         self.btn_eraser_canvas.setIcon(create_custom_tool_icon("bleach_eraser", "E", QSize(36, 24), "#ffcc80"))
         self.btn_eraser_canvas.setIconSize(QSize(36, 24))
-        self.btn_eraser_canvas.setFixedSize(36, 30)
-        self.btn_eraser_canvas.setStyleSheet("""
-            QPushButton {
-                background-color: #2c2823;
-                border: 1px solid #5c4932;
-                border-radius: 5px;
-                padding: 0;
-            }
-            QPushButton:hover { background-color: #453a2e; border-color: #ff9800; }
-            QPushButton:checked { background-color: #e65100; border: 1.5px solid #ffcc80; }
-        """)
+        self.btn_eraser_canvas.setFixedSize(44, 36)
+        self.btn_eraser_canvas.setProperty("canvasTool", True)
         self.btn_eraser_canvas.setToolTip("ممحاة التبييض (E / ث): تمسح الغشاء الأحمر وطبقات التبييض فقط دون لمس الترميم")
         self.btn_eraser_canvas.toggled.connect(lambda chk: self.view.set_bleach_eraser_mode(chk))
 
@@ -25067,17 +25397,8 @@ class MutarrisApp(QMainWindow):
         self.btn_inpaint_brush_canvas.setCheckable(True)
         self.btn_inpaint_brush_canvas.setIcon(create_custom_tool_icon("inpaint_brush", "⇧B", QSize(38, 24), "#e1bee7"))
         self.btn_inpaint_brush_canvas.setIconSize(QSize(38, 24))
-        self.btn_inpaint_brush_canvas.setFixedSize(38, 30)
-        self.btn_inpaint_brush_canvas.setStyleSheet("""
-            QPushButton {
-                background-color: #2a2134;
-                border: 1px solid #5e3582;
-                border-radius: 5px;
-                padding: 0;
-            }
-            QPushButton:hover { background-color: #4a2a66; border-color: #e040fb; }
-            QPushButton:checked { background-color: #8e24aa; border: 1.5px solid #ea80fc; }
-        """)
+        self.btn_inpaint_brush_canvas.setFixedSize(46, 36)
+        self.btn_inpaint_brush_canvas.setProperty("canvasTool", True)
         self.btn_inpaint_brush_canvas.setToolTip("موسعة الترميم (Shift+B): ترسم وتوسّع التحديد البنفسجي للترميم فقط")
         self.btn_inpaint_brush_canvas.toggled.connect(lambda chk: self.view.set_inpaint_brush_mode(chk))
 
@@ -25085,17 +25406,8 @@ class MutarrisApp(QMainWindow):
         self.btn_inpaint_eraser_canvas.setCheckable(True)
         self.btn_inpaint_eraser_canvas.setIcon(create_custom_tool_icon("inpaint_eraser", "⇧E", QSize(38, 24), "#f8bbd0"))
         self.btn_inpaint_eraser_canvas.setIconSize(QSize(38, 24))
-        self.btn_inpaint_eraser_canvas.setFixedSize(38, 30)
-        self.btn_inpaint_eraser_canvas.setStyleSheet("""
-            QPushButton {
-                background-color: #2c202c;
-                border: 1px solid #6b3054;
-                border-radius: 5px;
-                padding: 0;
-            }
-            QPushButton:hover { background-color: #542847; border-color: #f06292; }
-            QPushButton:checked { background-color: #c2185b; border: 1.5px solid #f48fb1; }
-        """)
+        self.btn_inpaint_eraser_canvas.setFixedSize(46, 36)
+        self.btn_inpaint_eraser_canvas.setProperty("canvasTool", True)
         self.btn_inpaint_eraser_canvas.setToolTip("مساحة الترميم (Shift+E): تمسح التحديد البنفسجي وتستعيد الرسم الأصلي تحت الترميم فقط دون لمس التبييض")
         self.btn_inpaint_eraser_canvas.toggled.connect(lambda chk: self.view.set_inpaint_eraser_mode(chk))
 
@@ -25103,17 +25415,8 @@ class MutarrisApp(QMainWindow):
         self.btn_inpaint_canvas.setCheckable(True)
         self.btn_inpaint_canvas.setIcon(create_custom_tool_icon("inpaint_direct", "R", QSize(36, 24), "#ea80fc"))
         self.btn_inpaint_canvas.setIconSize(QSize(36, 24))
-        self.btn_inpaint_canvas.setFixedSize(36, 30)
-        self.btn_inpaint_canvas.setStyleSheet("""
-            QPushButton {
-                background-color: #261e33;
-                border: 1px solid #6a1b9a;
-                border-radius: 5px;
-                padding: 0;
-            }
-            QPushButton:hover { background-color: #4a148c; border-color: #ea80fc; }
-            QPushButton:checked { background-color: #6a1b9a; border: 1.5px solid #f3e5f5; }
-        """)
+        self.btn_inpaint_canvas.setFixedSize(44, 36)
+        self.btn_inpaint_canvas.setProperty("canvasTool", True)
         self.btn_inpaint_canvas.setToolTip("أداة الترميم الذكي المباشر (R / ق): اسحب فوق أي نص مرسوم فوق الرسم لترميمه ومسحه فورًا")
         self.btn_inpaint_canvas.toggled.connect(lambda chk: self.view.set_inpaint_mode(chk))
 
@@ -25133,17 +25436,8 @@ class MutarrisApp(QMainWindow):
         self.btn_clone_stamp_canvas.setCheckable(True)
         self.btn_clone_stamp_canvas.setIcon(create_custom_tool_icon("clone_stamp", "S", QSize(36, 24), "#99f6e4"))
         self.btn_clone_stamp_canvas.setIconSize(QSize(36, 24))
-        self.btn_clone_stamp_canvas.setFixedSize(36, 30)
-        self.btn_clone_stamp_canvas.setStyleSheet("""
-            QPushButton {
-                background-color: #162928;
-                border: 1px solid #2b6b66;
-                border-radius: 5px;
-                padding: 0;
-            }
-            QPushButton:hover { background-color: #1e3b3a; border-color: #5eead4; }
-            QPushButton:checked { background-color: #0f766e; border: 1.5px solid #99f6e4; }
-        """)
+        self.btn_clone_stamp_canvas.setFixedSize(44, 36)
+        self.btn_clone_stamp_canvas.setProperty("canvasTool", True)
         self.btn_clone_stamp_canvas.setToolTip("فرشاة الاستنساخ (S / س): انقر بالزر الأيمن (أو Alt + يسار) على بقعة نظيفة لتحديد مصدر النسخ، ثم اسحب فوق النص")
         self.btn_clone_stamp_canvas.toggled.connect(lambda chk: self.view.set_clone_mode(chk))
         self._toolbar_tool_widgets["clone_stamp"] = self.btn_clone_stamp_canvas
@@ -25158,17 +25452,8 @@ class MutarrisApp(QMainWindow):
         self.btn_modesty_brush_canvas.setCheckable(True)
         self.btn_modesty_brush_canvas.setIcon(create_custom_tool_icon("modesty_brush", "M", QSize(36, 24), "#80cbc4"))
         self.btn_modesty_brush_canvas.setIconSize(QSize(36, 24))
-        self.btn_modesty_brush_canvas.setFixedSize(36, 30)
-        self.btn_modesty_brush_canvas.setStyleSheet("""
-            QPushButton {
-                background-color: #1b2a2a;
-                border: 1px solid #2e6b64;
-                border-radius: 5px;
-                padding: 0;
-            }
-            QPushButton:hover { background-color: #23403d; border-color: #4db6ac; }
-            QPushButton:checked { background-color: #00796b; border: 1.5px solid #80cbc4; }
-        """)
+        self.btn_modesty_brush_canvas.setFixedSize(44, 36)
+        self.btn_modesty_brush_canvas.setProperty("canvasTool", True)
         self.btn_modesty_brush_canvas.setToolTip("فرشاة الستر الذكية (M / ة): تلوين داخل الحدود دون تجاوز خطوط الرسم | نقرة يمين لالتقاط خامة القماش | Shift+نقر للتعبئة الفورية")
         self.btn_modesty_brush_canvas.toggled.connect(lambda chk: self.view.set_modesty_brush_mode(chk))
 
@@ -25176,17 +25461,8 @@ class MutarrisApp(QMainWindow):
         self.btn_modesty_eraser_canvas.setCheckable(True)
         self.btn_modesty_eraser_canvas.setIcon(create_custom_tool_icon("modesty_eraser", "⇧M", QSize(38, 24), "#ffab91"))
         self.btn_modesty_eraser_canvas.setIconSize(QSize(38, 24))
-        self.btn_modesty_eraser_canvas.setFixedSize(38, 30)
-        self.btn_modesty_eraser_canvas.setStyleSheet("""
-            QPushButton {
-                background-color: #2a2422;
-                border: 1px solid #5e4338;
-                border-radius: 5px;
-                padding: 0;
-            }
-            QPushButton:hover { background-color: #42342e; border-color: #ff8a65; }
-            QPushButton:checked { background-color: #d84315; border: 1.5px solid #ffab91; }
-        """)
+        self.btn_modesty_eraser_canvas.setFixedSize(46, 36)
+        self.btn_modesty_eraser_canvas.setProperty("canvasTool", True)
         self.btn_modesty_eraser_canvas.setToolTip("ممحاة الستر (Shift+M): تمسح طبقة الستر فقط دون لمس الصورة أو التبييض أو الترميم")
         self.btn_modesty_eraser_canvas.toggled.connect(lambda chk: self.view.set_modesty_eraser_mode(chk))
 
@@ -25209,33 +25485,16 @@ class MutarrisApp(QMainWindow):
         self.btn_ai_region_canvas.setCheckable(True)
         self.btn_ai_region_canvas.setIcon(create_custom_tool_icon("ai_region", "A", QSize(36, 24), "#fde68a"))
         self.btn_ai_region_canvas.setIconSize(QSize(36, 24))
-        self.btn_ai_region_canvas.setFixedSize(36, 30)
-        self.btn_ai_region_canvas.setStyleSheet("""
-            QPushButton {
-                background-color: #1a2433;
-                border: 1px solid #2b5470;
-                border-radius: 5px;
-                padding: 0;
-            }
-            QPushButton:hover { background-color: #24364d; border-color: #38bdf8; }
-            QPushButton:checked { background-color: #0369a1; border: 1.5px solid #fde047; }
-        """)
+        self.btn_ai_region_canvas.setFixedSize(44, 36)
+        self.btn_ai_region_canvas.setProperty("canvasTool", True)
         self.btn_ai_region_canvas.setToolTip("أداة التنسيق الذكي لمنطقة (A / ش): اسحب مستطيلًا لتنزيل النصوص كطبقات حيّة قابلة للتعديل الكامل دون مساس بالتبييض أو الترميم")
         self.btn_ai_region_canvas.toggled.connect(lambda chk: self.view.set_ai_region_mode(chk))
 
         self.btn_ai_region_fullpage = QPushButton()
         self.btn_ai_region_fullpage.setIcon(create_custom_tool_icon("ai_fullpage", "", QSize(26, 24), "#fde68a"))
         self.btn_ai_region_fullpage.setIconSize(QSize(26, 24))
-        self.btn_ai_region_fullpage.setFixedSize(32, 30)
-        self.btn_ai_region_fullpage.setStyleSheet("""
-            QPushButton {
-                background-color: #1a2433;
-                border: 1px solid #2b5470;
-                border-radius: 5px;
-                padding: 0;
-            }
-            QPushButton:hover { background-color: #24364d; border-color: #fde047; }
-        """)
+        self.btn_ai_region_fullpage.setFixedSize(40, 36)
+        self.btn_ai_region_fullpage.setProperty("canvasTool", True)
         self.btn_ai_region_fullpage.setToolTip("ضبط آلي للصفحة")
         self.btn_ai_region_fullpage.clicked.connect(self.open_ai_region_tool_for_full_page)
 
@@ -25249,33 +25508,28 @@ class MutarrisApp(QMainWindow):
         ai_region_grp.deleteLater()
 
         # أدوات إضافية قابلة للتثبيت على الشريط العلوي أو البقاء داخل قائمة «متقدم»
-        _adv_btn_ss = """
-            QPushButton { background-color: #1f2432; border: 1px solid #3c435a; border-radius: 5px; padding: 0; }
-            QPushButton:hover { background-color: #2c3447; border-color: #7dd3fc; }
-            QPushButton:checked { background-color: #1d4ed8; border: 1.5px solid #93c5fd; }
-        """
         self.btn_free_text_canvas = QPushButton()
         self.btn_free_text_canvas.setCheckable(True)
         self.btn_free_text_canvas.setIcon(create_custom_tool_icon("free_text", "T", QSize(36, 24), "#bfdbfe"))
         self.btn_free_text_canvas.setIconSize(QSize(36, 24))
-        self.btn_free_text_canvas.setFixedSize(36, 30)
-        self.btn_free_text_canvas.setStyleSheet(_adv_btn_ss)
+        self.btn_free_text_canvas.setFixedSize(44, 36)
+        self.btn_free_text_canvas.setProperty("canvasTool", True)
         self.btn_free_text_canvas.setToolTip("إضافة نص حر سريع (T / ف): انقر على الصفحة لوضع فقاعة نصية جديدة فورًا")
         self.btn_free_text_canvas.toggled.connect(lambda chk: self.view.set_free_text_mode(chk))
 
         self.btn_insert_image_canvas = QPushButton()
         self.btn_insert_image_canvas.setIcon(svg_icon("image-plus", "#38bdf8", 16))
-        self.btn_insert_image_canvas.setIconSize(QSize(16, 16))
-        self.btn_insert_image_canvas.setFixedSize(34, 30)
-        self.btn_insert_image_canvas.setStyleSheet(_adv_btn_ss)
+        self.btn_insert_image_canvas.setIconSize(QSize(19, 19))
+        self.btn_insert_image_canvas.setFixedSize(36, 36)
+        self.btn_insert_image_canvas.setProperty("canvasTool", True)
         self.btn_insert_image_canvas.setToolTip("إضافة صورة على الصفحة (تحكّم كامل من الشريط العلوي والمقابض)")
         self.btn_insert_image_canvas.clicked.connect(self.insert_image_overlay_dialog)
 
         self.btn_find_replace_canvas = QPushButton()
         self.btn_find_replace_canvas.setIcon(svg_icon("search", "#93c5fd", 15))
-        self.btn_find_replace_canvas.setIconSize(QSize(15, 15))
-        self.btn_find_replace_canvas.setFixedSize(34, 30)
-        self.btn_find_replace_canvas.setStyleSheet(_adv_btn_ss)
+        self.btn_find_replace_canvas.setIconSize(QSize(19, 19))
+        self.btn_find_replace_canvas.setFixedSize(36, 36)
+        self.btn_find_replace_canvas.setProperty("canvasTool", True)
         self.btn_find_replace_canvas.setToolTip("بحث واستبدال في النصوص (Ctrl+F)")
         self.btn_find_replace_canvas.clicked.connect(self.open_find_replace_dialog)
 
@@ -25305,9 +25559,9 @@ class MutarrisApp(QMainWindow):
                 background-color: #263238;
                 color: #ffb74d;
                 font-weight: bold;
-                font-size: 11px;
+                font-size: 13px;
                 border: 1px solid #4e5d6c;
-                border-radius: 5px;
+                border-radius: 9px;
                 padding: 0 3px;
             }
             QSpinBox:focus { border-color: #ffb74d; background-color: #1f2b31; }
@@ -25323,7 +25577,7 @@ class MutarrisApp(QMainWindow):
         self.btn_toggle_size_extras.setIconSize(QSize(13, 13))
         self.btn_toggle_size_extras.setToolTip("إظهار أو إخفاء الأحجام السريعة الثابتة (15 / 35 / 70 / 130)")
         self.btn_toggle_size_extras.setStyleSheet("""
-            QPushButton { background-color: #212930; border: 1px solid #4a5560; border-radius: 5px; padding: 0; }
+            QPushButton { background-color: #212930; border: 1px solid #4a5560; border-radius: 9px; padding: 0; }
             QPushButton:hover { background-color: #2f3a44; border-color: #ffb74d; }
             QPushButton:checked { background-color: #4e342e; border-color: #ffe082; }
         """)
@@ -25350,7 +25604,7 @@ class MutarrisApp(QMainWindow):
             p_btn = QPushButton(p_name)
             p_btn.setFixedSize(28, 26)
             p_btn.setToolTip(f"تعيين قطر الفرشاة والممحاة إلى {p_size} بكسل مباشرةً")
-            p_btn.setStyleSheet("QPushButton { background-color: #37474f; color: #cfd8dc; font-size: 10px; border-radius: 4px; padding: 0; } QPushButton:hover { background-color: #ff9800; color: white; font-weight: bold; }")
+            p_btn.setStyleSheet("QPushButton { background-color: #37474f; color: #cfd8dc; font-size: 12px; border-radius: 4px; padding: 0; } QPushButton:hover { background-color: #ff9800; color: white; font-weight: bold; }")
             p_btn.clicked.connect(lambda checked, s=p_size: self.view.set_tool_size(s))
             size_ext_l.addWidget(p_btn)
 
@@ -25380,42 +25634,24 @@ class MutarrisApp(QMainWindow):
         meta_grp_l.setContentsMargins(0, 0, 0, 0)
         meta_grp_l.setSpacing(4)
 
-        self.btn_support_bmc = QPushButton("ادعمني من: ")
+        self.btn_support_bmc = QPushButton()
+        self.btn_support_bmc.setAccessibleName("دعم المطوّر")
         self.btn_support_bmc.setLayoutDirection(Qt.LeftToRight)
-        self.btn_support_bmc.setIcon(svg_icon("coffee", "#1c1917", 15))
-        self.btn_support_bmc.setIconSize(QSize(15, 15))
-        self.btn_support_bmc.setFixedHeight(30)
+        self.btn_support_bmc.setIcon(svg_icon("coffee", "#ffda95", 19))
+        self.btn_support_bmc.setIconSize(QSize(19, 19))
+        self.btn_support_bmc.setFixedSize(36, 36)
         self.btn_support_bmc.setToolTip("ادعم مطوّر البرنامج (\u200e@adil7sai) عبر Buy Me a Coffee")
-        self.btn_support_bmc.setStyleSheet("""
-            QPushButton {
-                background-color: #facc15;
-                color: #1c1917;
-                font-size: 11px;
-                font-weight: 800;
-                border: 1px solid #fde047;
-                border-radius: 6px;
-                padding: 0 7px;
-            }
-            QPushButton:hover { background-color: #fde047; border-color: #fef08a; }
-        """)
+        self.btn_support_bmc.setProperty("canvasTool", True)
         self.btn_support_bmc.clicked.connect(
             lambda: QDesktopServices.openUrl(QUrl("https://buymeacoffee.com/adil7sai"))
         )
 
         self.btn_help_guide = QPushButton()
         self.btn_help_guide.setIcon(svg_icon("help-circle", "#7dd3fc", 17))
-        self.btn_help_guide.setIconSize(QSize(17, 17))
-        self.btn_help_guide.setFixedSize(30, 30)
+        self.btn_help_guide.setIconSize(QSize(19, 19))
+        self.btn_help_guide.setFixedSize(36, 36)
         self.btn_help_guide.setToolTip("دليل استخدام المُطَرِّس بلس المصوّر واختصاراته — تطوير \u200e@adil7sai")
-        self.btn_help_guide.setStyleSheet("""
-            QPushButton {
-                background-color: #1b2838;
-                border: 1px solid #355270;
-                border-radius: 6px;
-                padding: 0;
-            }
-            QPushButton:hover { background-color: #25384f; border-color: #7dd3fc; }
-        """)
+        self.btn_help_guide.setProperty("canvasTool", True)
         self.btn_help_guide.clicked.connect(self.open_help_guide_dialog)
 
         meta_grp_l.addWidget(self.btn_support_bmc)
@@ -25426,18 +25662,10 @@ class MutarrisApp(QMainWindow):
         # زر أيقونة الترس لتخصيص وترتيب أدوات الشريط العلوي (يظهر داخل شريط السهم الإضافي)
         self.btn_customize_toolbar = QPushButton()
         self.btn_customize_toolbar.setIcon(svg_icon("settings", "#93c5fd", 15))
-        self.btn_customize_toolbar.setIconSize(QSize(15, 15))
-        self.btn_customize_toolbar.setFixedSize(28, 30)
+        self.btn_customize_toolbar.setIconSize(QSize(19, 19))
+        self.btn_customize_toolbar.setFixedSize(36, 36)
         self.btn_customize_toolbar.setToolTip("ترتيب وتخصيص أدوات الشريط العلوي")
-        self.btn_customize_toolbar.setStyleSheet("""
-            QPushButton {
-                background-color: #1f2432;
-                border: 1px solid #3c435a;
-                border-radius: 5px;
-                padding: 0;
-            }
-            QPushButton:hover { background-color: #2c354b; border-color: #7dd3fc; }
-        """)
+        self.btn_customize_toolbar.setProperty("canvasTool", True)
         self.btn_customize_toolbar.clicked.connect(self.open_toolbar_customizer_dialog)
 
         # إزالة زر النص القديم «متقدم» من الشريط العلوي وإبقاء الأدوات الإضافية مطوية في بداية نفس السطر
@@ -25473,20 +25701,20 @@ class MutarrisApp(QMainWindow):
             #brush_options_bar {
                 background-color: #17212b;
                 border: 1px solid #2e4b5c;
-                border-radius: 5px;
+                border-radius: 9px;
             }
             #brush_options_bar QLabel {
                 color: #93c5fd;
-                font-size: 11px;
+                font-size: 13px;
                 font-weight: 600;
             }
             #brush_options_bar QPushButton {
                 background-color: #1f2d3a;
                 color: #e2e8f0;
                 border: 1px solid #3a5568;
-                border-radius: 5px;
+                border-radius: 9px;
                 padding: 2px 7px;
-                font-size: 11px;
+                font-size: 13px;
                 font-weight: 600;
                 min-height: 24px;
             }
@@ -25496,9 +25724,9 @@ class MutarrisApp(QMainWindow):
                 background-color: #1b2c2b;
                 color: #e0f2f1;
                 border: 1px solid #356660;
-                border-radius: 5px;
+                border-radius: 9px;
                 padding: 2px 6px;
-                font-size: 11px;
+                font-size: 13px;
                 font-weight: 600;
                 min-height: 24px;
                 min-width: 112px;
@@ -25536,7 +25764,7 @@ class MutarrisApp(QMainWindow):
         self.btn_brush_soft.clicked.connect(lambda: self.view.set_brush_soft(True))
 
         self.lbl_clone_hint = QLabel("نقرة يمين (أو Alt + يسار) لتحديد مصدر النسخ، ثم اسحب باليسار")
-        self.lbl_clone_hint.setStyleSheet("color: #5eead4; font-size: 11px; font-weight: 600;")
+        self.lbl_clone_hint.setStyleSheet("color: #5eead4; font-size: 13px; font-weight: 600;")
         self.lbl_clone_hint.setVisible(False)
 
         # فاصل وأيقونات الستر الذكي داخل نفس الشريط الموحّد
@@ -25557,7 +25785,7 @@ class MutarrisApp(QMainWindow):
         self.modesty_style_combo.currentIndexChanged.connect(self._on_modesty_style_changed)
 
         _mod_icon_ss = """
-            QPushButton { background-color: #1f3332; border: 1px solid #356660; border-radius: 5px; padding: 0; }
+            QPushButton { background-color: #1f3332; border: 1px solid #356660; border-radius: 9px; padding: 0; }
             QPushButton:hover { background-color: #294644; border-color: #80cbc4; }
             QPushButton:checked { background-color: #00796b; border: 1px solid #80cbc4; }
         """
@@ -25612,7 +25840,7 @@ class MutarrisApp(QMainWindow):
         self.btn_modesty_clear.setFixedSize(28, 26)
         self.btn_modesty_clear.setToolTip("مسح طبقة الستر في هذه الصفحة فقط (مع إمكانية التراجع بـ Ctrl+Z)")
         self.btn_modesty_clear.setStyleSheet("""
-            QPushButton { background-color: #3a2323; border: 1px solid #7a3c3c; border-radius: 5px; padding: 0; }
+            QPushButton { background-color: #3a2323; border: 1px solid #7a3c3c; border-radius: 9px; padding: 0; }
             QPushButton:hover { background-color: #b71c1c; border-color: #ef9a9a; }
         """)
         self.btn_modesty_clear.clicked.connect(self.clear_current_page_modesty)
@@ -25648,16 +25876,16 @@ class MutarrisApp(QMainWindow):
             }
             #image_options_bar QLabel {
                 color: #dbeafe;
-                font-size: 11px;
+                font-size: 13px;
                 font-weight: 600;
             }
             #image_options_bar QPushButton {
                 background-color: #1f2d3e;
                 color: #e2e8f0;
                 border: 1px solid #3a556f;
-                border-radius: 5px;
+                border-radius: 9px;
                 padding: 2px 7px;
-                font-size: 11px;
+                font-size: 13px;
                 font-weight: 600;
                 min-height: 24px;
             }
@@ -25667,7 +25895,7 @@ class MutarrisApp(QMainWindow):
         img_l = FlowLayout(self.image_options_bar, margin=4, h_spacing=5, v_spacing=4)
 
         lbl_img_tag = QLabel("الصورة:")
-        lbl_img_tag.setStyleSheet("color: #7dd3fc; font-weight: 700; font-size: 11px;")
+        lbl_img_tag.setStyleSheet("color: #7dd3fc; font-weight: 700; font-size: 13px;")
         img_l.addWidget(lbl_img_tag)
 
         img_l.addWidget(QLabel("الشفافية:"))
@@ -25846,7 +26074,7 @@ class MutarrisApp(QMainWindow):
             #alignDockHost {
                 background-color: #161922;
                 border: 1px solid #2d3548;
-                border-radius: 6px;
+                border-radius: 12px;
             }
         """)
         self.align_dock_layout = QVBoxLayout(self.align_dock_host)
@@ -25868,6 +26096,14 @@ class MutarrisApp(QMainWindow):
 
         self.setAcceptDrops(True)
         install_rtl_button_icon_fix(self)
+
+        if USE_QT6:
+            from quick_workspace import mount
+            mount(self, main_layout, header, destinations, focus, canvas_layout,
+                  canvas_toolbar_widget, right_layout, footer_frame, left_layout,
+                  (pages_title, btn_add_files, btn_add_folder, self.btn_open_manga_folder),
+                  ((bleach_hub_box,), (queue_box,), (preset_box, ed_box, wm_box),
+                   (adv_tools_box,), (api_cfg_box,), (font_prof_box,)))
 
     def contextMenuEvent(self, event):
         event.ignore()
@@ -27309,7 +27545,8 @@ class MutarrisApp(QMainWindow):
         if hasattr(self, 'preview_mask_qimg') and self.preview_mask_qimg is not None:
             h, w = self.preview_mask_qimg.height(), self.preview_mask_qimg.width()
             ptr = self.preview_mask_qimg.bits()
-            ptr.setsize(h * w * 4)
+            if not USE_QT6:
+                ptr.setsize(h * w * 4)
             arr = np.frombuffer(ptr, np.uint8).reshape((h, w, 4))
             if np.any(arr[:, :, 3] > 20):
                 has_red_preview = True
@@ -28477,7 +28714,8 @@ class MutarrisApp(QMainWindow):
             return
         h, w = prev_img.height(), prev_img.width()
         ptr = prev_img.bits()
-        ptr.setsize(h * w * 4)
+        if not USE_QT6:
+            ptr.setsize(h * w * 4)
         arr = np.frombuffer(ptr, np.uint8).reshape((h, w, 4))
         red_mask = arr[:, :, 3] > 20
         if not np.any(red_mask):
@@ -28490,7 +28728,8 @@ class MutarrisApp(QMainWindow):
         bleach_img = self.bleach_masks[file_path]
 
         b_ptr = bleach_img.bits()
-        b_ptr.setsize(h * w * 4)
+        if not USE_QT6:
+            b_ptr.setsize(h * w * 4)
         b_arr = np.frombuffer(b_ptr, np.uint8).reshape((h, w, 4))
         c = self.current_color
         b_arr[red_mask] = [c.blue(), c.green(), c.red(), 255]
@@ -30207,6 +30446,14 @@ class MutarrisApp(QMainWindow):
             self.queue_session_save()
 
     def closeEvent(self, event):
+        worker = self._update_check_worker
+        if worker is not None and worker.isRunning():
+            # Do not freeze the editor if the connection is slow while exiting.
+            worker.requestInterruption()
+            QTimer.singleShot(150, self.close)
+            self.hide()
+            event.ignore()
+            return
         if getattr(self, 'subtitle_align_dialog', None) is not None:
             try:
                 if hasattr(self.subtitle_align_dialog, 'shutdown_and_save'):
@@ -30488,7 +30735,8 @@ class MutarrisApp(QMainWindow):
         if h <= 0 or w <= 0:
             return False
         ptr = qimg.bits()
-        ptr.setsize(h * w * 4)
+        if not USE_QT6:
+            ptr.setsize(h * w * 4)
         arr = np.frombuffer(ptr, np.uint8).reshape((h, w, 4))
         return bool(np.any(arr[:, :, 3] > thresh))
 
@@ -30529,7 +30777,8 @@ class MutarrisApp(QMainWindow):
             return 0
 
         ptr = qimg.bits()
-        ptr.setsize(h * w * 4)
+        if not USE_QT6:
+            ptr.setsize(h * w * 4)
         arr = np.frombuffer(ptr, np.uint8).reshape((h, w, 4))
         binary = (arr[:, :, 3] > 20).astype(np.uint8)
         if not np.any(binary):
@@ -30647,7 +30896,8 @@ class MutarrisApp(QMainWindow):
             return 0
 
         ptr = qimg.bits()
-        ptr.setsize(h * w * 4)
+        if not USE_QT6:
+            ptr.setsize(h * w * 4)
         arr = np.frombuffer(ptr, np.uint8).reshape((h, w, 4))
         binary = (arr[:, :, 3] > 20).astype(np.uint8)
         if not np.any(binary):
@@ -30749,7 +30999,8 @@ class MutarrisApp(QMainWindow):
             return False
 
         ptr = self.preview_mask_qimg.bits()
-        ptr.setsize(h * w * 4)
+        if not USE_QT6:
+            ptr.setsize(h * w * 4)
         arr = np.frombuffer(ptr, np.uint8).reshape((h, w, 4))
         alpha = arr[:, :, 3]
         if alpha[y, x] <= 20:
@@ -30791,7 +31042,8 @@ class MutarrisApp(QMainWindow):
             return False
 
         ptr = self.inpaint_preview_qimg.bits()
-        ptr.setsize(h * w * 4)
+        if not USE_QT6:
+            ptr.setsize(h * w * 4)
         arr = np.frombuffer(ptr, np.uint8).reshape((h, w, 4))
         alpha = arr[:, :, 3]
         if alpha[y, x] <= 20:
@@ -30835,7 +31087,8 @@ class MutarrisApp(QMainWindow):
             return False
 
         ptr = self.inpaint_preview_qimg.bits()
-        ptr.setsize(h * w * 4)
+        if not USE_QT6:
+            ptr.setsize(h * w * 4)
         arr = np.frombuffer(ptr, np.uint8).reshape((h, w, 4))
         alpha = arr[:, :, 3]
         if alpha[y, x] <= 20:
@@ -30981,7 +31234,8 @@ class MutarrisApp(QMainWindow):
 
         old_prev = self.inpaint_preview_qimg.copy()
         ptr = self.inpaint_preview_qimg.bits()
-        ptr.setsize(h * w * 4)
+        if not USE_QT6:
+            ptr.setsize(h * w * 4)
         arr = np.frombuffer(ptr, np.uint8).reshape((h, w, 4))
         arr[stroke_binary > 0] = _INPAINT_PREVIEW_PREMUL_BGRA
 
@@ -31264,7 +31518,8 @@ class MutarrisApp(QMainWindow):
         if hasattr(self, 'preview_mask_qimg') and self.preview_mask_qimg is not None:
             ptr = self.preview_mask_qimg.bits()
             h, w = self.preview_mask_qimg.height(), self.preview_mask_qimg.width()
-            ptr.setsize(h * w * 4)
+            if not USE_QT6:
+                ptr.setsize(h * w * 4)
             arr = np.frombuffer(ptr, np.uint8).reshape((h, w, 4))
             if np.any(arr[:, :, 3] > 20):
                 self._pages_with_preview.add(file_path)
@@ -32097,7 +32352,8 @@ class MutarrisApp(QMainWindow):
             try:
                 h_prev, w_prev = self.preview_mask_qimg.height(), self.preview_mask_qimg.width()
                 ptr = self.preview_mask_qimg.bits()
-                ptr.setsize(h_prev * w_prev * 4)
+                if not USE_QT6:
+                    ptr.setsize(h_prev * w_prev * 4)
                 arr = np.frombuffer(ptr, np.uint8).reshape((h_prev, w_prev, 4))
                 alpha = arr[:, :, 3]
                 sub_a = alpha[max(0, y-12):min(h_prev, y+13), max(0, x-12):min(w_prev, x+13)]
@@ -32397,7 +32653,7 @@ class MutarrisApp(QMainWindow):
             p_id = p.get("id") or p.get("name")
             p_name = p.get("name", p_id)
             btn = QPushButton(p_name)
-            btn.setFixedHeight(24)
+            btn.setFixedHeight(34 if USE_QT6 else 24)
             btn.setMinimumWidth(0)
             btn.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             btn.setToolTip(p.get("tooltip") or f"تطبيق قالب [{p_name}] (انقر بالزر الأيمن للتعديل أو التحديث)")
@@ -32415,7 +32671,7 @@ class MutarrisApp(QMainWindow):
         btn_add = QPushButton()
         btn_add.setIcon(svg_icon("plus", "#86efac", 13))
         btn_add.setIconSize(QSize(13, 13))
-        btn_add.setFixedSize(24, 24)
+        btn_add.setFixedSize(30 if USE_QT6 else 24, 34 if USE_QT6 else 24)
         btn_add.setToolTip("إضافة قالب تنسيق جديد...")
         set_widget_variant(btn_add, "icon")
         btn_add.clicked.connect(self.add_new_preset_dialog)
@@ -32423,7 +32679,7 @@ class MutarrisApp(QMainWindow):
         btn_manage = QPushButton()
         btn_manage.setIcon(svg_icon("settings", "#cbd5e1", 13))
         btn_manage.setIconSize(QSize(13, 13))
-        btn_manage.setFixedSize(24, 24)
+        btn_manage.setFixedSize(30 if USE_QT6 else 24, 34 if USE_QT6 else 24)
         btn_manage.setToolTip("إدارة وتعديل وترتيب القوالب الجاهزة...")
         set_widget_variant(btn_manage, "icon")
         btn_manage.clicked.connect(self.manage_presets_dialog)
@@ -35842,10 +36098,22 @@ class MutarrisApp(QMainWindow):
             if adv_btn is not None:
                 adv_btn.setEnabled(False)
         worker = updater.UpdateCheckWorker(parent=self)
-        worker.check_finished.connect(lambda info, err, m=manual: self._on_update_check_finished(info, err, m))
-        worker.finished.connect(lambda: setattr(self, "_update_check_worker", None))
+        worker.manual = manual
+        worker.check_finished.connect(self._receive_update, Qt.QueuedConnection)
+        worker.finished.connect(self._release_update_worker, Qt.QueuedConnection)
         self._update_check_worker = worker
         worker.start()
+
+    def _receive_update(self, info, error):
+        worker = self.sender()
+        if worker and self.isVisible():
+            self._on_update_check_finished(info, error, worker.manual)
+
+    def _release_update_worker(self):
+        worker = self.sender()
+        if self._update_check_worker is worker:
+            self._update_check_worker = None
+        worker.deleteLater()
 
     def _on_update_check_finished(self, info, err: str, manual: bool):
         adv_btn = getattr(self, "btn_adv_check_updates", None)
@@ -35863,10 +36131,11 @@ class MutarrisApp(QMainWindow):
                 adv_btn.setText(f"تحديث متوفر (v{lat_v})")
                 adv_btn.setToolTip(f"الإصدار الحالي v{cur_v} — الجديد v{lat_v}")
                 set_widget_variant(adv_btn, "primary")
-            self.status_bar.showMessage(f"يتوفر تحديث جديد للمُطَرِّس (v{lat_v}).", 7000)
+            self.status_bar.showMessage(f"يتوفر تحديث جديد للمُطَرِّس بلس (v{lat_v}).", 7000)
             if manual or tag != updater.load_skipped_version():
                 dlg = updater.UpdateDialog(info, self, parent=self)
                 dlg.exec_()
+                dlg.deleteLater()
         else:
             if manual:
                 QMessageBox.information(self, "التحديثات", f"تستخدم أحدث إصدار من المُطَرِّس بلس (v{cur_v}).")
@@ -35910,8 +36179,8 @@ class MutarrisApp(QMainWindow):
                 btn.setToolTip(f"{hx.upper()} — نقرة يسار: لون النص | نقرة يمين: لون الحد")
                 btn.setStyleSheet(
                     f"QPushButton {{ background-color: {hx}; border: 1px solid #4a5168; "
-                    f"border-radius: 4px; padding: 0; }}"
-                    f"QPushButton:hover {{ border: 2px solid #93c5fd; }}"
+                    f"border-radius: {12 if USE_QT6 else 4}px; padding: 0; }}"
+                    f"QPushButton:hover {{ border: 2px solid #d3bcff; }}"
                 )
             else:
                 btn.setVisible(False)
@@ -39163,12 +39432,14 @@ class MutarrisApp(QMainWindow):
 
         # نقل كل البكسلات الحمراء في المعاينة إلى طبقة التبييض البيضاء
         ptr = self.preview_mask_qimg.bits()
-        ptr.setsize(h * w * 4)
+        if not USE_QT6:
+            ptr.setsize(h * w * 4)
         arr = np.frombuffer(ptr, np.uint8).reshape((h, w, 4))
         red_mask = arr[:, :, 3] > 20
 
         b_ptr = self.bleach_mask_qimg.bits()
-        b_ptr.setsize(h * w * 4)
+        if not USE_QT6:
+            b_ptr.setsize(h * w * 4)
         b_arr = np.frombuffer(b_ptr, np.uint8).reshape((h, w, 4))
 
         c = self.current_color
@@ -39248,7 +39519,8 @@ class MutarrisApp(QMainWindow):
             if p_file not in pages_to_bleach and prev_img is not None and not prev_img.isNull():
                 h, w = prev_img.height(), prev_img.width()
                 ptr = prev_img.bits()
-                ptr.setsize(h * w * 4)
+                if not USE_QT6:
+                    ptr.setsize(h * w * 4)
                 arr = np.frombuffer(ptr, np.uint8).reshape((h, w, 4))
                 if np.any(arr[:, :, 3] > 20):
                     pages_to_bleach.append(p_file)
@@ -39271,12 +39543,14 @@ class MutarrisApp(QMainWindow):
             undo_snapshots[file_path] = (bleach_img.copy(), prev_img.copy())
 
             ptr = prev_img.bits()
-            ptr.setsize(h * w * 4)
+            if not USE_QT6:
+                ptr.setsize(h * w * 4)
             arr = np.frombuffer(ptr, np.uint8).reshape((h, w, 4))
             mask = (arr[:, :, 3] > 20)
 
             b_ptr = bleach_img.bits()
-            b_ptr.setsize(h * w * 4)
+            if not USE_QT6:
+                b_ptr.setsize(h * w * 4)
             b_arr = np.frombuffer(b_ptr, np.uint8).reshape((h, w, 4))
             c = self.current_color
             b_arr[mask] = [c.blue(), c.green(), c.red(), 255]
@@ -39383,7 +39657,8 @@ class MutarrisApp(QMainWindow):
 
         h, w = self.inpaint_preview_qimg.height(), self.inpaint_preview_qimg.width()
         ptr = self.inpaint_preview_qimg.bits()
-        ptr.setsize(h * w * 4)
+        if not USE_QT6:
+            ptr.setsize(h * w * 4)
         arr = np.frombuffer(ptr, np.uint8).reshape((h, w, 4))
         arr[free_mask > 0] = _INPAINT_PREVIEW_PREMUL_BGRA
 
@@ -39455,7 +39730,8 @@ class MutarrisApp(QMainWindow):
             self._batch_inpaint_scanned_pages.add(file_path)
             if free_mask is not None and valid_count > 0:
                 ptr = prev_img.bits()
-                ptr.setsize(h * w * 4)
+                if not USE_QT6:
+                    ptr.setsize(h * w * 4)
                 arr = np.frombuffer(ptr, np.uint8).reshape((h, w, 4))
                 arr[free_mask > 0] = _INPAINT_PREVIEW_PREMUL_BGRA
                 self._pages_with_inpaint_preview.add(file_path)
@@ -39511,7 +39787,8 @@ class MutarrisApp(QMainWindow):
         h, w = self.inpaint_preview_qimg.height(), self.inpaint_preview_qimg.width()
 
         ptr = self.inpaint_preview_qimg.bits()
-        ptr.setsize(h * w * 4)
+        if not USE_QT6:
+            ptr.setsize(h * w * 4)
         arr = np.frombuffer(ptr, np.uint8).reshape((h, w, 4))
         bin_mask = (arr[:, :, 3] > 20).astype(np.uint8) * 255
 
@@ -39619,7 +39896,8 @@ class MutarrisApp(QMainWindow):
                 continue
             h, w = prev_img.height(), prev_img.width()
             ptr = prev_img.bits()
-            ptr.setsize(h * w * 4)
+            if not USE_QT6:
+                ptr.setsize(h * w * 4)
             arr = np.frombuffer(ptr, np.uint8).reshape((h, w, 4))
             bin_mask = (arr[:, :, 3] > 20).astype(np.uint8) * 255
             if np.any(bin_mask > 0):
@@ -39943,7 +40221,8 @@ class MutarrisApp(QMainWindow):
                 qw, qh = rgb_q.width(), rgb_q.height()
                 bpl = rgb_q.bytesPerLine()
                 ptr = rgb_q.constBits()
-                ptr.setsize(qh * bpl)
+                if not USE_QT6:
+                    ptr.setsize(qh * bpl)
                 raw_buf = np.frombuffer(ptr, dtype=np.uint8).reshape((qh, bpl))
                 rgb_arr = np.ascontiguousarray(raw_buf[:, :qw * 3].reshape((qh, qw, 3)))
 
@@ -40031,7 +40310,8 @@ class MutarrisApp(QMainWindow):
         b_img = self.bleach_masks.get(file_path)
         if b_img is not None and not b_img.isNull():
             ptr = b_img.bits()
-            ptr.setsize(b_img.height() * b_img.width() * 4)
+            if not USE_QT6:
+                ptr.setsize(b_img.height() * b_img.width() * 4)
             arr = np.frombuffer(ptr, np.uint8).reshape((b_img.height(), b_img.width(), 4))
             if np.any(arr[:, :, 3] > 0):
                 return True
@@ -40339,7 +40619,8 @@ class MutarrisApp(QMainWindow):
             ph, pw = prev_qimg.height(), prev_qimg.width()
             h_img = ph
             ptr = prev_qimg.bits()
-            ptr.setsize(ph * pw * 4)
+            if not USE_QT6:
+                ptr.setsize(ph * pw * 4)
             arr = np.frombuffer(ptr, np.uint8).reshape((ph, pw, 4))
             binary = (arr[:, :, 3] > 20).astype(np.uint8)
             if np.any(binary):
@@ -40358,7 +40639,8 @@ class MutarrisApp(QMainWindow):
             ih, iw = inp_qimg.height(), inp_qimg.width()
             h_img = ih
             iptr = inp_qimg.bits()
-            iptr.setsize(ih * iw * 4)
+            if not USE_QT6:
+                iptr.setsize(ih * iw * 4)
             iarr = np.frombuffer(iptr, np.uint8).reshape((ih, iw, 4))
             ialpha = iarr[:, :, 3]
 
@@ -41233,7 +41515,10 @@ def main():
     if not app_icon.isNull():
         app.setWindowIcon(app_icon)
 
-    from PyQt5.QtNetwork import QLocalServer, QLocalSocket
+    if USE_QT6:
+        from PySide6.QtNetwork import QLocalServer, QLocalSocket
+    else:
+        from PyQt5.QtNetwork import QLocalServer, QLocalSocket
     if hasattr(os, "getuid"):
         uid_str = str(os.getuid())
     else:

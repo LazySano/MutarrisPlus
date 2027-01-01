@@ -21,43 +21,88 @@ from xml.sax.saxutils import escape as _xml_escape
 
 import cv2
 import numpy as np
-from PyQt5.QtCore import QPointF, QRectF, QSize, Qt, QTimer
-from PyQt5.QtGui import QBrush, QColor, QFont, QFontMetrics, QImage, QPainter, QPen, QPixmap, QTextDocument, QTextOption
-from PyQt5.QtWidgets import (
-    QAbstractItemView,
-    QApplication,
-    QCheckBox,
-    QComboBox,
-    QDialog,
-    QDoubleSpinBox,
-    QFileDialog,
-    QFormLayout,
-    QGroupBox,
-    QHBoxLayout,
-    QHeaderView,
-    QInputDialog,
-    QLabel,
-    QLayout,
-    QLineEdit,
-    QListWidget,
-    QListWidgetItem,
-    QMenu,
-    QMessageBox,
-    QRadioButton,
-    QSizePolicy,
-    QPushButton,
-    QSlider,
-    QSpinBox,
-    QSplitter,
-    QStyle,
-    QStyledItemDelegate,
-    QStyleOptionViewItem,
-    QTableWidget,
-    QTableWidgetItem,
-    QTabWidget,
-    QVBoxLayout,
-    QWidget,
-)
+from qt_runtime import USE_QT6
+
+if USE_QT6:
+    from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer
+else:
+    from PyQt5.QtCore import QPointF, QRectF, QSize, Qt, QTimer
+if USE_QT6:
+    from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QImage, QPainter, QPen, QPixmap, QTextDocument, QTextOption
+else:
+    from PyQt5.QtGui import QBrush, QColor, QFont, QFontMetrics, QImage, QPainter, QPen, QPixmap, QTextDocument, QTextOption
+if USE_QT6:
+    from PySide6.QtWidgets import (
+        QAbstractItemView,
+        QApplication,
+        QCheckBox,
+        QComboBox,
+        QDialog,
+        QDoubleSpinBox,
+        QFileDialog,
+        QFormLayout,
+        QGroupBox,
+        QHBoxLayout,
+        QHeaderView,
+        QInputDialog,
+        QLabel,
+        QLayout,
+        QLineEdit,
+        QListWidget,
+        QListWidgetItem,
+        QMenu,
+        QMessageBox,
+        QRadioButton,
+        QSizePolicy,
+        QPushButton,
+        QSlider,
+        QSpinBox,
+        QSplitter,
+        QStyle,
+        QStyledItemDelegate,
+        QStyleOptionViewItem,
+        QTableWidget,
+        QTableWidgetItem,
+        QTabWidget,
+        QVBoxLayout,
+        QWidget,
+    )
+else:
+    from PyQt5.QtWidgets import (
+        QAbstractItemView,
+        QApplication,
+        QCheckBox,
+        QComboBox,
+        QDialog,
+        QDoubleSpinBox,
+        QFileDialog,
+        QFormLayout,
+        QGroupBox,
+        QHBoxLayout,
+        QHeaderView,
+        QInputDialog,
+        QLabel,
+        QLayout,
+        QLineEdit,
+        QListWidget,
+        QListWidgetItem,
+        QMenu,
+        QMessageBox,
+        QRadioButton,
+        QSizePolicy,
+        QPushButton,
+        QSlider,
+        QSpinBox,
+        QSplitter,
+        QStyle,
+        QStyledItemDelegate,
+        QStyleOptionViewItem,
+        QTableWidget,
+        QTableWidgetItem,
+        QTabWidget,
+        QVBoxLayout,
+        QWidget,
+    )
 
 from ui_theme import (
     FilterableHeaderView,
@@ -386,6 +431,8 @@ class RawImageCleanDialog(QDialog):
 
         self._build_ui()
         self._load_cfg_into_controls(self._cfg)
+        if USE_QT6:
+            self.quick_form.sync()
         self._update_preview()
         install_rtl_button_icon_fix(self)
 
@@ -549,6 +596,26 @@ class RawImageCleanDialog(QDialog):
         btn_row.addStretch()
         btn_row.addWidget(btn_close)
         root.addLayout(btn_row)
+        if USE_QT6:
+            from quick_workspace import commands
+            commands(self, btn_row, [
+                ("تطبيق الصفحة", "brush", btn_apply_page),
+                ("تطبيق الفصل", "menu_book", btn_apply_all),
+                ("إعادة الأصل", "undo", btn_reset),
+                ("إغلاق", "close", btn_close),
+            ])
+
+        if USE_QT6:
+            from quick_forms import Form
+            ctrl_grp.setTitle("")
+            ctrl_grp.setWindowTitle("تصحيح التباين")
+            presets = [("", pre_grid.itemAt(i).widget()) for i in range(pre_grid.count())
+                       if pre_grid.itemAt(i).widget() is not None]
+            self.quick_form = Form(ctrl_grp, [
+                ("السواد", self.black_spin), ("البياض", self.white_spin),
+                ("غاما", self.gamma_spin), ("الحدّة", self.sharpen_spin),
+                ("", self.desat_cb), ("إعدادات جاهزة", None), *presets, ("", hint_split)
+            ], [], (360, 450))
 
     def _load_cfg_into_controls(self, cfg):
         c = normalize_levels_cfg(cfg)
@@ -1081,6 +1148,13 @@ class SeriesGlossaryDialog(QDialog):
         bot.addWidget(btn_save)
         bot.addWidget(btn_cancel)
         root.addLayout(bot)
+        if USE_QT6:
+            from quick_workspace import commands
+            commands(self, bot, [
+                ("حفظ وإغلاق", "save", btn_save),
+                ("فحص الفصل", "checklist", btn_scan),
+                ("إلغاء", "close", btn_cancel),
+            ])
 
     def _ordered_dict_names(self):
         names = [DEFAULT_GLOSSARY_NAME]
@@ -2407,6 +2481,12 @@ class QuickProofreadDialog(QDialog):
         bot.addWidget(self.btn_save)
         bot.addWidget(self.btn_close)
         self.root_layout.addWidget(self.bot_bar_widget)
+        if USE_QT6:
+            from quick_workspace import commands
+            commands(self, bot, [
+                ("حفظ التعديلات", "save", self.btn_save),
+                ("تصدير Word", "download", self.btn_export_word),
+            ])
 
     def _on_row_selected(self, r, _c, _pr, _pc):
         self._update_bubble_preview(r)
@@ -2650,7 +2730,10 @@ class QuickProofreadDialog(QDialog):
     def showEvent(self, event):
         super().showEvent(event)
         self._fit_table_columns()
-        from PyQt5.QtCore import QTimer
+        if USE_QT6:
+            from PySide6.QtCore import QTimer
+        else:
+            from PyQt5.QtCore import QTimer
         QTimer.singleShot(0, self._refresh_proofread_row_heights)
 
     def resizeEvent(self, event):
@@ -2684,7 +2767,10 @@ class QuickProofreadDialog(QDialog):
     def _update_single_row_height(self, r: int):
         if not hasattr(self, "table") or not (0 <= r < self.table.rowCount()):
             return
-        from PyQt5.QtWidgets import QStyleOptionViewItem
+        if USE_QT6:
+            from PySide6.QtWidgets import QStyleOptionViewItem
+        else:
+            from PyQt5.QtWidgets import QStyleOptionViewItem
         h_max = 38
         opt = QStyleOptionViewItem()
         opt.font = self.table.font()
@@ -3420,6 +3506,15 @@ class TeamPackDialog(QDialog):
         close_row.addWidget(btn_close)
         root.addLayout(close_row)
 
+        if USE_QT6:
+            from quick_forms import Form
+            self.quick_form = Form(self, [
+                ("إعدادات التصدير", None), ("", "cb_exp_presets"), ("", "cb_exp_fonts"),
+                ("", "cb_exp_watermark"), ("", "cb_exp_glossary"), ("", "cb_exp_toolbar"),
+                ("", btn_export), ("استيراد حزمة", None), ("", btn_pick),
+                ("", "lbl_pack_summary"), ("", "btn_imp_merge"), ("", "btn_imp_replace"),
+            ], [("إغلاق", "close", btn_close)])
+
     def _do_export(self):
         from ui_theme import pick_save_file
         out_path = pick_save_file(
@@ -3635,6 +3730,13 @@ class ToolbarCustomizerDialog(QDialog):
         bot.addWidget(btn_save)
         bot.addWidget(btn_cancel)
         root.addLayout(bot)
+
+        if USE_QT6:
+            from quick_forms import Form
+            self.quick_form = Form(self, [
+                ("حدّد الأدوات المثبّتة واسحب لترتيبها", None), ("", "list_widget"),
+                ("", btn_up), ("", btn_down), ("", btn_reset)
+            ], [("حفظ وتطبيق", "save", btn_save), ("إلغاء", "close", btn_cancel)])
 
     def _populate_list(self):
         self.list_widget.clear()
@@ -3977,6 +4079,17 @@ class ChapterHandoffDialog(QDialog):
         btn_close.clicked.connect(self.accept)
         bot.addWidget(btn_close)
         root.addLayout(bot)
+
+        if USE_QT6:
+            from quick_forms import Form
+            fields = [("", "lbl_cur_ch"), ("مرحلة التسليم", None), ("", "cmb_role"),
+                      ("ملاحظة للفريق", "edt_note"), ("", "rb_full"), ("", "rb_light"),
+                      ("", btn_team)]
+            if hasattr(self._main, "open_quick_proofread_dialog"):
+                fields.append(("", btn_pr))
+            self.quick_form = Form(self, fields + [("", btn_close)], [
+                ("تصدير حزمة", "download", self.btn_export_zip),
+                ("استيراد حزمة", "folder_open", self.btn_import_zip)])
 
     def _open_team_pack(self):
         if hasattr(self._main, "open_team_pack_dialog"):

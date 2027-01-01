@@ -18,8 +18,16 @@ from collections import defaultdict
 import cv2
 import numpy as np
 
-from PyQt5.QtGui import QFont, QFontMetrics, QImage, QPainter, QTextDocument, QColor
-from PyQt5.QtCore import Qt
+from qt_runtime import USE_QT6
+
+if USE_QT6:
+    from PySide6.QtGui import QFont, QFontMetrics, QImage, QPainter, QTextDocument, QColor
+else:
+    from PyQt5.QtGui import QFont, QFontMetrics, QImage, QPainter, QTextDocument, QColor
+if USE_QT6:
+    from PySide6.QtCore import Qt
+else:
+    from PyQt5.QtCore import Qt
 
 
 USER_MEMORY_PATH = os.path.expanduser("~/.config/Mutarris/user_style_memory.json")
@@ -88,7 +96,8 @@ def render_qt_ink_mask(text, font_family, px_size, lsp_pct, bold=True, stretch=1
     p.end()
 
     ptr = qimg.bits()
-    ptr.setsize(H * W * 4)
+    if not USE_QT6:
+        ptr.setsize(H * W * 4)
     arr = np.frombuffer(ptr, np.uint8).reshape((H, W, 4))
     gray = cv2.cvtColor(arr, cv2.COLOR_BGRA2GRAY)
     ink_full = (gray < 190).astype(np.uint8) * 255

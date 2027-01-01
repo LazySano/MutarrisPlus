@@ -3,17 +3,36 @@
 
 import json
 import os
-from PyQt5.QtCore import Qt, QEvent, QRect, QRectF, QSize, QTimer
-from PyQt5.QtGui import QColor, QPainter, QPainterPath, QPen
-from PyQt5.QtWidgets import (
-    QFrame,
-    QHBoxLayout,
-    QLabel,
-    QPushButton,
-    QScrollArea,
-    QVBoxLayout,
-    QWidget,
-)
+from qt_runtime import USE_QT6
+
+if USE_QT6:
+    from PySide6.QtCore import Qt, QEvent, QRect, QRectF, QSize, QTimer
+else:
+    from PyQt5.QtCore import Qt, QEvent, QRect, QRectF, QSize, QTimer
+if USE_QT6:
+    from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+else:
+    from PyQt5.QtGui import QColor, QPainter, QPainterPath, QPen
+if USE_QT6:
+    from PySide6.QtWidgets import (
+        QFrame,
+        QHBoxLayout,
+        QLabel,
+        QPushButton,
+        QScrollArea,
+        QVBoxLayout,
+        QWidget,
+    )
+else:
+    from PyQt5.QtWidgets import (
+        QFrame,
+        QHBoxLayout,
+        QLabel,
+        QPushButton,
+        QScrollArea,
+        QVBoxLayout,
+        QWidget,
+    )
 
 try:
     from ui_theme import set_widget_variant, svg_icon

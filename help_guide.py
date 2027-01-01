@@ -6,32 +6,64 @@
 """
 
 import base64
+from functools import lru_cache
 import re
 import sys
 
-from PyQt5.QtCore import QBuffer, QIODevice, QRectF, QSize, Qt, QUrl
-from PyQt5.QtGui import (
-    QColor,
-    QDesktopServices,
-    QFont,
-    QImage,
-    QPainter,
-    QPen,
-    QTextBlockFormat,
-    QTextCursor,
-    QTextOption,
-)
-from PyQt5.QtWidgets import (
-    QDialog,
-    QFrame,
-    QHBoxLayout,
-    QLabel,
-    QListWidget,
-    QListWidgetItem,
-    QPushButton,
-    QTextBrowser,
-    QVBoxLayout,
-)
+from qt_runtime import USE_QT6
+
+if USE_QT6:
+    from PySide6.QtCore import QBuffer, QIODevice, QRectF, QSize, Qt, QUrl
+else:
+    from PyQt5.QtCore import QBuffer, QIODevice, QRectF, QSize, Qt, QUrl
+if USE_QT6:
+    from PySide6.QtGui import (
+        QColor,
+        QDesktopServices,
+        QFont,
+        QImage,
+        QPainter,
+        QPen,
+        QTextBlockFormat,
+        QTextCursor,
+        QTextOption,
+    )
+else:
+    from PyQt5.QtGui import (
+        QColor,
+        QDesktopServices,
+        QFont,
+        QImage,
+        QPainter,
+        QPen,
+        QTextBlockFormat,
+        QTextCursor,
+        QTextOption,
+    )
+if USE_QT6:
+    from PySide6.QtWidgets import (
+        QDialog,
+        QFrame,
+        QHBoxLayout,
+        QLabel,
+        QListWidget,
+        QListWidgetItem,
+        QPushButton,
+        QTextBrowser,
+        QVBoxLayout,
+    )
+else:
+    from PyQt5.QtWidgets import (
+        QDialog,
+        QFrame,
+        QHBoxLayout,
+        QLabel,
+        QListWidget,
+        QListWidgetItem,
+        QPushButton,
+        QTextBrowser,
+        QVBoxLayout,
+    )
 
 try:
     from ui_theme import set_widget_variant, svg_icon
@@ -61,6 +93,7 @@ def _qimage_to_data_uri(img: QImage) -> str:
     return "data:image/png;base64," + base64.b64encode(raw).decode("ascii")
 
 
+@lru_cache(maxsize=48)
 def _icon_data_uri(icon_name: str, badge: str = "", color: str = "#93c5fd") -> str:
     fn = _get_tool_icon_fn()
     if fn is not None:
@@ -81,6 +114,7 @@ def _icon_data_uri(icon_name: str, badge: str = "", color: str = "#93c5fd") -> s
     return ""
 
 
+@lru_cache(maxsize=48)
 def _render_workflow_banner() -> str:
     w, h = 560, 96
     img = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
@@ -132,6 +166,7 @@ def _render_workflow_banner() -> str:
     return _qimage_to_data_uri(img)
 
 
+@lru_cache(maxsize=48)
 def _render_layers_diagram() -> str:
     w, h = 540, 124
     img = QImage(w, h, QImage.Format_ARGB32_Premultiplied)
@@ -295,13 +330,13 @@ class MutarrisHelpDialog(QDialog):
             new_fmt = QTextBlockFormat(bfmt)
             new_fmt.setLayoutDirection(Qt.RightToLeft)
             if is_centered:
-                new_fmt.setLineHeight(115, QTextBlockFormat.ProportionalHeight)
+                new_fmt.setLineHeight(115, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value if USE_QT6 else QTextBlockFormat.ProportionalHeight)
             elif is_heading or in_table:
                 new_fmt.setAlignment(Qt.AlignRight | Qt.AlignAbsolute)
-                new_fmt.setLineHeight(115, QTextBlockFormat.ProportionalHeight)
+                new_fmt.setLineHeight(115, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value if USE_QT6 else QTextBlockFormat.ProportionalHeight)
             else:
                 new_fmt.setAlignment(Qt.AlignJustify)
-                new_fmt.setLineHeight(118, QTextBlockFormat.ProportionalHeight)
+                new_fmt.setLineHeight(118, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value if USE_QT6 else QTextBlockFormat.ProportionalHeight)
             cur.setBlockFormat(new_fmt)
             blk = blk.next()
 
@@ -596,12 +631,22 @@ class MutarrisHelpDialog(QDialog):
         bottom.addWidget(btn_close)
 
         root.addLayout(bottom)
+        if USE_QT6:
+            from quick_workspace import commands
+            commands(self, bottom, [
+                ("جولة سريعة", "visibility", btn_tour),
+                ("دعم المطوّر", "open_with", self.btn_support),
+                ("إغلاق", "close", btn_close),
+            ])
 
     def _launch_onboarding_tour(self):
         parent = self.parent()
         self.accept()
         if parent is not None and hasattr(parent, "start_onboarding_tour"):
-            from PyQt5.QtCore import QTimer
+            if USE_QT6:
+                from PySide6.QtCore import QTimer
+            else:
+                from PyQt5.QtCore import QTimer
             QTimer.singleShot(120, parent.start_onboarding_tour)
 
     def _on_page_changed(self, row: int):

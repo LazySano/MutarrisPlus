@@ -10,8 +10,16 @@ Mutarris Project Manager (مدير مشروع المُطَرِّس بلس للم
 import os
 import json
 import time
-from PyQt5.QtGui import QImage, QColor, QPolygonF
-from PyQt5.QtCore import QPointF
+from qt_runtime import USE_QT6
+
+if USE_QT6:
+    from PySide6.QtGui import QImage, QColor, QPolygonF
+else:
+    from PyQt5.QtGui import QImage, QColor, QPolygonF
+if USE_QT6:
+    from PySide6.QtCore import QPointF
+else:
+    from PyQt5.QtCore import QPointF
 
 PROJECT_FILENAME = "project.mutarris"
 LEGACY_PROJECT_FILENAME = "project.cleanmanga"
@@ -84,7 +92,8 @@ def _qimage_has_content(qimg, thresh=1):
     q_argb = qimg if qimg.format() in (QImage.Format_ARGB32, QImage.Format_ARGB32_Premultiplied) else qimg.convertToFormat(QImage.Format_ARGB32)
     bpl = q_argb.bytesPerLine()
     ptr = q_argb.constBits()
-    ptr.setsize(h * bpl)
+    if not USE_QT6:
+        ptr.setsize(h * bpl)
     import numpy as np
     raw = np.frombuffer(ptr, np.uint8).reshape((h, bpl))
     arr = raw[:, :w * 4].reshape((h, w, 4))

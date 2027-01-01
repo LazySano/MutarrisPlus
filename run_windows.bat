@@ -2,6 +2,10 @@
 chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
+if /I not "%~1"=="--classic" (
+    call run_studio.bat
+    exit /b
+)
 
 if not exist ".venv_win\Scripts\python.exe" (
     echo [INFO] Creating .venv_win and installing requirements ...

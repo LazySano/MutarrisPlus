@@ -47,8 +47,8 @@ Use a Python 3.12 virtual environment. Some AI tools require additional model fi
 git clone https://github.com/LazySano/MutarrisPlus.git
 cd MutarrisPlus
 py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe mutarris.py
+.\.venv\Scripts\python.exe -m pip install -r requirements-studio.txt
+.\.venv\Scripts\python.exe studio.py
 ```
 
 #### Linux
@@ -57,9 +57,31 @@ py -3.12 -m venv .venv
 git clone https://github.com/LazySano/MutarrisPlus.git
 cd MutarrisPlus
 python3.12 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python mutarris.py
+.venv/bin/python -m pip install -r requirements-studio.txt
+.venv/bin/python studio.py
 ```
+
+<div dir="rtl">
+
+## التحديثات والإصدارات
+
+يفحص التطبيق الإصدارات المستقرة في [صفحة الإصدارات](https://github.com/LazySano/MutarrisPlus/releases) بعد فتح البرنامج. تظهر ملاحظات الإصدار عند وجود إصدار أحدث متوافق مع نظامك. اختر تحديث النسخة المحمولة أو فتح صفحة الإصدار أو تأجيل التحديث. يعيد الفحص اليدوي من الأدوات المتقدمة إظهار الإصدار الذي تخطّيته.
+
+لتشغيل واجهة Qt Quick على ويندوز، استخدم <code>run_windows.bat</code>. تظل واجهة PyQt5 متاحة عبر <code>run_windows.bat --classic</code> أو <code>python mutarris.py</code>.
+
+### نشر إصدار للمشرفين
+
+1. حدّث [ملاحظات الإصدار](RELEASE.md) واكتب التغييرات التي تريد إظهارها للمستخدم.
+2. ارفع التعديلات ثم أنشئ وسمًا جديدًا مثل <code>v1.1.0</code> على الالتزام المطلوب، أو شغّل مسار الإصدار يدويًا من Actions برقم جديد.
+3. انتظر نجاح بناء ويندوز ولينكس وظهور الحزم الأربع في صفحة الإصدار. يأخذ التطبيق رقم النسخة من الوسم والملاحظات من وصف الإصدار المنشور. تعديل الملف وحده لا يرسل إشعارًا.
+
+</div>
+
+## Updates and releases
+
+Packaged builds check this fork for a newer stable release. Review the notes before installing, or skip a version and check again manually. Maintainers can edit [RELEASE.md](RELEASE.md) and push a new numeric tag such as `v1.1.0`. The release workflow packages Qt Quick for Windows and Linux, writes the version into each build, and publishes the Markdown notes and platform archives. Use the full ZIP for a first installation.
+
+Qt Quick uses PySide6, Tajawal and Material Symbols Rounded. See the [font license](ui_fonts/OFL.txt) and [icon license](ui_fonts/Symbols-LICENSE.txt). The classic editor remains available via `python mutarris.py`.
 
 ## المساهمات والاعتمادات · Credits
 

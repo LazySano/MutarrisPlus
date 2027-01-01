@@ -3,7 +3,7 @@
 
 import os
 import sys
-from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, get_module_file_attribute
 
 block_cipher = None
 
@@ -12,8 +12,11 @@ project_root = os.path.abspath(SPECPATH)
 # Only the 5 approved fonts + icon + style_engine JSON calibration data are bundled.
 # Large ONNX models (~730 MB) are placed next to the executable so builds stay fast.
 datas = [
+    (os.path.join(project_root, "qml"), "qml"),
+    (os.path.join(project_root, "logo.svg"), "."),
     (os.path.join(project_root, "mutarris_icon.png"), "."),
     (os.path.join(project_root, "fonts"), "fonts"),
+    (os.path.join(project_root, "ui_fonts"), "ui_fonts"),
     (os.path.join(project_root, "ocr_assets"), "ocr_assets"),
     (os.path.join(project_root, "style_engine", "golden_corpus_185_187.json"), "style_engine"),
     (os.path.join(project_root, "style_engine", "qt_font_calibration.json"), "style_engine"),
@@ -30,10 +33,8 @@ try:
     datas += collect_data_files("rapidocr_onnxruntime")
 except Exception:
     pass
-try:
-    datas += collect_data_files("wordninja")
-except Exception:
-    pass
+word_data = os.path.dirname(get_module_file_attribute("wordninja"))
+datas.append((os.path.join(word_data, "wordninja", "wordninja_words.txt.gz"), "wordninja"))
 
 hiddenimports = [
     "pykakasi",
@@ -44,8 +45,8 @@ hiddenimports = [
     "pytoshop.codecs",
     "packbits",
     "onnxruntime",
-    "PyQt5.QtSvg",
-    "PyQt5.QtNetwork",
+    "PySide6.QtSvg",
+    "PySide6.QtNetwork",
     "style_engine",
     "style_engine.arabic_style_brain",
     "advanced_tools",
@@ -66,6 +67,10 @@ hiddenimports = [
 ]
 
 excludes = [
+    "PyQt5",
+    "PySide6.QtWebEngineCore",
+    "PySide6.QtWebEngineQuick",
+    "PySide6.QtWebEngineWidgets",
     "_private_creator",
     "creator_bridge",
     "tkinter",
@@ -105,7 +110,7 @@ if sys.platform == "win32":
             extra_binaries.append((dll_path, "."))
 
 a = Analysis(
-    ["mutarris.py"],
+    ["studio.py"],
     pathex=[project_root],
     binaries=extra_binaries,
     datas=datas,
@@ -120,6 +125,17 @@ a = Analysis(
     noarchive=False,
 )
 
+# Qt's QML hook includes optional browser and 3D modules even for 2D controls.
+def needed_resource(entry):
+    path = entry[0].replace("\\", "/").lower()
+    return not any(token in path for token in (
+        "qtwebengine", "qt6webengine", "qtwebview", "qt6webview", "qtquick3d",
+        "qt6quick3d", "qtgraphs", "qt6graphs", "qtcharts", "qt6charts",
+        "qtdatavisualization", "qt6datavisualization", "qt3d/", "qt63d",
+    ))
+
+a.binaries = [item for item in a.binaries if needed_resource(item)]
+a.datas = [item for item in a.datas if needed_resource(item)]
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
 exe = EXE(

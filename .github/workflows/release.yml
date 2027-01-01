@@ -1,4 +1,4 @@
-name: بناء وإصدار المُطَرِّس (ويندوز ولينكس)
+name: بناء وإصدار المُطَرِّس بلس (ويندوز ولينكس)
 
 on:
   push:
@@ -9,35 +9,49 @@ on:
       tag_name:
         description: 'رقم الإصدار (مثال: v1.0.0)'
         required: true
-        default: 'v1.0.0'
+
 
 permissions:
   contents: write
 
+env:
+  RELEASE_TAG: ${{ inputs.tag_name || github.ref_name }}
+  MODEL_SHA256: aafe3e826c46c9f8758a8dcd1afaced65cd6a3b93f039eb6eeb7ca0b884e1b62
+
 jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate stable tag and release notes
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          test -s RELEASE.md
   build-windows:
+    needs: validate
     name: بناء نسخة ويندوز
     runs-on: windows-latest
     steps:
       - name: جلب الشيفرة المصدرية
         uses: actions/checkout@v4
 
-      - name: إعداد بايثون 3.11
+      - name: إعداد بايثون 3.12
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.12'
 
       - name: تثبيت المتطلبات وأداة البناء
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pyinstaller
+          pip install -r requirements-build.txt
           pip uninstall -y opencv-python
           pip install --force-reinstall --no-deps "opencv-python-headless>=4.8.0"
 
-      - name: مزامنة مكتبات التشغيل لويندوز
+      - name: Test both editor runtimes
         run: |
-          python -c "import os, shutil, PyQt5; qt_bin = os.path.join(os.path.dirname(PyQt5.__file__), 'Qt5', 'bin'); sys32 = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32'); [shutil.copy2(os.path.join(sys32, n), os.path.join(qt_bin, n)) for n in ('msvcp140.dll','msvcp140_1.dll','msvcp140_2.dll','vcruntime140.dll','vcruntime140_1.dll','concrt140.dll') if os.path.exists(os.path.join(sys32, n)) and os.path.exists(os.path.join(qt_bin, n))]; print('SYNCED_QT_BIN:', qt_bin)"
-          python -c "import PyQt5.QtWidgets, onnxruntime; print('WIN_IMPORT_OK', onnxruntime.__version__)"
+          python -m unittest discover -s tests
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python check_qt6.py
 
       - name: بناء البرنامج لويندوز
         env:
@@ -49,8 +63,10 @@ jobs:
         run: |
           if (!(Test-Path "dist\Mutarris\fonts")) { New-Item -ItemType Directory -Path "dist\Mutarris\fonts" | Out-Null }
           Copy-Item -Path "fonts\*" -Destination "dist\Mutarris\fonts" -Recurse -Force
-          $ver = "${{ github.event.inputs.tag_name || github.ref_name }}".TrimStart('v')
+          $ver = $env:RELEASE_TAG.TrimStart('v')
           Set-Content -Path "dist\Mutarris\version.txt" -Value $ver -Encoding UTF8 -NoNewline
+          $p = Start-Process -FilePath "dist\Mutarris\Mutarris.exe" -ArgumentList "--smoke-test" -Wait -PassThru -WindowStyle Hidden
+          if ($p.ExitCode) { throw "Packaged application failed to start" }
 
       - name: تنزيل نموذج قراءة الإنجليزية (Florence-2 INT8)
         shell: pwsh
@@ -81,7 +97,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download models-v1 -p models-bundle.zip -D .
+          gh release download models-v1 -R adil7sai7/Mutarris -p models-bundle.zip -D .
+          if ((Get-FileHash models-bundle.zip).Hash -ne $env:MODEL_SHA256) { throw "Invalid model bundle" }
           Expand-Archive -Path models-bundle.zip -DestinationPath dist\Mutarris\models -Force
           Remove-Item models-bundle.zip -Force
 
@@ -99,16 +116,17 @@ jobs:
             Mutarris-Windows-update.zip
 
   build-linux:
+    needs: validate
     name: بناء نسخة لينكس
     runs-on: ubuntu-latest
     steps:
       - name: جلب الشيفرة المصدرية
         uses: actions/checkout@v4
 
-      - name: إعداد بايثون 3.11
+      - name: إعداد بايثون 3.12
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: '3.12'
 
       - name: تثبيت مكتبات النظام المطلوبة
         run: |
@@ -119,7 +137,7 @@ jobs:
       - name: تثبيت المتطلبات وأداة البناء
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt pyinstaller
+          pip install -r requirements-build.txt
           pip uninstall -y opencv-python
           pip install --force-reinstall --no-deps "opencv-python-headless>=4.8.0"
 
@@ -130,8 +148,9 @@ jobs:
         run: |
           mkdir -p dist/Mutarris/fonts
           cp -rf fonts/* dist/Mutarris/fonts/
-          VER="${{ github.event.inputs.tag_name || github.ref_name }}"
+          VER="$RELEASE_TAG"
           printf "%s" "${VER#v}" > dist/Mutarris/version.txt
+          dist/Mutarris/Mutarris --smoke-test
           chmod +x dist/Mutarris/Mutarris
 
       - name: تنزيل نموذج قراءة الإنجليزية (Florence-2 INT8)
@@ -156,8 +175,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download models-v1 -p models-bundle.zip -D .
+          gh release download models-v1 -R adil7sai7/Mutarris -p models-bundle.zip -D .
           mkdir -p dist/Mutarris/models
+          echo "$MODEL_SHA256  models-bundle.zip" | sha256sum -c -
           unzip -o models-bundle.zip -d dist/Mutarris/models
           rm -f models-bundle.zip
 
@@ -179,6 +199,7 @@ jobs:
     needs: [build-windows, build-linux]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - name: تنزيل الحزمتين
         uses: actions/download-artifact@v4
         with:
@@ -188,40 +209,11 @@ jobs:
       - name: نشر صفحة الإصدار بالعربية
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.event.inputs.tag_name || github.ref_name }}
-          name: "المُطَرِّس — الإصدار ${{ github.event.inputs.tag_name || github.ref_name }}"
-          body: |
-            <div dir="rtl" align="right">
-
-            # المُطَرِّس
-
-            حمّل الملف المناسب لجهازك فقط، فكّ الضغط، ثم شغّل البرنامج بنقرتين دون تثبيت:
-
-            - **ويندوز (64 بت):** حمّل `Mutarris-Windows.zip` ← فكّ الضغط ← شغّل `Mutarris.exe`
-            - **لينكس (64 بت):** حمّل `Mutarris-Linux.zip` ← فكّ الضغط ← شغّل `Mutarris`
-
-            - الأداة تعمل بكفاءة أكثر مع اليابانية، لأني بنيتها لأجلها في الأساس، ثم أضفت الإنجليزية ملحقًا فقط.
-            - صنعت الأداة لأنقل ترجمات الحلقات للمانغا أيضًا، وهي نافعة لترجمة الفصول القديمة رديئة الجودة، ويمكنك أن ترى تطبيقًا عليها في حسابي في تويتر.
-            - الأداة مفتوحة المصدر، وهي مخصصة للترجمة العربية والمانغا فقط، ولا رغبة عندي بتعجيمها ولا تخصيصها للمانهوا ولا غيرها. يمكنك تحميلها بنفسك وطلب فعل ما تشاءه بها من أي وكيل ذكاء اصطناعي.
-            - تعمل الأداة بكفاءة للعمل الفردي (من يترجم ويبيض وينسق...إلخ بنفسه)، ولكنها تدعم العمل الجماعي كذلك.
-            - أضفت كافة المراحل التي أدركها للأداة، من تبييض وتنقية وترميم، تنسيق وقولبة ومحاكاة، ترجمة وتدقيق ومراجعة، وسأسعد بأي اقتراحات.
-            - بنيت الأداة على لينكس مينت وهي مستقرة هناك. جربتها على ويندوز ولكن لا أعلم باستقرارها، يسعدني أن ترسلوا لي أي أخطاء.
-            - الأداة تجمع أدوات ذكاء اصطناعي كثيرة للتبييض والتنسيق...إلخ. أغلبها لم أصنعه بنفسي ومحفوظ لمن طوره.
-            - يسعدني أن تقيّم الأداة بـ"نجمة".
-            - لا تتردد أبدًا في التواصل معي على تويتر إن واجهت أي مشكلة.
-            - الأداة مجانية بالكامل، ولكن سأسعد إن دعمتني من [Buy Me a Coffee](https://buymeacoffee.com/adil7sai).
-
-            **شكر وحفظ حقوق:**
-            - **Comic Text Detector** (`dmMaze`) — كشف الفقاعات والنصوص.
-            - **LaMa** (`advimman`) — الترميم وإزالة النصوص فوق الخلفيات.
-            - **Manga-OCR** (`kha-white`) — قراءة النصوص اليابانية.
-            - **Florence-2** (`Microsoft`) — قراءة النصوص الإنجليزية.
-            - **RapidOCR / PaddleOCR** (`SWHL` / `PaddlePaddle`) — المساندة في كشف النصوص اللاتينية.
-            - **PyQt5** و**ONNX Runtime** — الواجهة وتشغيل النماذج محليًّا.
-
-            راسلوني إذا واجهتكم مشكلة أو أردتم إضافة أي ميزة على تويتر @Adil7Sai أو الإيميل adil7sai7@gmail.com.
-
-            </div>
+          tag_name: ${{ env.RELEASE_TAG }}
+          target_commitish: ${{ github.sha }}
+          name: "المُطَرِّس بلس — ${{ env.RELEASE_TAG }}"
+          body_path: RELEASE.md
+          fail_on_unmatched_files: true
           files: |
             release_assets/Mutarris-Windows.zip
             release_assets/Mutarris-Windows-update.zip

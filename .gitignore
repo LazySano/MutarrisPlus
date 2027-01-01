@@ -49,3 +49,10 @@ Thumbs.db
 
 # Local QA checklist (personal)
 فحص_المطرس_الشامل.html
+
+# Local packaging diagnostics
+/build-studio/
+/dist-studio/
+/build-studio.log
+/studio-build-trace.log
+/qt6-log.txt

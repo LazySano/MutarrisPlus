@@ -16,6 +16,12 @@ mkdir -p "$OUT_DIR/models/manga_ocr" "$OUT_DIR/style_engine" "$OUT_DIR/fonts"
 # Core Python source files (no _private_creator, no *.bak)
 PY_FILES=(
     mutarris.py
+    qt_runtime.py
+    quick_workspace.py
+    quick_forms.py
+    studio.py
+    onboarding_tour.py
+    updater.py
     cleaner.py
     advanced_tools.py
     ai_region_tools.py
@@ -37,9 +43,13 @@ META_FILES=(
     mutarris_icon.png
     mutarris_icon.ico
     requirements.txt
+    requirements-studio.txt
+    requirements-build.txt
+    logo.svg
     mutarris.spec
     build_windows.bat
     run_windows.bat
+    run_studio.bat
     README.md
 )
 for f in "${META_FILES[@]}"; do
@@ -48,7 +58,9 @@ for f in "${META_FILES[@]}"; do
     fi
 done
 
-# Only the 4 approved fonts
+cp -r "$SRC_DIR/qml" "$OUT_DIR/"
+mkdir -p "$OUT_DIR/ui_fonts"
+cp -f "$SRC_DIR/ui_fonts/"* "$OUT_DIR/ui_fonts/"
 cp -f "$SRC_DIR/fonts/"* "$OUT_DIR/fonts/"
 
 # Clean style_engine (no benchmark_188_outputs, no __pycache__)

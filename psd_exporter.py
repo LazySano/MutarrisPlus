@@ -19,11 +19,22 @@ import pytoshop.codecs
 pytoshop.codecs.packbits = packbits
 from pytoshop import layers, tagged_block, enums, core, image_data, util as _psd_util
 
-from PyQt5.QtGui import (
-    QImage, QPixmap, QPainter, QTextDocument, QTextCursor, QFont,
-    QColor, QPen, QBrush, QTextBlockFormat, QTextCharFormat, QTextOption
-)
-from PyQt5.QtCore import Qt, QRectF
+from qt_runtime import USE_QT6
+
+if USE_QT6:
+    from PySide6.QtGui import (
+        QImage, QPixmap, QPainter, QTextDocument, QTextCursor, QFont,
+        QColor, QPen, QBrush, QTextBlockFormat, QTextCharFormat, QTextOption
+    )
+else:
+    from PyQt5.QtGui import (
+        QImage, QPixmap, QPainter, QTextDocument, QTextCursor, QFont,
+        QColor, QPen, QBrush, QTextBlockFormat, QTextCharFormat, QTextOption
+    )
+if USE_QT6:
+    from PySide6.QtCore import Qt, QRectF
+else:
+    from PyQt5.QtCore import Qt, QRectF
 
 
 def _get_cleaner_module():
@@ -60,7 +71,8 @@ def _qimage_to_straight_rgba_np(qimg):
     straight = qimg if qimg.format() == QImage.Format_ARGB32 else qimg.convertToFormat(QImage.Format_ARGB32)
     bpl = straight.bytesPerLine()
     ptr = straight.constBits()
-    ptr.setsize(h * bpl)
+    if not USE_QT6:
+        ptr.setsize(h * bpl)
     raw = np.frombuffer(ptr, dtype=np.uint8).reshape((h, bpl))
     bgra = raw[:, :w * 4].reshape((h, w, 4))
     rgba = np.empty((h, w, 4), dtype=np.uint8)
@@ -196,7 +208,7 @@ def render_single_text_to_rgba(t, w_canvas, h_canvas):
         bfmt = QTextBlockFormat()
         bfmt.setAlignment(align_val)
         bfmt.setLayoutDirection(fb_dir)
-        bfmt.setLineHeight(t.get("line_spacing", 75), QTextBlockFormat.ProportionalHeight)
+        bfmt.setLineHeight(t.get("line_spacing", 75), QTextBlockFormat.LineHeightTypes.ProportionalHeight.value if USE_QT6 else QTextBlockFormat.ProportionalHeight)
         cursor.setBlockFormat(bfmt)
 
         text_col = t.get("color", QColor(0, 0, 0))
@@ -490,7 +502,8 @@ def export_page_to_psd(image_path, texts_list=None, bleach_qimg=None, inpaint_qi
     merged_rgb_q = merged_qimg.convertToFormat(QImage.Format_RGB888)
     m_bpl = merged_rgb_q.bytesPerLine()
     m_ptr = merged_rgb_q.constBits()
-    m_ptr.setsize(h * m_bpl)
+    if not USE_QT6:
+        m_ptr.setsize(h * m_bpl)
     m_raw = np.frombuffer(m_ptr, dtype=np.uint8).reshape((h, m_bpl))
     merged_rgb = m_raw[:, :w * 3].reshape((h, w, 3))
     psd.image_data = image_data.ImageData(
@@ -582,11 +595,18 @@ def export_chapter_to_psd(images_list, texts_history=None, bleach_masks=None,
     return success_count, exported_files
 
 
-from PyQt5.QtWidgets import (
-    QDialog, QLayout, QVBoxLayout, QHBoxLayout, QRadioButton,
-    QCheckBox, QPushButton, QLabel, QProgressBar, QFileDialog, QMessageBox,
-    QLineEdit, QGroupBox
-)
+if USE_QT6:
+    from PySide6.QtWidgets import (
+        QDialog, QLayout, QVBoxLayout, QHBoxLayout, QRadioButton,
+        QCheckBox, QPushButton, QLabel, QProgressBar, QFileDialog, QMessageBox,
+        QLineEdit, QGroupBox
+    )
+else:
+    from PyQt5.QtWidgets import (
+        QDialog, QLayout, QVBoxLayout, QHBoxLayout, QRadioButton,
+        QCheckBox, QPushButton, QLabel, QProgressBar, QFileDialog, QMessageBox,
+        QLineEdit, QGroupBox
+    )
 
 
 class PSDExportDialog(QDialog):
@@ -729,7 +749,10 @@ class PSDExportDialog(QDialog):
 
         self.btn_export = QPushButton("تصدير PSD")
         try:
-            from PyQt5.QtCore import QSize
+            if USE_QT6:
+                from PySide6.QtCore import QSize
+            else:
+                from PyQt5.QtCore import QSize
             from ui_theme import svg_icon
             self.btn_export.setIcon(svg_icon("layers", "#ffffff", 15))
             self.btn_export.setIconSize(QSize(15, 15))
@@ -778,6 +801,14 @@ class PSDExportDialog(QDialog):
             install_rtl_button_icon_fix(self)
         except Exception:
             pass
+
+        if USE_QT6:
+            from quick_forms import Form
+            self.quick_form = Form(self, [
+                ("الصفحات والطبقات", None), ("", "radio_current"), ("", "radio_all"),
+                ("مجلد التصدير", None), ("المسار", "path_edit"), ("", btn_browse),
+                ("", "chk_open_folder"), ("", "progress_bar"), ("", "status_lbl"),
+            ], [("تصدير PSD", "layers", self.btn_export), ("إلغاء", "close", btn_cancel)], (570, 490))
 
     def _on_cancel(self):
         if self._exporting:
@@ -866,7 +897,10 @@ class PSDExportDialog(QDialog):
             out_psd = os.path.join(out_dir, f"{stem}.psd")
 
             self.status_lbl.setText("جارٍ توليد طبقات الفوتوشوب...")
-            from PyQt5.QtWidgets import QApplication
+            if USE_QT6:
+                from PySide6.QtWidgets import QApplication
+            else:
+                from PyQt5.QtWidgets import QApplication
             QApplication.processEvents()
 
             t_list = self.main_window.texts_history.get(fpath, [])
@@ -892,7 +926,10 @@ class PSDExportDialog(QDialog):
                 self.status_lbl.setText(f"✓ صُدّر {stem}.psd بنجاح.")
                 QMessageBox.information(self, "نجاح التصدير", f"صُدّر ملف الفوتوشوب بنجاح:\n{out_psd}")
                 if self.chk_open_folder.isChecked():
-                    from PyQt5.QtCore import QTimer
+                    if USE_QT6:
+                        from PySide6.QtCore import QTimer
+                    else:
+                        from PyQt5.QtCore import QTimer
                     QTimer.singleShot(150, lambda d=out_dir: self._open_in_file_manager(d))
                 self.accept()
             else:
@@ -911,7 +948,10 @@ class PSDExportDialog(QDialog):
             def update_prg(cur, tot, msg):
                 self.progress_bar.setValue(cur)
                 self.status_lbl.setText(msg)
-                from PyQt5.QtWidgets import QApplication
+                if USE_QT6:
+                    from PySide6.QtWidgets import QApplication
+                else:
+                    from PyQt5.QtWidgets import QApplication
                 QApplication.processEvents()
 
             succ, files = export_chapter_to_psd(
@@ -940,7 +980,10 @@ class PSDExportDialog(QDialog):
                 f"صُدّر {succ} ملف فوتوشوب (PSD) بنجاح إلى:\n{out_dir}\n\nيمكنك الآن فتحها والتعديل المباشر على طبقاتها بالفوتوشوب."
             )
             if self.chk_open_folder.isChecked():
-                from PyQt5.QtCore import QTimer
+                if USE_QT6:
+                    from PySide6.QtCore import QTimer
+                else:
+                    from PyQt5.QtCore import QTimer
                 QTimer.singleShot(150, lambda d=out_dir: self._open_in_file_manager(d))
             self.accept()
 
