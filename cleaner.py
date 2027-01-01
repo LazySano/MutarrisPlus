@@ -105,6 +105,8 @@ from ui_theme import (
     configure_spinbox,
     configure_rtl_plain_text_edit,
     install_rtl_button_icon_fix,
+    get_japanese_font_family,
+    make_japanese_font,
     open_folder_in_file_manager,
     QuickColorPopup,
     load_recent_colors,
@@ -3725,8 +3727,10 @@ class MangaPreviewBubbleItem(VectorAnchorPolygonItem):
         super().mousePressEvent(event)
 
     def remove_self(self):
-        if self.scene():
-            self.scene().removeItem(self)
+        sc = self.scene()
+        if sc is None:
+            return
+        sc.removeItem(self)
         if self.app_ref and hasattr(self.app_ref, 'status_bar'):
             self.app_ref.status_bar.showMessage("تم استبعاد الفقاعة من التبييض (حذف الغشاء الأحمر).", 2500)
             if hasattr(self.app_ref, 'update_preview_buttons_state'):
@@ -4037,10 +4041,10 @@ class MangaTypesetPreviewBubbleItem(QGraphicsPolygonItem):
             if self.app_ref and hasattr(self.app_ref, 'typeset_preview_items'):
                 selected = [it for it in self.app_ref.typeset_preview_items if it.scene() == self.scene() and it.isSelected()]
                 if len(selected) > 1 and self in selected:
-                    self.app_ref.remove_typeset_preview_items(selected)
+                    QTimer.singleShot(0, lambda items=list(selected): self.app_ref.remove_typeset_preview_items(items))
                     event.accept()
                     return
-            self.remove_self()
+            QTimer.singleShot(0, self.remove_self)
             event.accept()
             return
 
@@ -4733,7 +4737,9 @@ class FreeTextTypesetPreviewItem(QGraphicsPolygonItem):
         pos = event.pos()
         if event.button() == Qt.RightButton:
             event.accept()
-            self.show_context_menu(event.screenPos().toPoint())
+            sp = event.screenPos()
+            gpos = sp.toPoint() if hasattr(sp, "toPoint") else sp
+            QTimer.singleShot(0, lambda p=gpos: self.show_context_menu(p))
             return
         if self.font_badge_rect.contains(pos):
             event.accept()
@@ -4959,9 +4965,11 @@ class FreeTextTypesetPreviewItem(QGraphicsPolygonItem):
             self.set_assigned_text(new_val)
 
     def remove_self(self):
+        sc = self.scene()
+        if sc is None:
+            return
         old_snap = self.app_ref._snapshot_typeset_preview_state() if (self.app_ref and hasattr(self.app_ref, '_snapshot_typeset_preview_state')) else None
-        if self.scene():
-            self.scene().removeItem(self)
+        sc.removeItem(self)
         if self.app_ref and hasattr(self.app_ref, 'reindex_free_text_preview_items'):
             self.app_ref.reindex_free_text_preview_items()
         if old_snap is not None and self.app_ref and hasattr(self.app_ref, '_record_typeset_preview_undo'):
@@ -5474,10 +5482,7 @@ def _apply_text_dict_to_document(doc, d, clean_txt=None):
     cfmt = QTextCharFormat()
     cfmt.setFont(font)
     cfmt.setForeground(base_col)
-    if stroke_w > 0 and stroke_pos == "center":
-        cfmt.setTextOutline(QPen(stroke_col, stroke_w, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-    else:
-        cfmt.setTextOutline(QPen(Qt.NoPen))
+    cfmt.setTextOutline(QPen(Qt.NoPen))
     cursor.setCharFormat(cfmt)
 
     # تطبيق تباعد ومحاذاة الأسطر الفردية إن وجدت
@@ -5543,10 +5548,7 @@ def _apply_text_dict_to_document(doc, d, clean_txt=None):
             sp_cf = QTextCharFormat()
             sp_cf.setFont(sp_font)
             sp_cf.setForeground(sp_col)
-            if sp_sw > 0 and stroke_pos == "center":
-                sp_cf.setTextOutline(QPen(sp_sc, sp_sw, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-            else:
-                sp_cf.setTextOutline(QPen(Qt.NoPen))
+            sp_cf.setTextOutline(QPen(Qt.NoPen))
 
             c_sp = QTextCursor(doc)
             c_sp.setPosition(s0)
@@ -5936,61 +5938,9 @@ def _apply_arabic_justify_layout(doc, width):
 
 
 def _prepare_stroke_outline_doc(fill_doc, stroke_w, stroke_col, stroke_pos, resolved_spans=None):
-    pos = _normalize_stroke_position(stroke_pos)
-    if pos == "center":
-        return None
-    has_span_stroke = False
-    if resolved_spans:
-        for _, _, sp_props in resolved_spans:
-            if float(sp_props.get("stroke_width", 0) or 0) > 0:
-                has_span_stroke = True
-                break
-    if stroke_w <= 0 and not has_span_stroke:
-        return None
-    if isinstance(stroke_col, str):
-        stroke_col = QColor(stroke_col)
-    if not isinstance(stroke_col, QColor) or not stroke_col.isValid():
-        stroke_col = QColor(255, 255, 255)
-    stroke_doc = fill_doc.clone()
-    stroke_doc.setDocumentMargin(fill_doc.documentMargin())
-    stroke_doc.setDefaultFont(fill_doc.defaultFont())
-    stroke_doc.setDefaultTextOption(fill_doc.defaultTextOption())
-    stroke_doc.setTextWidth(fill_doc.textWidth())
-    c = QTextCursor(stroke_doc)
-    c.select(QTextCursor.Document)
-    cf = QTextCharFormat()
-    if stroke_w > 0:
-        cf.setForeground(QBrush(stroke_col) if pos == "outside" else QBrush(QColor(0, 0, 0, 0)))
-        cf.setTextOutline(QPen(stroke_col, float(stroke_w) * 2.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-    else:
-        cf.setForeground(QBrush(QColor(0, 0, 0, 0)))
-        cf.setTextOutline(QPen(Qt.NoPen))
-    c.mergeCharFormat(cf)
-
-    if resolved_spans:
-        for s0, e0, sp_props in resolved_spans:
-            if "stroke_width" in sp_props or "stroke_color" in sp_props:
-                sp_sw = float(sp_props.get("stroke_width", stroke_w) or 0)
-                sp_sc = sp_props.get("stroke_color", stroke_col)
-                if isinstance(sp_sc, str):
-                    sp_sc = QColor(sp_sc)
-                if not isinstance(sp_sc, QColor) or not sp_sc.isValid():
-                    sp_sc = stroke_col
-                cf_sp = QTextCharFormat()
-                if sp_sw > 0:
-                    cf_sp.setForeground(QBrush(sp_sc) if pos == "outside" else QBrush(QColor(0, 0, 0, 0)))
-                    cf_sp.setTextOutline(QPen(sp_sc, float(sp_sw) * 2.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-                else:
-                    cf_sp.setForeground(QBrush(QColor(0, 0, 0, 0)))
-                    cf_sp.setTextOutline(QPen(Qt.NoPen))
-                c_sp = QTextCursor(stroke_doc)
-                c_sp.setPosition(s0)
-                c_sp.setPosition(e0, QTextCursor.KeepAnchor)
-                c_sp.mergeCharFormat(cf_sp)
-
-    if _normalize_rtl_alignment(stroke_doc.defaultTextOption().alignment()) == Qt.AlignJustify:
-        _apply_arabic_justify_layout(stroke_doc, stroke_doc.textWidth())
-    return stroke_doc
+    """لم نعد نعتمد على setTextOutline لأن Qt5 DirectWrite في ويندوز يقلب ترتيب الحروف العربية؛
+    تُرسَم الحدود الآن هندسيًّا بدقة عالية عبر SDF Raster في _draw_text_document_with_stroke."""
+    return None
 
 
 TEXT_WARP_STYLES = [
@@ -6050,29 +6000,9 @@ def _get_text_warp_extra_padding(warp, text_w, text_h):
 
 
 def _prepare_secondary_stroke_doc(fill_doc, stroke_w, stroke2_w, stroke2_col):
-    """بناء مستند الحدّ الثاني الخارجي ليحيط بالحدّ الأول بإحكام."""
-    sw2 = float(stroke2_w or 0.0)
-    if sw2 <= 0.0:
-        return None
-    if isinstance(stroke2_col, str):
-        stroke2_col = QColor(stroke2_col)
-    if not isinstance(stroke2_col, QColor) or not stroke2_col.isValid():
-        stroke2_col = QColor(0, 0, 0)
-    total_outer = max(0.0, float(stroke_w or 0.0)) + sw2
-    s_doc = fill_doc.clone()
-    s_doc.setDocumentMargin(fill_doc.documentMargin())
-    s_doc.setDefaultFont(fill_doc.defaultFont())
-    s_doc.setDefaultTextOption(fill_doc.defaultTextOption())
-    s_doc.setTextWidth(fill_doc.textWidth())
-    c = QTextCursor(s_doc)
-    c.select(QTextCursor.Document)
-    cf = QTextCharFormat()
-    cf.setForeground(QBrush(stroke2_col))
-    cf.setTextOutline(QPen(stroke2_col, total_outer * 2.0, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-    c.mergeCharFormat(cf)
-    if _normalize_rtl_alignment(s_doc.defaultTextOption().alignment()) == Qt.AlignJustify:
-        _apply_arabic_justify_layout(s_doc, s_doc.textWidth())
-    return s_doc
+    """لم نعد نعتمد على setTextOutline لأن Qt5 DirectWrite في ويندوز يقلب ترتيب الحروف العربية؛
+    يُرسَم الحدّ الثاني الآن هندسيًّا بدقة عالية عبر SDF Raster في _draw_text_document_with_stroke."""
+    return None
 
 
 def _draw_gradient_filled_doc(painter, fill_doc, grad_cfg, vvb=None):
@@ -6333,7 +6263,214 @@ def _draw_warped_text_document(painter, fill_doc, stroke_w, stroke_col, stroke_p
     painter.restore()
 
 
-def _draw_text_document_with_stroke(painter, fill_doc, stroke_w, stroke_col, stroke_pos, stroke_doc=None, vvb=None, warp=None, cache_holder=None, stroke2_w=0, stroke2_col=None, stroke2_doc=None, fill_gradient=None):
+def _qimage_to_bgra_array(qimg):
+    """إرجاع نسخة متصلة من بيانات QImage (Format_ARGB32_Premultiplied) كمصفوفة numpy BGRA."""
+    h, w = qimg.height(), qimg.width()
+    bpl = qimg.bytesPerLine()
+    ptr = qimg.constBits()
+    ptr.setsize(h * bpl)
+    raw = np.frombuffer(ptr, dtype=np.uint8).reshape((h, bpl))
+    return np.ascontiguousarray(raw[:, :w * 4].reshape((h, w, 4)))
+
+
+def _premul_over(dst_bgra, src_b, src_g, src_r, src_a):
+    """دمج طبقة لون مصمت (src_a في 0..1) فوق مصفوفة BGRA مسبقة الضرب (0..255)."""
+    inv = 1.0 - src_a
+    out = np.empty_like(dst_bgra, dtype=np.float32)
+    out[:, :, 0] = src_b * src_a + dst_bgra[:, :, 0] * inv
+    out[:, :, 1] = src_g * src_a + dst_bgra[:, :, 1] * inv
+    out[:, :, 2] = src_r * src_a + dst_bgra[:, :, 2] * inv
+    out[:, :, 3] = 255.0 * src_a + dst_bgra[:, :, 3] * inv
+    return out
+
+
+def _render_text_doc_raster(fill_doc, stroke_w, stroke_col, stroke_pos, stroke2_w=0.0, stroke2_col=None, fill_gradient=None, vvb=None, dpr=2.0, span_strokes=None):
+    """
+    رسم مستند النص كاملًا مع التعبئة والتدرّج والحدّ الخارجي/الداخلي والحدّ المزدوج عبر SDF Raster،
+    دون استخدام setTextOutline أو تحويل إسقاطي أثناء رسم QTextDocument (يحل مشكلة ويندوز نهائيًّا).
+    """
+    pos = _normalize_stroke_position(stroke_pos)
+    sw1 = max(0.0, float(stroke_w or 0.0))
+    sw2 = max(0.0, float(stroke2_w or 0.0))
+    if isinstance(stroke_col, str):
+        stroke_col = QColor(stroke_col)
+    if not isinstance(stroke_col, QColor) or not stroke_col.isValid():
+        stroke_col = QColor(255, 255, 255)
+    if isinstance(stroke2_col, str):
+        stroke2_col = QColor(stroke2_col)
+    if not isinstance(stroke2_col, QColor) or not stroke2_col.isValid():
+        stroke2_col = QColor(0, 0, 0)
+
+    max_span_sw = 0.0
+    if span_strokes:
+        for _s0, _e0, sp_sw, _sp_sc in span_strokes:
+            if sp_sw > max_span_sw:
+                max_span_sw = sp_sw
+
+    min_top, max_bottom = vvb if vvb is not None else _doc_visual_vertical_bounds(fill_doc)
+    total_outer = max(sw1 + sw2, max_span_sw)
+    pad = max(16.0, total_outer + 10.0)
+    x0 = -pad
+    y0 = min(0.0, float(min_top)) - pad
+    w_buf = max(4.0, max(fill_doc.textWidth(), fill_doc.size().width()) + pad * 2.0)
+    h_buf = max(4.0, max(fill_doc.size().height(), float(max_bottom)) - min(0.0, float(min_top)) + pad * 2.0)
+
+    max_dim = max(w_buf * dpr, h_buf * dpr)
+    if max_dim > 3072.0:
+        dpr = max(1.0, dpr * (3072.0 / max_dim))
+
+    img_w = max(2, int(math.ceil(w_buf * dpr)))
+    img_h = max(2, int(math.ceil(h_buf * dpr)))
+
+    fill_img = QImage(img_w, img_h, QImage.Format_ARGB32_Premultiplied)
+    fill_img.fill(Qt.transparent)
+    p = QPainter(fill_img)
+    try:
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setRenderHint(QPainter.TextAntialiasing, True)
+        p.scale(dpr, dpr)
+        p.translate(-x0, -y0)
+        if normalize_fill_gradient(fill_gradient) is not None:
+            _draw_gradient_filled_doc(p, fill_doc, fill_gradient, vvb=(min_top, max_bottom))
+        else:
+            fill_doc.drawContents(p)
+    finally:
+        if p.isActive():
+            p.end()
+
+    fill_bgra = _qimage_to_bgra_array(fill_img).astype(np.float32)
+    alpha_f = np.clip(fill_bgra[:, :, 3] / 255.0, 0.0, 1.0)
+    out_rect = QRectF(x0, y0, w_buf, h_buf)
+
+    if sw1 <= 0.0 and sw2 <= 0.0 and not span_strokes:
+        return fill_img, out_rect
+
+    canvas = np.zeros_like(fill_bgra, dtype=np.float32)
+
+    if sw1 > 0.0 or sw2 > 0.0:
+        fg = (fill_bgra[:, :, 3] >= 80).astype(np.uint8)
+        bg_mask = (1 - fg).astype(np.uint8)
+        if pos == "outside":
+            r1_out, r1_in, r2_out = sw1 * dpr, 0.0, (sw1 + sw2) * dpr
+        elif pos == "center":
+            r1_out, r1_in, r2_out = (sw1 * 0.5) * dpr, (sw1 * 0.5) * dpr, (sw1 * 0.5 + sw2) * dpr
+        else:  # "inside"
+            r1_out, r1_in, r2_out = 0.0, sw1 * dpr, sw2 * dpr
+
+        dist_out = cv2.distanceTransform(bg_mask, cv2.DIST_L2, 5) if (r2_out > 0.0 or r1_out > 0.0) else None
+        if sw2 > 0.0 and dist_out is not None:
+            a2 = np.clip(r2_out + 0.5 - dist_out, 0.0, 1.0)
+            a2 = np.maximum(a2, alpha_f) * (stroke2_col.alphaF())
+            canvas = _premul_over(canvas, stroke2_col.blue(), stroke2_col.green(), stroke2_col.red(), a2)
+
+        if r1_out > 0.0 and dist_out is not None:
+            a1 = np.clip(r1_out + 0.5 - dist_out, 0.0, 1.0)
+            a1 = np.maximum(a1, alpha_f) * (stroke_col.alphaF())
+            canvas = _premul_over(canvas, stroke_col.blue(), stroke_col.green(), stroke_col.red(), a1)
+
+    # Composite per-span strokes below fill if present
+    inside_span_layers = []
+    if span_strokes:
+        groups = {}
+        for s0, e0, sp_sw, sp_sc in span_strokes:
+            if sp_sw <= 0.0:
+                continue
+            qc = QColor(sp_sc) if isinstance(sp_sc, str) else sp_sc
+            if not isinstance(qc, QColor) or not qc.isValid():
+                qc = stroke_col
+            gk = (round(float(sp_sw), 2), qc.rgba())
+            groups.setdefault(gk, (float(sp_sw), qc, []))[2].append((s0, e0))
+        for _gk, (g_sw, g_col, ranges) in groups.items():
+            sp_doc = fill_doc.clone()
+            sp_doc.setDocumentMargin(fill_doc.documentMargin())
+            sp_doc.setDefaultFont(fill_doc.defaultFont())
+            sp_doc.setDefaultTextOption(fill_doc.defaultTextOption())
+            sp_doc.setTextWidth(fill_doc.textWidth())
+            c_all = QTextCursor(sp_doc)
+            c_all.select(QTextCursor.Document)
+            cf_hide = QTextCharFormat()
+            cf_hide.setForeground(QBrush(QColor(0, 0, 0, 0)))
+            cf_hide.setTextOutline(QPen(Qt.NoPen))
+            c_all.mergeCharFormat(cf_hide)
+            cf_show = QTextCharFormat()
+            cf_show.setForeground(QBrush(QColor(255, 255, 255, 255)))
+            cf_show.setTextOutline(QPen(Qt.NoPen))
+            for s0, e0 in ranges:
+                c_s = QTextCursor(sp_doc)
+                c_s.setPosition(s0)
+                c_s.setPosition(e0, QTextCursor.KeepAnchor)
+                c_s.mergeCharFormat(cf_show)
+            if _normalize_rtl_alignment(sp_doc.defaultTextOption().alignment()) == Qt.AlignJustify:
+                _apply_arabic_justify_layout(sp_doc, sp_doc.textWidth())
+            sp_img = QImage(img_w, img_h, QImage.Format_ARGB32_Premultiplied)
+            sp_img.fill(Qt.transparent)
+            ps = QPainter(sp_img)
+            try:
+                ps.setRenderHint(QPainter.Antialiasing, True)
+                ps.setRenderHint(QPainter.TextAntialiasing, True)
+                ps.scale(dpr, dpr)
+                ps.translate(-x0, -y0)
+                sp_doc.drawContents(ps)
+            finally:
+                if ps.isActive():
+                    ps.end()
+            sp_arr = _qimage_to_bgra_array(sp_img)
+            sp_a = sp_arr[:, :, 3].astype(np.float32) / 255.0
+            sp_fg = (sp_arr[:, :, 3] >= 80).astype(np.uint8)
+            if pos in ("outside", "center"):
+                r_sp_out = (g_sw if pos == "outside" else g_sw * 0.5) * dpr
+                if r_sp_out > 0.0:
+                    d_sp = cv2.distanceTransform((1 - sp_fg).astype(np.uint8), cv2.DIST_L2, 5)
+                    a_sp = np.maximum(np.clip(r_sp_out + 0.5 - d_sp, 0.0, 1.0), sp_a) * g_col.alphaF()
+                    canvas = _premul_over(canvas, g_col.blue(), g_col.green(), g_col.red(), a_sp)
+            if pos in ("inside", "center"):
+                r_sp_in = (g_sw if pos == "inside" else g_sw * 0.5) * dpr
+                if r_sp_in > 0.0:
+                    d_sp_in = cv2.distanceTransform(sp_fg, cv2.DIST_L2, 5)
+                    a_sp_in = np.clip(r_sp_in + 0.5 - d_sp_in, 0.0, 1.0) * sp_a * g_col.alphaF()
+                    inside_span_layers.append((g_col, a_sp_in))
+
+    # Composite fill on top of outer strokes
+    inv_f = 1.0 - alpha_f
+    for ch in range(3):
+        canvas[:, :, ch] = fill_bgra[:, :, ch] + canvas[:, :, ch] * inv_f
+    canvas[:, :, 3] = fill_bgra[:, :, 3] + canvas[:, :, 3] * inv_f
+
+    # Composite inner stroke on top of fill
+    if sw1 > 0.0:
+        fg = (fill_bgra[:, :, 3] >= 80).astype(np.uint8)
+        r1_in = (sw1 * 0.5 * dpr) if pos == "center" else (sw1 * dpr if pos == "inside" else 0.0)
+        if r1_in > 0.0:
+            dist_in = cv2.distanceTransform(fg, cv2.DIST_L2, 5)
+            a1_in = np.clip(r1_in + 0.5 - dist_in, 0.0, 1.0) * alpha_f * stroke_col.alphaF()
+            canvas = _premul_over(canvas, stroke_col.blue(), stroke_col.green(), stroke_col.red(), a1_in)
+    for g_col, a_sp_in in inside_span_layers:
+        canvas = _premul_over(canvas, g_col.blue(), g_col.green(), g_col.red(), a_sp_in)
+
+    out_u8 = np.ascontiguousarray(np.clip(np.round(canvas), 0, 255).astype(np.uint8))
+    out_qimg = QImage(out_u8.data, img_w, img_h, img_w * 4, QImage.Format_ARGB32_Premultiplied).copy()
+    return out_qimg, out_rect
+
+
+def _extract_span_strokes(resolved_spans, fallback_sw, fallback_col):
+    if not resolved_spans:
+        return None
+    out = []
+    for s0, e0, sp_props in resolved_spans:
+        if "stroke_width" in sp_props or "stroke_color" in sp_props:
+            sp_sw = float(sp_props.get("stroke_width", fallback_sw) or 0.0)
+            if sp_sw <= 0.0:
+                continue
+            sp_sc = sp_props.get("stroke_color", fallback_col)
+            if isinstance(sp_sc, str):
+                sp_sc = QColor(sp_sc)
+            if not isinstance(sp_sc, QColor) or not sp_sc.isValid():
+                sp_sc = fallback_col
+            out.append((int(s0), int(e0), sp_sw, sp_sc.name()))
+    return out if out else None
+
+
+def _draw_text_document_with_stroke(painter, fill_doc, stroke_w, stroke_col, stroke_pos, stroke_doc=None, vvb=None, warp=None, cache_holder=None, stroke2_w=0, stroke2_col=None, stroke2_doc=None, fill_gradient=None, span_strokes=None):
     if _is_text_warp_active(warp):
         _draw_warped_text_document(
             painter, fill_doc, stroke_w, stroke_col, stroke_pos, warp,
@@ -6343,63 +6480,69 @@ def _draw_text_document_with_stroke(painter, fill_doc, stroke_w, stroke_col, str
         )
         return
     pos = _normalize_stroke_position(stroke_pos)
-    sw2 = float(stroke2_w or 0.0)
-    if sw2 > 0.0:
-        s2_doc = stroke2_doc or _prepare_secondary_stroke_doc(fill_doc, stroke_w if pos != "inside" else 0.0, sw2, stroke2_col)
-        if s2_doc is not None:
-            s2_doc.drawContents(painter)
-
-    def _draw_fill(target_painter):
-        if normalize_fill_gradient(fill_gradient) is not None:
-            _draw_gradient_filled_doc(target_painter, fill_doc, fill_gradient, vvb=vvb)
-        else:
-            fill_doc.drawContents(target_painter)
-
-    if (stroke_w <= 0 and stroke_doc is None) or pos == "center":
-        _draw_fill(painter)
-        return
-    if stroke_doc is None:
-        stroke_doc = _prepare_stroke_outline_doc(fill_doc, stroke_w, stroke_col, pos)
-    if stroke_doc is None:
-        _draw_fill(painter)
-        return
-    if pos == "outside":
-        stroke_doc.drawContents(painter)
-        _draw_fill(painter)
-        return
-
-    # "inside": رسم التعبئة أولًا في مخزن شفاف ثم حصر الحد داخل حدود الحرف فقط (SourceAtop)
-    min_top, max_bottom = vvb if vvb is not None else _doc_visual_vertical_bounds(fill_doc)
-    pad = max(16.0, float(stroke_w) + 8.0)
-    x0 = -pad
-    y0 = min(0.0, float(min_top)) - pad
-    w_buf = max(1.0, max(fill_doc.textWidth(), fill_doc.size().width()) + pad * 2.0)
-    h_buf = max(1.0, max(fill_doc.size().height(), float(max_bottom)) - min(0.0, float(min_top)) + pad * 2.0)
-    dpr = 2.0
+    sw1 = max(0.0, float(stroke_w or 0.0))
+    sw2 = max(0.0, float(stroke2_w or 0.0))
+    norm_g = normalize_fill_gradient(fill_gradient)
+    is_projective = False
     try:
-        m = painter.worldTransform()
-        scale_est = max(abs(m.m11()), abs(m.m22()), 1.0)
-        dpr = max(2.0, min(4.0, scale_est))
+        is_projective = (painter.worldTransform().type() == QTransform.TxProject)
     except Exception:
-        pass
-    img_w = max(1, int(math.ceil(w_buf * dpr)))
-    img_h = max(1, int(math.ceil(h_buf * dpr)))
-    buf = QImage(img_w, img_h, QImage.Format_ARGB32_Premultiplied)
-    buf.fill(Qt.transparent)
-    p = QPainter(buf)
-    try:
-        p.setRenderHint(QPainter.Antialiasing, True)
-        p.setRenderHint(QPainter.TextAntialiasing, True)
-        p.scale(dpr, dpr)
-        p.translate(-x0, -y0)
-        p.setCompositionMode(QPainter.CompositionMode_SourceOver)
-        _draw_fill(p)
-        p.setCompositionMode(QPainter.CompositionMode_SourceAtop)
-        stroke_doc.drawContents(p)
-    finally:
-        if p.isActive():
-            p.end()
-    painter.drawImage(QRectF(x0, y0, w_buf, h_buf), buf)
+        is_projective = False
+
+    needs_raster = is_projective or (sw1 > 0.0) or (sw2 > 0.0) or bool(span_strokes) or (norm_g is not None)
+    if not needs_raster:
+        fill_doc.drawContents(painter)
+        return
+
+    dpr = 2.0
+    if not is_projective:
+        try:
+            m = painter.worldTransform()
+            scale_est = max(abs(m.m11()), abs(m.m22()), 1.0)
+            dpr = max(2.0, min(3.0, scale_est))
+        except Exception:
+            dpr = 2.0
+
+    sc1 = QColor(stroke_col) if isinstance(stroke_col, str) else stroke_col
+    s1_hex = sc1.name(QColor.HexArgb) if isinstance(sc1, QColor) and sc1.isValid() else ""
+    sc2 = QColor(stroke2_col) if isinstance(stroke2_col, str) else stroke2_col
+    s2_hex = sc2.name(QColor.HexArgb) if isinstance(sc2, QColor) and sc2.isValid() else ""
+    g_key = (
+        norm_g["type"],
+        tuple((st["pos"], st["color"]) for st in norm_g.get("stops", [])),
+        round(float(norm_g.get("angle", 90.0)), 1),
+        round(float(norm_g.get("radius", 55.0)), 1),
+    ) if norm_g else None
+    sp_key = tuple(span_strokes) if span_strokes else None
+    cache_key = (round(dpr, 1), round(sw1, 2), s1_hex, pos, round(sw2, 2), s2_hex, g_key, sp_key)
+
+    if (
+        cache_holder is not None
+        and getattr(cache_holder, '_cached_raster_key', None) == cache_key
+        and getattr(cache_holder, '_cached_raster_img', None) is not None
+        and getattr(cache_holder, '_cached_raster_rect', None) is not None
+    ):
+        painter.save()
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        painter.drawImage(cache_holder._cached_raster_rect, cache_holder._cached_raster_img)
+        painter.restore()
+        return
+
+    out_img, out_rect = _render_text_doc_raster(
+        fill_doc, sw1, stroke_col, pos,
+        stroke2_w=sw2, stroke2_col=stroke2_col,
+        fill_gradient=fill_gradient, vvb=vvb, dpr=dpr,
+        span_strokes=span_strokes,
+    )
+    if cache_holder is not None:
+        cache_holder._cached_raster_key = cache_key
+        cache_holder._cached_raster_img = out_img
+        cache_holder._cached_raster_rect = out_rect
+
+    painter.save()
+    painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+    painter.drawImage(out_rect, out_img)
+    painter.restore()
 
 
 def _build_text_affine_transform(d, x_center, y_center):
@@ -7069,6 +7212,7 @@ class MangaTextItem(QGraphicsTextItem):
             stroke_doc=stroke_doc, vvb=vvb, warp=d.get("warp"), cache_holder=self,
             stroke2_w=stroke2_w, stroke2_col=stroke2_col, stroke2_doc=stroke2_doc,
             fill_gradient=fill_grad,
+            span_strokes=getattr(self, '_span_strokes', None),
         )
         painter.restore()
 
@@ -7236,6 +7380,9 @@ class MangaTextItem(QGraphicsTextItem):
         self._cached_warp_key = None
         self._cached_warp_img = None
         self._cached_warp_rect = None
+        self._cached_raster_key = None
+        self._cached_raster_img = None
+        self._cached_raster_rect = None
         d = self.data_dict
         font = QFont(d["font_family"])
         font.setPixelSize(d["font_pixel_size"])
@@ -7270,19 +7417,15 @@ class MangaTextItem(QGraphicsTextItem):
         if alignment == Qt.AlignJustify:
             _apply_arabic_justify_layout(self.document(), width)
 
-        self._stroke_doc = _prepare_stroke_outline_doc(self.document(), stroke_w, stroke_col, stroke_pos, resolved_spans=resolved_spans)
+        self._stroke_doc = None
         stroke2_w = float(d.get("stroke2_width", 0) or 0)
         stroke2_col = d.get("stroke2_color", QColor(0, 0, 0))
         if isinstance(stroke2_col, str):
             stroke2_col = QColor(stroke2_col)
         if not isinstance(stroke2_col, QColor) or not stroke2_col.isValid():
             stroke2_col = QColor(0, 0, 0)
-        self._stroke2_doc = _prepare_secondary_stroke_doc(
-            self.document(),
-            stroke_w if stroke_pos != "inside" else 0.0,
-            stroke2_w,
-            stroke2_col,
-        )
+        self._stroke2_doc = None
+        self._span_strokes = _extract_span_strokes(resolved_spans, stroke_w, stroke_col)
 
         # الحفاظ على تمركز النص حول نقطة الارتكاز عند إضافة أو تعديل الأسطر أو السحب
         min_top, max_bottom = self.visual_vertical_bounds()
@@ -10339,9 +10482,10 @@ class MangaCanvasView(QGraphicsView):
 
 DEFAULT_MANGA_FONTS = [
     "Bahij Nassim",
+    "Cooper Arabic",
     "Hayah",
     "Adobe Arabic",
-    "Cooper Arabic",
+    "Ahmed LT",
 ]
 
 # الخطوط المعتمدة للمؤثرات الصوتية والنصوص الحرة
@@ -10350,6 +10494,7 @@ APPROVED_SFX_FONTS = [
     "Hayah",
     "Adobe Arabic",
     "Bahij Nassim",
+    "Ahmed LT",
 ]
 
 
@@ -10372,9 +10517,10 @@ def get_default_sfx_font(available_fonts=None, fallback="Cooper Arabic"):
 
 DEFAULT_FONT_PROFILES = {
     "Bahij Nassim": {"line_spacing": 76, "stretch": 100, "v_stretch": 105, "bold": True},
+    "Cooper Arabic": {"line_spacing": 153, "stretch": 110, "v_stretch": 100, "bold": False},
     "Hayah": {"line_spacing": 90, "stretch": 100, "v_stretch": 100, "bold": False},
     "Adobe Arabic": {"line_spacing": 85, "stretch": 100, "v_stretch": 100, "bold": True},
-    "Cooper Arabic": {"line_spacing": 153, "stretch": 110, "v_stretch": 100, "bold": False},
+    "Ahmed LT": {"line_spacing": 90, "stretch": 100, "v_stretch": 100, "bold": False},
 }
 
 FONTS_CONFIG_PATH = os.path.expanduser("~/.config/Mutarris/fonts_config.json")
@@ -10442,6 +10588,7 @@ def get_font_profile(font_name):
         ("thesans", 85, 100),
         ("nassim", 78, 100),
         ("bahij", 78, 100),
+        ("ahmed", 90, 100),
     ]
     for kw, lsp, st in keyword_map:
         if kw in fname:
@@ -10479,16 +10626,43 @@ def register_local_manga_fonts():
                             pass
 
 
+def _is_creator_install():
+    for base in _get_app_resource_dirs():
+        if os.path.exists(os.path.join(base, "_private_creator", "creator_bridge.py")):
+            return True
+    return globals().get("creator_bridge") is not None
+
+
 def load_manga_fonts():
     register_local_manga_fonts()
+    is_creator = _is_creator_install()
+    db_fams_lower = {f.lower().strip() for f in QFontDatabase().families()}
     try:
         if os.path.exists(FONTS_CONFIG_PATH):
             with open(FONTS_CONFIG_PATH, "r", encoding="utf-8") as f:
                 data = json.load(f)
+            if is_creator:
                 if isinstance(data, list) and len(data) > 0:
                     return data
-                elif isinstance(data, dict) and "fonts" in data and len(data["fonts"]) > 0:
+                if isinstance(data, dict) and isinstance(data.get("fonts"), list) and len(data["fonts"]) > 0:
                     return data["fonts"]
+            if isinstance(data, dict) and data.get("version") == 2 and isinstance(data.get("fonts"), list):
+                valid_fonts = [
+                    str(fn) for fn in data["fonts"]
+                    if isinstance(fn, str) and fn.strip() and (not db_fams_lower or fn.lower().strip() in db_fams_lower)
+                ]
+                if valid_fonts:
+                    return valid_fonts
+            # Migration from legacy config (or empty list): keep only the 5 approved bundled fonts
+            old_profiles = {}
+            if isinstance(data, dict) and isinstance(data.get("profiles"), dict):
+                old_profiles = dict(data["profiles"])
+            merged_profiles = dict(DEFAULT_FONT_PROFILES)
+            for k, v in old_profiles.items():
+                if k in DEFAULT_FONT_PROFILES and isinstance(v, dict):
+                    merged_profiles[k] = dict(v)
+            save_manga_fonts(list(DEFAULT_MANGA_FONTS), profiles=merged_profiles)
+            return list(DEFAULT_MANGA_FONTS)
     except Exception as e:
         print(f"Error loading fonts config: {e}")
     return list(DEFAULT_MANGA_FONTS)
@@ -10497,7 +10671,7 @@ def load_manga_fonts():
 def save_manga_fonts(fonts_list, profiles=None):
     try:
         os.makedirs(os.path.dirname(FONTS_CONFIG_PATH), exist_ok=True)
-        save_data = {"fonts": fonts_list}
+        save_data = {"version": 2, "fonts": fonts_list}
         if profiles is not None:
             save_data["profiles"] = profiles
         else:
@@ -10720,7 +10894,8 @@ DEFAULT_MANGA_PRESETS = [
         "stroke_width": 0,
         "alignment": "center",
         "size_delta": 0,
-        "is_default": True
+        "is_default": True,
+        "_schema": 2,
     },
     {
         "id": "shout",
@@ -10736,77 +10911,31 @@ DEFAULT_MANGA_PRESETS = [
         "stroke_width": 0,
         "alignment": "center",
         "size_delta": 0,
-        "is_default": True
-    },
-    {
-        "id": "tension",
-        "name": "توتر",
-        "tooltip": "صدمة وتوتر (Hayah، عرض 105%، تباعد 90%)",
-        "font_family": "Hayah",
-        "bold": False,
-        "italic": False,
-        "line_spacing": 90,
-        "stretch": 105,
-        "v_stretch": 100,
-        "stroke": False,
-        "stroke_width": 0,
-        "alignment": "center",
-        "size_delta": 0,
-        "is_default": True
-    },
-    {
-        "id": "whisper",
-        "name": "همس",
-        "tooltip": "همس وتردّد وتمتمة (Adobe Arabic، تباعد 85%)",
-        "font_family": "Adobe Arabic",
-        "bold": False,
-        "italic": False,
-        "line_spacing": 85,
-        "stretch": 100,
-        "v_stretch": 100,
-        "stroke": False,
-        "stroke_width": 0,
-        "alignment": "center",
-        "size_delta": 0,
-        "is_default": True
+        "is_default": True,
+        "_schema": 2,
     },
     {
         "id": "excited",
         "name": "انفعال",
-        "tooltip": "انفعال وصراخ حاد (Cooper Arabic، عرض 105%، تباعد 145%)",
-        "font_family": "Cooper Arabic",
+        "tooltip": "انفعال وتوتر (Hayah، عرض 105%، تباعد 90%)",
+        "font_family": "Hayah",
         "bold": False,
         "italic": False,
-        "line_spacing": 145,
+        "line_spacing": 90,
         "stretch": 105,
         "v_stretch": 100,
         "stroke": False,
         "stroke_width": 0,
         "alignment": "center",
         "size_delta": 0,
-        "is_default": True
-    },
-    {
-        "id": "dark",
-        "name": "داكن",
-        "tooltip": "سرد بارز وفقاعات داكنة (Adobe Arabic عريض، تباعد 85%)",
-        "font_family": "Adobe Arabic",
-        "bold": True,
-        "italic": False,
-        "line_spacing": 85,
-        "stretch": 100,
-        "v_stretch": 100,
-        "stroke": False,
-        "stroke_width": 0,
-        "alignment": "center",
-        "size_delta": 0,
-        "is_default": True
+        "is_default": True,
+        "_schema": 2,
     },
     {
         "id": "card",
         "name": "بطاقة",
-        "tooltip": "بطاقات تعريف وصناديق معلومات (Hayah، تباعد 90%)",
-        "font_family": "Hayah",
+        "tooltip": "بطاقات تعريف وصناديق معلومات (Ahmed LT، تباعد 90%)",
+        "font_family": "Ahmed LT",
         "bold": False,
         "italic": False,
         "line_spacing": 90,
@@ -10816,35 +10945,33 @@ DEFAULT_MANGA_PRESETS = [
         "stroke_width": 0,
         "alignment": "center",
         "size_delta": 0,
-        "is_default": True
+        "is_default": True,
+        "_schema": 2,
     },
-    {
-        "id": "sfx",
-        "name": "مؤثر",
-        "tooltip": "مؤثرات صوتية (Cooper Arabic، عرض 115% مع حد أبيض 2px)",
-        "font_family": "Cooper Arabic",
-        "bold": False,
-        "italic": False,
-        "line_spacing": 145,
-        "stretch": 115,
-        "v_stretch": 100,
-        "stroke": True,
-        "stroke_width": 2,
-        "alignment": "center",
-        "size_delta": 0,
-        "is_default": True
-    }
 ]
 
 
 def load_manga_presets():
     """تحميل قائمة قوالب التنسيق من الملف المخصص أو استرجاع الافتراضيات"""
+    is_creator = _is_creator_install()
+    expected_defaults = [(p["id"], p["font_family"]) for p in DEFAULT_MANGA_PRESETS]
     if os.path.exists(PRESETS_CONFIG_PATH):
         try:
             with open(PRESETS_CONFIG_PATH, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                if isinstance(data, list) and len(data) > 0:
+            if isinstance(data, list) and len(data) > 0:
+                if is_creator:
                     return data
+                defaults_in_file = [p for p in data if isinstance(p, dict) and p.get("is_default", False)]
+                customs_in_file = [p for p in data if isinstance(p, dict) and not p.get("is_default", False)]
+                actual_defaults = [(p.get("id"), p.get("font_family")) for p in defaults_in_file]
+                schema_ok = all(p.get("_schema") == 2 for p in defaults_in_file)
+                if schema_ok and actual_defaults == expected_defaults:
+                    return data
+                # Migrate legacy presets config: keep only the 4 agreed defaults + any user-created custom presets
+                migrated = [dict(p) for p in DEFAULT_MANGA_PRESETS] + customs_in_file
+                save_manga_presets(migrated)
+                return migrated
         except Exception as e:
             print(f"Error loading presets config: {e}")
     return [dict(p) for p in DEFAULT_MANGA_PRESETS]
@@ -11332,7 +11459,8 @@ EXPORT_CONFIG_PATH = os.path.expanduser("~/.config/Mutarris/export_config.json")
 DEFAULT_EXPORT_CONFIG = {
     "scope": "all",              # "all" | "modified" | "current"
     "format": "png",             # "png" | "same" | "jpg" | "webp"
-    "jpeg_quality": 98,          # 85..100
+    "jpeg_quality": 100,         # 85..100
+    "quality_v2": True,
     "folder_mode": "timestamped",  # "timestamped" | "chapter_overwrite" | "custom"
     "custom_dir": "",
     "open_folder": True,
@@ -11348,6 +11476,11 @@ def load_export_config():
                 data = json.load(f)
                 if isinstance(data, dict):
                     cfg.update(data)
+                    if not data.get("quality_v2"):
+                        if int(cfg.get("jpeg_quality", 100) or 100) == 98:
+                            cfg["jpeg_quality"] = 100
+                        cfg["quality_v2"] = True
+                        save_export_config(cfg)
         except Exception as e:
             print(f"Error loading export config: {e}")
     return cfg
@@ -11496,7 +11629,7 @@ class ImageExportDialog(QDialog):
         self.qual_spin = QSpinBox()
         self.qual_spin.setRange(85, 100)
         self.qual_spin.setSuffix("%")
-        init_q = max(85, min(100, int(self.cfg.get("jpeg_quality", 98) or 98)))
+        init_q = max(85, min(100, int(self.cfg.get("jpeg_quality", 100) or 100)))
         self.qual_slider.setValue(init_q)
         self.qual_spin.setValue(init_q)
         self.qual_slider.valueChanged.connect(self.qual_spin.setValue)
@@ -11862,7 +11995,7 @@ class MangaFolderExportDialog(QDialog):
         fmt_row.addWidget(QLabel("الجودة:"))
         self.qual_spin = QSpinBox()
         self.qual_spin.setRange(60, 100)
-        self.qual_spin.setValue(int(cfg.get("jpeg_quality", 98) or 98))
+        self.qual_spin.setValue(int(cfg.get("jpeg_quality", 100) or 100))
         self.qual_spin.setSuffix("%")
         fmt_row.addWidget(self.qual_spin)
         root.addLayout(fmt_row)
@@ -13544,22 +13677,22 @@ def _choose_default_bubble_font(dia, is_inverted, bubble_shape='oval', available
         return st['font_family']
 
     if is_inverted:
-        for c in ('Lyon Arabic Display', 'Adobe Arabic', 'Bahij Nassim'):
+        for c in ('Adobe Arabic', 'Bahij Nassim'):
             if c in fonts:
                 return c
         return 'Bahij Nassim'
     if style_hint == 'card' or (('عامًا' in text or 'عاماً' in text or 'عاما' in text or 'سنة' in text) and len(text.split()) <= 12):
-        for c in ('Hacen Extender X4 Deeper', 'Hacen Samra', 'Hayah', 'Adobe Arabic', 'Bahij Nassim'):
+        for c in ('Ahmed LT', 'Hayah', 'Adobe Arabic', 'Bahij Nassim'):
             if c in fonts:
                 return c
         return 'Bahij Nassim'
     if style_hint in ('box', 'narrator'):
-        for c in ('Bahij Nassim', 'Bahij TheSansArabic', 'Adobe Arabic', 'Hayah'):
+        for c in ('Bahij Nassim', 'Adobe Arabic', 'Hayah'):
             if c in fonts:
                 return c
         return sorted(fonts)[0] if fonts else 'Bahij Nassim'
     if bubble_shape == 'shout' or style_hint == 'shout_bubble':
-        for c in ('DG 3asomy', 'Cooper Arabic', 'Hayah', 'Bahij Nassim'):
+        for c in ('Cooper Arabic', 'Hayah', 'Bahij Nassim'):
             if c in fonts:
                 return c
         return 'Bahij Nassim'
@@ -14122,7 +14255,7 @@ class BackgroundBatchChapterTypesetter(QThread):
                         stretch = int(d.get('hscale', 100))
                         calc_color = QColor(255, 255, 255) if is_inverted else QColor(0, 0, 0)
                     elif card_part:
-                        _card_cands = ('Hacen Samra Lt', 'Adobe Arabic', 'Bahij Nassim') if card_part == 'subtitle' else ('Hacen Extender X4 Deeper', 'Hayah', 'Adobe Arabic', 'Bahij Nassim')
+                        _card_cands = ('Ahmed LT', 'Adobe Arabic', 'Bahij Nassim') if card_part == 'subtitle' else ('Ahmed LT', 'Hayah', 'Adobe Arabic', 'Bahij Nassim')
                         fam = next((c for c in _card_cands if c in self.parent_app.manga_fonts), 'Bahij Nassim')
                         calc_color = QColor(0, 0, 0)
                         stretch = 100
@@ -14133,9 +14266,9 @@ class BackgroundBatchChapterTypesetter(QThread):
                         calc_color = QColor(255, 255, 255) if is_inverted else QColor(0, 0, 0)
                     else:
                         if is_inverted:
-                            fam = next((c for c in ('Lyon Arabic Display', 'Adobe Arabic', 'Bahij Nassim') if c in self.parent_app.manga_fonts), 'Bahij Nassim')
+                            fam = next((c for c in ('Adobe Arabic', 'Bahij Nassim') if c in self.parent_app.manga_fonts), 'Bahij Nassim')
                         elif b_shape == 'shout':
-                            fam = next((c for c in ('DG 3asomy', 'Cooper Arabic', 'Hayah', 'Bahij Nassim') if c in self.parent_app.manga_fonts), 'Bahij Nassim')
+                            fam = next((c for c in ('Cooper Arabic', 'Hayah', 'Bahij Nassim') if c in self.parent_app.manga_fonts), 'Bahij Nassim')
                         else:
                             fam = 'Bahij Nassim' if 'Bahij Nassim' in self.parent_app.manga_fonts else (self.parent_app.manga_fonts[0] if self.parent_app.manga_fonts else 'Bahij Nassim')
                         calc_color = QColor(255, 255, 255) if is_inverted else QColor(0, 0, 0)
@@ -16327,10 +16460,8 @@ class RichTextAlignmentDelegate(QStyledItemDelegate):
                     if peer_val and peer_val != "—":
                         pair_jp = peer_val
                 runs = build_furigana_runs(plain_jp, d_mask, ep_furi, pair_text=pair_jp)
-                base_f = QFont("Noto Sans CJK JP")
-                base_f.setPixelSize(14)
-                ruby_f = QFont("Noto Sans CJK JP")
-                ruby_f.setPixelSize(9)
+                base_f = make_japanese_font(16)
+                ruby_f = make_japanese_font(10)
                 ruby_f.setWeight(QFont.DemiBold)
                 text_c = QColor("#ffffff" if is_sel else "#eceff1")
                 ruby_c = QColor("#fde047" if is_sel else "#38bdf8")
@@ -16341,10 +16472,11 @@ class RichTextAlignmentDelegate(QStyledItemDelegate):
                 import html as _html
                 html_content = _html.escape(raw_txt)
             text_col = "#ffffff" if is_sel else "#eceff1"
+            jp_fam = get_japanese_font_family()
             html_body = (
                 f'<p align="left" style="margin: 0; padding: 0; '
-                f'font-family: \'Noto Sans CJK JP\', \'Meiryo\', \'Yu Gothic\', sans-serif; '
-                f'font-size: 14.5px; line-height: 1.42; color: {text_col};">'
+                f'font-family: \'{jp_fam}\', \'Yu Gothic UI\', \'Meiryo\', \'Yu Gothic\', \'Noto Sans CJK JP\', sans-serif; '
+                f'font-size: 16px; line-height: 1.45; color: {text_col};">'
                 f'{html_content}'
                 f'</p>'
             )
@@ -18528,6 +18660,7 @@ class SubtitleAlignmentDialog(QDialog):
         row2.addWidget(self.search_edit, 1)
         row2.addWidget(self.btn_clear_col_filters)
         row2.addWidget(self.stats_lbl)
+        self.stats_lbl.setVisible(False)
         row2.addWidget(self.dock_actions_widget)
         top_layout.addLayout(row2)
 
@@ -18847,9 +18980,8 @@ class SubtitleAlignmentDialog(QDialog):
         bottom_row.addWidget(self.btn_apply_all)
         main_layout.addWidget(self.bottom_bar_widget)
 
-        self.hint_lbl = QLabel("الفوارق بالأحمر  •  Ctrl+C أو نقر مزدوج لنسخ نص الأصل  •  النقر لإبراز الفقاعة")
-        self.hint_lbl.setStyleSheet("color: #90a4ae; font-family: 'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', sans-serif; font-size: 11px;")
-        main_layout.addWidget(self.hint_lbl)
+        self.hint_lbl = QLabel("")
+        self.hint_lbl.setVisible(False)
 
         # اختصارات لوحة المفاتيح للحفظ الفوري من داخل نافذة المطابقة المنبثقة
         self._sc_save_1 = QShortcut(QKeySequence("Ctrl+S"), self, self.save_align_and_project)
@@ -18947,11 +19079,11 @@ class SubtitleAlignmentDialog(QDialog):
             self.content_layout.setSpacing(6)
             self.row1_widget.setVisible(True)
             self.bottom_bar_widget.setVisible(True)
-            self.hint_lbl.setVisible(True)
+            self.hint_lbl.setVisible(False)
             self.lbl_page_f.setVisible(True)
             self.btn_dock_to_bottom.setVisible(True)
             self.dock_actions_widget.setVisible(False)
-            self.stats_lbl.setVisible(True)
+            self.stats_lbl.setVisible(False)
             self.bottom_row_layout.insertWidget(0, self.btn_save_align)
             self.bottom_row_layout.insertWidget(1, self.btn_export_txt)
             self.bottom_row_layout.addWidget(self.chk_apply_bleach)
@@ -20141,23 +20273,20 @@ class SubtitleAlignmentDialog(QDialog):
 
         # في عمود الياباني (عرض 290 بكسل): السطر الواحد يتسع لقرابة 18 حرفًا يابانيًا
         # في عمود العربي (يتمدد بعرض 400-600 بكسل): السطر الواحد يتسع لأكثر من 45 حرفًا عربيًا
-        lines_mjp = max(m_jp.count('\n') + 1, math.ceil(len(m_jp) / 18.5)) if m_jp else 1
-        lines_ajp = max(a_jp.count('\n') + 1, math.ceil(len(a_jp) / 18.5)) if a_jp else 1
+        lines_mjp = max(m_jp.count('\n') + 1, math.ceil(len(m_jp) / 16.0)) if m_jp else 1
+        lines_ajp = max(a_jp.count('\n') + 1, math.ceil(len(a_jp) / 16.0)) if a_jp else 1
         lines_ar = max(ar_txt.count('\n') + 1, math.ceil(len(ar_txt) / 46.0)) if ar_txt else 1
         lines_cnt = max(lines_mjp, lines_ajp, lines_ar)
 
-        # ارتفاع الأساس لسطر واحد هو 46 بكسل، وكل سطر إضافي يزيد 20 بكسل بدقة متناهية
-        row_h = max(46, min(160, 46 + (lines_cnt - 1) * 20))
+        row_h = max(48, min(190, 48 + (lines_cnt - 1) * 23))
         if (
             getattr(self, 'show_furigana', False)
             and build_furigana_runs is not None
             and hasattr(self, 'table')
             and (re.search(r'[\u4e00-\u9fff々〆ヶ]', m_jp) or re.search(r'[\u4e00-\u9fff々〆ヶ]', a_jp))
         ):
-            base_f = QFont("Noto Sans CJK JP")
-            base_f.setPixelSize(14)
-            ruby_f = QFont("Noto Sans CJK JP")
-            ruby_f.setPixelSize(9)
+            base_f = make_japanese_font(16)
+            ruby_f = make_japanese_font(10)
             ruby_f.setWeight(QFont.DemiBold)
             ep_furi = getattr(self, '_episode_furigana_map', None)
             if m_jp and m_jp != '—' and re.search(r'[\u4e00-\u9fff々〆ヶ]', m_jp):
@@ -22332,6 +22461,8 @@ class MutarrisApp(QMainWindow):
         self.redo_history = {}
         self.global_undo_order = []
         self.global_redo_order = []
+        self._chapter_undo_cache = {}
+        self._initial_centered = False
         self.excluded_pages = set()
         self._last_prop_undo_meta = None
 
@@ -24244,7 +24375,7 @@ class MutarrisApp(QMainWindow):
         self.btn_adv_snap_guides.setCheckable(True)
         self.btn_adv_snap_guides.setIcon(svg_icon("crosshair", "#94a3b8", 13))
         self.btn_adv_snap_guides.setIconSize(QSize(13, 13))
-        self.btn_adv_snap_guides.setFixedHeight(28)
+        self.btn_adv_snap_guides.setFixedHeight(30)
         self.btn_adv_snap_guides.setMinimumWidth(0)
         self.btn_adv_snap_guides.setStyleSheet("""
             QPushButton {
@@ -24252,7 +24383,7 @@ class MutarrisApp(QMainWindow):
                 color: #cbd5e1;
                 border: 1px solid #374151;
                 border-radius: 5px;
-                padding: 0px 8px;
+                padding: 0px 10px;
                 font-size: 11px;
                 font-weight: 600;
             }
@@ -24261,7 +24392,7 @@ class MutarrisApp(QMainWindow):
                 background-color: #0f766e;
                 color: #ffffff;
                 border: 1.5px solid #5eead4;
-                font-weight: 700;
+                font-weight: 600;
             }
         """)
         self.btn_adv_snap_guides.setToolTip("إظهار خطوط إرشاد وجذب مغناطيسي لتوسيط النصوص أثناء سحبها")
@@ -26011,8 +26142,6 @@ class MutarrisApp(QMainWindow):
         if not self.images_list:
             QMessageBox.warning(self, "تنبيه", "يرجى فتح مجلد صفحات المانغا أولًا قبل فتح جدول الترجمة.")
             return
-        if not confirm_ai_first_use("ai_ocr_align", parent=self):
-            return
         if isinstance(initial_jp_path, bool):
             initial_jp_path = ""
         if getattr(self, 'subtitle_align_dialog', None) is not None:
@@ -26419,8 +26548,6 @@ class MutarrisApp(QMainWindow):
             return
         if self.current_cv_img is None:
             self.status_bar.showMessage("يرجى فتح صفحة مانغا أولًا.", 3500)
-            return
-        if not confirm_ai_first_use("ai_typeset_auto", parent=self):
             return
 
         file_path = self.images_list[self.current_index] if (0 <= self.current_index < len(self.images_list)) else ""
@@ -26862,8 +26989,6 @@ class MutarrisApp(QMainWindow):
         if self.current_cv_img is None:
             self.status_bar.showMessage("يرجى فتح صفحة مانغا أولًا.", 3500)
             return
-        if not confirm_ai_first_use("ai_typeset_auto", parent=self):
-            return
 
         before_preview_state = self._snapshot_typeset_preview_state()
 
@@ -26909,7 +27034,8 @@ class MutarrisApp(QMainWindow):
 
         # 4. إذا لم يُعثر على أي فقاعات إطلاقًا
         if not bleached_bubbles:
-            self.status_bar.showMessage("لم يُعثر على فقاعات في هذه الصفحة.", 4000)
+            self.status_bar.showMessage("لم نعثر على فقاعات مبيّضة لترقيمها في هذه الصفحة.", 4000)
+            QMessageBox.information(self, "ترقيم الفقاعات", "لم نعثر على فقاعات مبيّضة لترقيمها في هذه الصفحة.")
             return
 
         # جلب نصوص الصفحة
@@ -27885,8 +28011,6 @@ class MutarrisApp(QMainWindow):
         if not pages_list:
             QMessageBox.warning(self, "تنبيه", "يرجى فتح مجلد الفصل أو إضافة صور المانغا أولًا.")
             return
-        if not confirm_ai_first_use("ai_typeset_auto", parent=self):
-            return
 
         # فحص الحافظة تلقائيًا قبل البدء: إذا وُجد فيها سكربت متعدد الصفحات (أو لم يكن الطابور مملوءًا بعد)، نستورده بصمت دون نوافذ مزعجة
         if not self.script_parser:
@@ -27998,8 +28122,9 @@ class MutarrisApp(QMainWindow):
         )
         self.update_preview_buttons_state()
         if total_bubbles <= 0:
-            self.all_pages_typeset_progress_lbl.setText(f"✓ جاهز: {ready_pages} صفحة (0 فقاعة)")
-            self.status_bar.showMessage("لم يتم العثور على فقاعات تحتاج ترقيم في صفحات الفصل.", 4500)
+            self.all_pages_typeset_progress_lbl.setText("لم يُعثر على فقاعات للترقيم")
+            self.status_bar.showMessage("لم نعثر على أي فقاعات لترقيمها في الصفحات المفحوصة.", 4500)
+            QMessageBox.information(self, "ترقيم الكل", "لم نعثر على أي فقاعات لترقيمها في الصفحات المفحوصة.")
         elif filled_bubbles == 0:
             self.all_pages_typeset_progress_lbl.setText(f"✓ مرقّم (بانتظار النص): {ready_pages} صفحة ({total_bubbles} فقاعة)")
             self.status_bar.showMessage(
@@ -28972,6 +29097,87 @@ class MutarrisApp(QMainWindow):
         except Exception as e:
             print(f"Warning: could not sync subtitle align dialog on chapter switch: {e}")
 
+    def _ensure_text_uid(self, d):
+        if isinstance(d, dict) and not d.get('_uid'):
+            import uuid
+            d['_uid'] = f"txt_{uuid.uuid4().hex[:12]}"
+        return d
+
+    def _stash_chapter_undo_state(self, chapter_dir):
+        if not chapter_dir:
+            return
+        key = os.path.abspath(chapter_dir)
+        cache = getattr(self, '_chapter_undo_cache', None)
+        if cache is None:
+            cache = {}
+            self._chapter_undo_cache = cache
+        has_any = bool(
+            any(v for v in (getattr(self, 'actions_history', None) or {}).values())
+            or any(v for v in (getattr(self, 'redo_history', None) or {}).values())
+        )
+        if not has_any:
+            cache.pop(key, None)
+            return
+        cache.pop(key, None)
+        cache[key] = {
+            "actions_history": {k: list(v) for k, v in self.actions_history.items() if v},
+            "redo_history": {k: list(v) for k, v in self.redo_history.items() if v},
+            "global_undo_order": list(getattr(self, 'global_undo_order', [])),
+            "global_redo_order": list(getattr(self, 'global_redo_order', [])),
+        }
+        while len(cache) > 12:
+            oldest = next(iter(cache))
+            cache.pop(oldest, None)
+
+    def _restore_chapter_undo_state(self, chapter_dir):
+        if not chapter_dir:
+            return
+        key = os.path.abspath(chapter_dir)
+        cache = getattr(self, '_chapter_undo_cache', None)
+        if not cache or key not in cache:
+            return
+        st = cache.pop(key)
+        self.actions_history = {k: list(v) for k, v in (st.get("actions_history") or {}).items()}
+        self.redo_history = {k: list(v) for k, v in (st.get("redo_history") or {}).items()}
+        self.global_undo_order = list(st.get("global_undo_order") or [])
+        self.global_redo_order = list(st.get("global_redo_order") or [])
+
+    def _ensure_window_centered_and_visible(self):
+        screen = self.screen() if hasattr(self, "screen") and self.screen() is not None else QApplication.primaryScreen()
+        if screen is None:
+            return
+        avail = screen.availableGeometry()
+        max_w = max(816, avail.width() - 32)
+        max_h = max(520, avail.height() - 48)
+        target_w = min(max(816, self.width()), max_w)
+        target_h = min(max(520, self.height()), max_h)
+        self.resize(target_w, target_h)
+        x = avail.x() + max(0, (avail.width() - target_w) // 2)
+        y = avail.y() + max(0, (avail.height() - target_h) // 2)
+        self.move(x, y)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not getattr(self, '_initial_centered', False):
+            self._initial_centered = True
+            self._ensure_window_centered_and_visible()
+            screen = self.screen() if hasattr(self, "screen") and self.screen() is not None else QApplication.primaryScreen()
+            if screen is not None:
+                avail = screen.availableGeometry()
+                fg = self.frameGeometry()
+                dx = 0
+                dy = 0
+                if fg.top() < avail.top():
+                    dy = avail.top() - fg.top()
+                elif fg.bottom() > avail.bottom():
+                    dy = max(avail.top() - fg.top(), avail.bottom() - fg.bottom())
+                if fg.left() < avail.left():
+                    dx = avail.left() - fg.left()
+                elif fg.right() > avail.right():
+                    dx = max(avail.left() - fg.left(), avail.right() - fg.right())
+                if dx or dy:
+                    self.move(self.x() + dx, self.y() + dy)
+
     def open_chapter_from_manga_folder(self, ch_dir):
         if not ch_dir or not os.path.isdir(ch_dir):
             return
@@ -29003,6 +29209,8 @@ class MutarrisApp(QMainWindow):
 
         if self.images_list:
             self.save_current_project(show_msg=False)
+        if cur_abs:
+            self._stash_chapter_undo_state(cur_abs)
 
         self._stop_all_background_workers()
         self._reset_chapter_runtime_state()
@@ -29019,6 +29227,7 @@ class MutarrisApp(QMainWindow):
             except Exception as _excl_err:
                 print(f"Warning: could not read excluded_pages: {_excl_err}")
         self.load_image_paths(direct_imgs, auto_select=True, restore_project=True)
+        self._restore_chapter_undo_state(ch_abs)
         self._sync_subtitle_align_for_chapter_switch(ch_abs)
         self.update_preview_buttons_state()
         if hasattr(self, 'update_undo_redo_buttons_state'):
@@ -30571,6 +30780,27 @@ class MutarrisApp(QMainWindow):
                 if cur_path == file_path:
                     return self._add_text_to_scene(t)
                 return live_it
+        if isinstance(target_dict, dict) and target_dict.get('text') is not None:
+            tx = float(target_dict.get('x', 0.0) or 0.0)
+            ty = float(target_dict.get('y', 0.0) or 0.0)
+            ttxt = str(target_dict.get('text', '') or '')
+            for t in self.texts_history.get(file_path, []):
+                if (
+                    str(t.get('text', '') or '') == ttxt
+                    and abs(float(t.get('x', 0.0) or 0.0) - tx) < 1.5
+                    and abs(float(t.get('y', 0.0) or 0.0) - ty) < 1.5
+                ):
+                    live_it = t.get('item')
+                    if live_it is not None:
+                        try:
+                            if live_it.scene() == self.scene:
+                                return live_it
+                        except (RuntimeError, Exception):
+                            pass
+                    cur_path = self.images_list[self.current_index] if (0 <= self.current_index < len(self.images_list)) else None
+                    if cur_path == file_path:
+                        return self._add_text_to_scene(t)
+                    return live_it
         return item_ref if not isinstance(item_ref, dict) else None
 
     def _resolve_live_shape_item(self, file_path, item_ref):
@@ -31227,8 +31457,6 @@ class MutarrisApp(QMainWindow):
         if not inpainter.is_available():
             self.status_bar.showMessage("نموذج الترميم الذكي غير متاح.", 3000)
             return
-        if not confirm_ai_first_use("ai_inpaint", parent=self):
-            return
 
         h, w = self.current_cv_img.shape[:2]
         r = max(1, int(round(tool_size / 2.0)))
@@ -31381,8 +31609,6 @@ class MutarrisApp(QMainWindow):
         inpainter = MangaInpainter.get_instance()
         if not inpainter.is_available():
             self.status_bar.showMessage("نموذج الترميم الذكي غير متاح.", 3000)
-            return
-        if not confirm_ai_first_use("ai_inpaint", parent=self):
             return
 
         detector = MangaAIDetector.get_instance()
@@ -32104,7 +32330,7 @@ class MutarrisApp(QMainWindow):
 
         if self.watermark_config.get("type", "text") == "text" and not (self.watermark_config.get("text") or "").strip():
             if notify:
-                QMessageBox.warning(self, "شعار الفريق", "اكتب نص العلامة المائية أولًا من إعدادات الشعار ().")
+                QMessageBox.warning(self, "شعار الفريق", "اكتب نص العلامة المائية أولًا من إعدادات الشعار.")
             return False
 
         cur_file = self.images_list[self.current_index]
@@ -32176,7 +32402,7 @@ class MutarrisApp(QMainWindow):
             wm_path = self.watermark_config.get("image_path", "")
             if not wm_path or not os.path.exists(wm_path):
                 if notify:
-                    QMessageBox.warning(self, "شعار الفريق", "الرجاء تحديد ملف صورة الشعار أولًا من إعدادات الشعار ().")
+                    QMessageBox.warning(self, "شعار الفريق", "الرجاء تحديد ملف صورة الشعار أولًا من إعدادات الشعار.")
                 return False
             pix = QPixmap(wm_path)
             if pix.isNull():
@@ -32558,10 +32784,10 @@ class MutarrisApp(QMainWindow):
         if is_img_mode:
             wm_path = self.watermark_config.get("image_path", "")
             if not wm_path or not os.path.exists(wm_path):
-                QMessageBox.warning(self, "شعار الفريق", "الرجاء تحديد ملف صورة الشعار أولًا من إعدادات الشعار ().")
+                QMessageBox.warning(self, "شعار الفريق", "الرجاء تحديد ملف صورة الشعار أولًا من إعدادات الشعار.")
                 return
         elif not (self.watermark_config.get("text") or "").strip():
-            QMessageBox.warning(self, "شعار الفريق", "اكتب نص العلامة المائية أولًا من إعدادات الشعار ().")
+            QMessageBox.warning(self, "شعار الفريق", "اكتب نص العلامة المائية أولًا من إعدادات الشعار.")
             return
 
         placed_count = 0
@@ -35373,6 +35599,13 @@ class MutarrisApp(QMainWindow):
         self.status_bar.showMessage(f"طُبّق التدرّج {kind_ar} على النص المحدد.", 2500)
 
     def choose_text_color(self):
+        old_pop = getattr(self, '_active_color_popup', None)
+        if old_pop is not None:
+            try:
+                old_pop.close()
+            except RuntimeError:
+                pass
+            self._active_color_popup = None
         sel_range = self._get_active_text_selection()
         cur_grad = None
         if self.current_selected_text and hasattr(self.current_selected_text, 'data_dict'):
@@ -35389,6 +35622,8 @@ class MutarrisApp(QMainWindow):
             current_gradient=cur_grad,
             on_select_gradient=self._apply_text_gradient if sel_range is None else None,
         )
+        self._active_color_popup = pop
+        pop.destroyed.connect(lambda *_: setattr(self, '_active_color_popup', None) if getattr(self, '_active_color_popup', None) is pop else None)
         pop.popup_at(getattr(self, 'btn_text_color', None))
 
     def _apply_stroke2_color(self, col):
@@ -35416,6 +35651,13 @@ class MutarrisApp(QMainWindow):
         self.status_bar.showMessage("غُيّر لون الحدّ الثاني الخارجي.", 2500)
 
     def choose_stroke2_color(self):
+        old_pop = getattr(self, '_active_color_popup', None)
+        if old_pop is not None:
+            try:
+                old_pop.close()
+            except RuntimeError:
+                pass
+            self._active_color_popup = None
         pop = QuickColorPopup(
             self.current_stroke2_color,
             self._apply_stroke2_color,
@@ -35423,6 +35665,8 @@ class MutarrisApp(QMainWindow):
             title="لون الحدّ الثاني",
             dialog_title="اختر لون الحدّ الثاني",
         )
+        self._active_color_popup = pop
+        pop.destroyed.connect(lambda *_: setattr(self, '_active_color_popup', None) if getattr(self, '_active_color_popup', None) is pop else None)
         pop.popup_at(getattr(self, 'btn_stroke2_color', None))
 
     def _apply_stroke_color(self, col, sel_range=None):
@@ -35478,6 +35722,13 @@ class MutarrisApp(QMainWindow):
             self.status_bar.showMessage("✓ تم تغيير لون حدود النص بنجاح.", 2500)
 
     def choose_stroke_color(self):
+        old_pop = getattr(self, '_active_color_popup', None)
+        if old_pop is not None:
+            try:
+                old_pop.close()
+            except RuntimeError:
+                pass
+            self._active_color_popup = None
         sel_range = self._get_active_text_selection()
         pop = QuickColorPopup(
             self.current_stroke_color,
@@ -35486,6 +35737,8 @@ class MutarrisApp(QMainWindow):
             title="لون حدود النص",
             dialog_title="اختر لون حدود النص",
         )
+        self._active_color_popup = pop
+        pop.destroyed.connect(lambda *_: setattr(self, '_active_color_popup', None) if getattr(self, '_active_color_popup', None) is pop else None)
         pop.popup_at(getattr(self, 'btn_stroke_color', None))
 
     def record_text_move(self, item, old_pos, new_pos):
@@ -38352,8 +38605,6 @@ class MutarrisApp(QMainWindow):
         if self.current_cv_img is None or self.preview_mask_qimg is None:
             self.status_bar.showMessage("يرجى فتح صورة أولًا لكشف فقاعاتها.", 3000)
             return
-        if not confirm_ai_first_use("ai_bubble_detect", parent=self):
-            return
 
         old_preview_snap = self.preview_mask_qimg.copy() if hasattr(self, 'preview_mask_qimg') and self.preview_mask_qimg is not None else None
         self.clear_preview_bubbles(silent=True)
@@ -38369,7 +38620,8 @@ class MutarrisApp(QMainWindow):
             self._cancelled_bleach_preview_pages.discard(file_path)
             self._batch_bleach_scanned_pages.discard(file_path)
         if not detected:
-            self.status_bar.showMessage("لم يتم العثور على فقاعات حوار تحتاج تبييض تلقائي في هذه الصفحة.", 3500)
+            self.status_bar.showMessage("لم نعثر على فقاعات حوار تحتاج إلى تبييض في هذه الصفحة.", 3500)
+            QMessageBox.information(self, "تبييض الصفحة", "لم نعثر على فقاعات حوار تحتاج إلى تبييض في هذه الصفحة.")
             return
 
         p = QPainter(self.preview_mask_qimg)
@@ -38485,9 +38737,14 @@ class MutarrisApp(QMainWindow):
         self.btn_detect_all_pages.setText("تبييض الكل")
         self.btn_detect_all_pages.setIcon(QIcon())
         set_widget_variant(self.btn_detect_all_pages, "primary")
-        self.batch_detect_progress_lbl.setText(f"✓ اكتمل الكشف! ({total_bubbles} فقاعة)")
         self.update_preview_buttons_state()
         self.queue_session_save()
+        if total_bubbles <= 0:
+            self.batch_detect_progress_lbl.setText("لم يُعثر على فقاعات للتبييض")
+            self.status_bar.showMessage("لم نعثر على أي فقاعات حوار تحتاج إلى تبييض في الصفحات المفحوصة.", 5000)
+            QMessageBox.information(self, "تبييض الكل", "لم نعثر على أي فقاعات حوار تحتاج إلى تبييض في الصفحات المفحوصة.")
+            return
+        self.batch_detect_progress_lbl.setText(f"✓ اكتمل الكشف! ({total_bubbles} فقاعة)")
         self.status_bar.showMessage(f"اكتمل فحص كافة الصفحات بالخلفية بنجاح! تم كشف {total_bubbles} فقاعة جاهزة للمعاينة والتبييض.", 6000)
 
     def confirm_batch_bleach(self):
@@ -38727,7 +38984,8 @@ class MutarrisApp(QMainWindow):
 
         free_mask, valid_count = detect_all_page_free_texts(self.current_cv_img, margin_px=margin, cached_ai_bubbles=cached_b)
         if free_mask is None or valid_count == 0:
-            self.status_bar.showMessage("لم يتم العثور على نصوص حرة أو مؤثرات تحتاج ترميمًا في هذه الصفحة.", 3500)
+            self.status_bar.showMessage("لم نعثر على نصوص حرة أو مؤثرات تحتاج إلى ترميم في هذه الصفحة.", 3500)
+            QMessageBox.information(self, "ترميم الصفحة", "لم نعثر على نصوص حرة أو مؤثرات تحتاج إلى ترميم في هذه الصفحة.")
             return
 
         h, w = self.inpaint_preview_qimg.height(), self.inpaint_preview_qimg.width()
@@ -38827,9 +39085,14 @@ class MutarrisApp(QMainWindow):
         self.btn_detect_inpaint_all.setText("ترميم الكل")
         self.btn_detect_inpaint_all.setIcon(QIcon())
         set_widget_variant(self.btn_detect_inpaint_all, "purple-dark")
-        self.batch_inpaint_progress_lbl.setText(f"✓ اكتمل كشف النصوص! ({total_regions} منطقة)")
         self.update_preview_buttons_state()
         self.queue_session_save()
+        if total_regions <= 0:
+            self.batch_inpaint_progress_lbl.setText("لم يُعثر على نصوص للترميم")
+            self.status_bar.showMessage("لم نعثر على أي نصوص حرة أو مؤثرات تحتاج إلى ترميم في الصفحات المفحوصة.", 5000)
+            QMessageBox.information(self, "ترميم الكل", "لم نعثر على أي نصوص حرة أو مؤثرات تحتاج إلى ترميم في الصفحات المفحوصة.")
+            return
+        self.batch_inpaint_progress_lbl.setText(f"✓ اكتمل كشف النصوص! ({total_regions} منطقة)")
         self.status_bar.showMessage(f"اكتمل كشف نصوص كافة الصفحات بالخلفية! تم كشف {total_regions} منطقة جاهزة للمعاينة والترميم.", 6000)
 
     def confirm_page_inpaint(self):
@@ -39108,7 +39371,7 @@ class MutarrisApp(QMainWindow):
 
     # --- حفظ الكل المباشر والسريع ---
 
-    def _render_and_save_file(self, file_path, shapes, texts, out_path=None, export_format="same", jpeg_quality=98, layers_override=None):
+    def _render_and_save_file(self, file_path, shapes, texts, out_path=None, export_format="same", jpeg_quality=100, layers_override=None):
         painter = None
         try:
             inpaint_map = layers_override.get("inpaint_layers", {}) if isinstance(layers_override, dict) else self.inpaint_layers
@@ -39251,6 +39514,7 @@ class MutarrisApp(QMainWindow):
                     vvb=(min_top, max_bottom), stroke_doc=stroke_doc, warp=t.get("warp"),
                     stroke2_w=stroke2_w, stroke2_col=stroke2_col, stroke2_doc=stroke2_doc,
                     fill_gradient=fill_grad,
+                    span_strokes=_extract_span_strokes(resolved_spans, stroke_w, stroke_col),
                 )
                 painter.restore()
 
@@ -39275,7 +39539,7 @@ class MutarrisApp(QMainWindow):
             target_path = out_path or file_path
             os.makedirs(os.path.dirname(os.path.abspath(target_path)), exist_ok=True)
             ext = os.path.splitext(target_path)[1].lower()
-            q_val = max(1, min(100, int(jpeg_quality or 98)))
+            q_val = max(1, min(100, int(jpeg_quality or 100)))
 
             # استخدام Pillow للحفظ فائق الجودة (إلغاء Chroma Subsampling 4:2:0 + الحفاظ على Grayscale + كتابة ذرية)
             if PILImage is not None and ext in (".jpg", ".jpeg", ".png", ".webp", ".bmp"):
@@ -40010,7 +40274,8 @@ class MutarrisApp(QMainWindow):
 
         regions = self.get_curated_or_detected_free_text_regions(file_path, only_curated=False)
         if not regions:
-            self.status_bar.showMessage("لم يُعثر على نصوص حرة أو مؤثرات في هذه الصفحة.", 3500)
+            self.status_bar.showMessage("لم نعثر على نصوص حرة أو مؤثرات في هذه الصفحة.", 3500)
+            QMessageBox.information(self, "مؤثرات الصفحة", "لم نعثر على نصوص حرة أو مؤثرات في هذه الصفحة.")
             return
 
         # التحقق من الحافظة أولًا في حال نسخ المستخدم نصوص المؤثرات للتو
@@ -40249,8 +40514,6 @@ class MutarrisApp(QMainWindow):
         if not pages_list:
             QMessageBox.warning(self, "تنبيه", "يرجى فتح مجلد الفصل أو إضافة صور المانغا أولًا.")
             return
-        if not confirm_ai_first_use("ai_typeset_auto", parent=self):
-            return
 
         if not self.script_parser:
             cb = QApplication.clipboard()
@@ -40361,8 +40624,9 @@ class MutarrisApp(QMainWindow):
         )
         self.update_preview_buttons_state()
         if total_regions <= 0:
-            self.all_pages_free_text_progress_lbl.setText(f"✓ جاهز: {ready_pages} صفحة (0 نص حر)")
-            self.status_bar.showMessage("لم يتم العثور على نصوص حرة أو مؤثرات تحتاج ترقيمًا في صفحات الفصل.", 4500)
+            self.all_pages_free_text_progress_lbl.setText("لم يُعثر على مؤثرات")
+            self.status_bar.showMessage("لم نعثر على أي نصوص حرة أو مؤثرات في الصفحات المفحوصة.", 4500)
+            QMessageBox.information(self, "مؤثرات الكل", "لم نعثر على أي نصوص حرة أو مؤثرات في الصفحات المفحوصة.")
         elif filled_cnt == 0:
             self.all_pages_free_text_progress_lbl.setText(f"✓ مرقّم (بانتظار النص): {ready_pages} صفحة ({total_regions} مؤثر)")
             self.status_bar.showMessage(

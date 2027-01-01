@@ -15,7 +15,7 @@ import types
 
 from PyQt5.QtCore import QByteArray, QEvent, QLocale, QObject, QPoint, QPointF, QRect, QRectF, QSize, QStorageInfo, Qt, QThread, QUrl, pyqtSignal
 from PyQt5.QtGui import (
-    QBrush, QColor, QDesktopServices, QFont, QFontDatabase, QIcon, QImage, QImageReader, QLinearGradient,
+    QBrush, QColor, QDesktopServices, QFont, QFontDatabase, QFontMetrics, QIcon, QImage, QImageReader, QLinearGradient,
     QPainter, QPalette, QPen, QPixmap, QPolygonF, QRadialGradient,
 )
 from PyQt5.QtSvg import QSvgRenderer
@@ -28,6 +28,57 @@ from PyQt5.QtWidgets import (
 
 PRIMARY_FONT_FAMILY = "Noto Sans Arabic UI"
 FONT_STACK = "'Noto Sans Arabic UI', 'Segoe UI', 'Cairo', 'Tajawal', 'Tahoma', 'DejaVu Sans', sans-serif"
+
+_CACHED_JP_FONT_FAMILY = None
+
+
+def get_japanese_font_family() -> str:
+    """Return the best installed Japanese UI font family for the current OS."""
+    global _CACHED_JP_FONT_FAMILY
+    if _CACHED_JP_FONT_FAMILY is not None:
+        return _CACHED_JP_FONT_FAMILY
+    if os.name == "nt":
+        candidates = (
+            "Yu Gothic UI",
+            "Meiryo UI",
+            "Meiryo",
+            "Yu Gothic",
+            "BIZ UDPGothic",
+            "MS PGothic",
+            "MS Gothic",
+            "Noto Sans CJK JP",
+        )
+    else:
+        candidates = (
+            "Noto Sans CJK JP",
+            "Noto Sans JP",
+            "Hiragino Sans",
+            "IPAGothic",
+            "VL Gothic",
+            "TakaoPGothic",
+            "Meiryo",
+            "Yu Gothic",
+            "DejaVu Sans",
+        )
+    try:
+        installed = {f.lower().strip(): f for f in QFontDatabase().families()}
+        for cand in candidates:
+            if cand.lower() in installed:
+                _CACHED_JP_FONT_FAMILY = installed[cand.lower()]
+                return _CACHED_JP_FONT_FAMILY
+    except Exception:
+        pass
+    _CACHED_JP_FONT_FAMILY = candidates[0]
+    return _CACHED_JP_FONT_FAMILY
+
+
+def make_japanese_font(pixel_size: int = 16, bold: bool = False) -> QFont:
+    """Create a crisp QFont with the best installed Japanese font family and integer pixel size."""
+    f = QFont(get_japanese_font_family())
+    f.setPixelSize(max(8, int(round(pixel_size))))
+    if bold:
+        f.setBold(True)
+    return f
 
 # Studio Dark palette tokens
 C_BG_WINDOW = "#16171d"
@@ -826,7 +877,8 @@ def _paint_rtl_pushbutton(self, event):
     Paint a QPushButton with its full QSS bevel & text color, keeping
     Arabic text and its icon tightly paired and centered:
     [icon] [6px gap] [Arabic text] (reading right-to-left: Arabic text THEN icon).
-    Fixes Qt 5's QStyleSheetStyle bug that inserts a wide gap between them.
+    Fixes Qt 5's QStyleSheetStyle bug that inserts a wide gap between them,
+    and compensates for QSS padding re-subtraction in CE_PushButtonLabel.
     """
     opt = QStyleOptionButton()
     self.initStyleOption(opt)
@@ -844,14 +896,24 @@ def _paint_rtl_pushbutton(self, event):
     p = QStylePainter(self)
     p.drawControl(QStyle.CE_PushButtonBevel, opt_bg)
 
+    r = self.rect()
     cr = self.style().subElementRect(QStyle.SE_PushButtonContents, opt_bg, self)
     if not cr.isValid():
-        cr = self.rect()
+        cr = r
+
+    pad_l = max(0, cr.left() - r.left())
+    pad_r = max(0, r.right() - cr.right())
 
     p.setFont(self.font())
     fm = p.fontMetrics()
     gap = 6
     tw = max(fm.horizontalAdvance(txt), fm.boundingRect(txt).width())
+    if opt.state & QStyle.State_On:
+        bf = QFont(self.font())
+        bf.setBold(True)
+        bfm = QFontMetrics(bf)
+        tw = max(tw, bfm.horizontalAdvance(txt), bfm.boundingRect(txt).width())
+    tw += 4
     iw = ic_sz.width()
     ih = ic_sz.height()
     total_w = tw + gap + iw
@@ -865,11 +927,13 @@ def _paint_rtl_pushbutton(self, event):
     mode = QIcon.Disabled if not self.isEnabled() else QIcon.Normal
     ic.paint(p, QRect(ix, iy, iw, ih), Qt.AlignCenter, mode)
 
-    # Paint text via QStyleSheetStyle CE_PushButtonLabel so QSS color/hover/disabled apply verbatim
+    # Paint text via QStyleSheetStyle CE_PushButtonLabel while compensating for horizontal QSS padding
+    lbl_x = max(r.left(), tx - pad_l - 2)
+    lbl_w = min(r.right() - lbl_x + 1, tw + pad_l + pad_r + 8)
     opt_lbl = QStyleOptionButton(opt)
     opt_lbl.icon = QIcon()
     opt_lbl.iconSize = QSize(0, 0)
-    opt_lbl.rect = QRect(tx, cr.y(), min(tw + 6, max(0, cr.right() - tx + 1)), cr.height())
+    opt_lbl.rect = QRect(lbl_x, r.y(), max(0, lbl_w), r.height())
     p.drawControl(QStyle.CE_PushButtonLabel, opt_lbl)
 
 
@@ -2108,7 +2172,8 @@ class QuickColorPopup(QFrame):
 
         norm_g = normalize_fill_gradient(current_gradient)
         if norm_g is not None:
-            self._grad_state = dict(norm_g)
+            import copy as _copy
+            self._grad_state = _copy.deepcopy(norm_g)
         else:
             c1_def = self._current_color.name().lower() if self._current_color.lightness() > 30 else "#ef4444"
             c2_def = "#facc15" if c1_def != "#facc15" else "#ef4444"
@@ -2202,7 +2267,7 @@ class QuickColorPopup(QFrame):
             root.addLayout(mode_row)
 
         # قسم التدرّج المدمج (خيار خطي / دائري داخل نفس التبويب)
-        self._grad_section = QWidget()
+        self._grad_section = QWidget(self)
         self._grad_section.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
         grad_l = QVBoxLayout(self._grad_section)
         grad_l.setContentsMargins(0, 0, 0, 0)
@@ -2294,7 +2359,7 @@ class QuickColorPopup(QFrame):
             grad_l.addLayout(pos_row)
 
             # خاصية التدرّج الدائري: المدى / الانتشار
-            self._radial_container = QWidget()
+            self._radial_container = QWidget(self._grad_section)
             rad_l = QHBoxLayout(self._radial_container)
             rad_l.setContentsMargins(0, 0, 0, 0)
             rad_l.setSpacing(4)
@@ -2313,7 +2378,7 @@ class QuickColorPopup(QFrame):
             rad_l.addWidget(self._radius_spin)
             grad_l.addWidget(self._radial_container)
 
-            self._angle_container = QWidget()
+            self._angle_container = QWidget(self._grad_section)
             ang_l = QVBoxLayout(self._angle_container)
             ang_l.setContentsMargins(0, 0, 0, 0)
             ang_l.setSpacing(3)
@@ -2369,8 +2434,8 @@ class QuickColorPopup(QFrame):
                 pre_row.addWidget(bp)
             pre_row.addStretch()
             grad_l.addLayout(pre_row)
-        self._grad_section.setVisible(self._allow_gradient and self._mode in ("linear", "radial"))
         root.addWidget(self._grad_section)
+        self._grad_section.setVisible(self._allow_gradient and self._mode in ("linear", "radial"))
 
         # مختار الألوان المدمج (مشترك للون الواحد ولطرفَي التدرّج داخل نفس النافذة)
         self._hsv_picker = _InlineHSVColorPicker(self._active_target_color())
@@ -2519,7 +2584,8 @@ class QuickColorPopup(QFrame):
         else:
             self._btn_apply.setText("تطبيق اللون")
         self._sync_picker_and_hex(self._active_target_color())
-        self._reposition_within_screen()
+        if self._anchor_widget is not None or self.isVisible():
+            self._reposition_within_screen()
 
     def _select_stop_idx(self, idx: int):
         stops = self._grad_state.get("stops", [])
@@ -2778,6 +2844,10 @@ class QuickColorPopup(QFrame):
         screen = QApplication.screenAt(g_pos) or QApplication.primaryScreen()
         if screen is not None:
             avail = screen.availableGeometry()
+            if sz.height() > avail.height() - 16:
+                target_h = max(120, avail.height() - 16)
+                self.setFixedSize(target_w, target_h)
+                sz = QSize(target_w, target_h)
             x = max(avail.left() + 4, min(g_pos.x(), avail.right() - sz.width() - 4))
             y = g_pos.y()
             if y + sz.height() > avail.bottom() - 4:
@@ -2793,6 +2863,8 @@ class QuickColorPopup(QFrame):
         self._anchor_widget = anchor_widget
         self._reposition_within_screen()
         self.show()
+        self.raise_()
+        self.activateWindow()
 
 
 # ---------------------------------------------------------------------------
@@ -2812,26 +2884,6 @@ AI_TOOL_NOTICES = {
     "ai_fullpage_typeset": (
         "تنبيه — الضبط الآلي للصفحة",
         "أداة تجريبية لتنسيق الصفحة كاملةً؛ قد تغفل تفاصيل أو تخطئ في المقاس، فراجع الصفحة بعدها دائمًا.",
-    ),
-    "ai_clean_region": (
-        "تنبيه — تنظيف القصاصة آليًّا",
-        "تنظّف الخلفية وتزيل النص الأصلي داخل القصاصة فقط؛ راجع الرسم بعد التطبيق.",
-    ),
-    "ai_bubble_detect": (
-        "تنبيه — كشف الفقاعات التلقائي",
-        "يكشف حدود الفقاعات البيضاء فقط، وقد يغفل حدودًا رقيقة أو يضيف زوائد؛ راجع الغشاء الأحمر قبل الاعتماد.",
-    ),
-    "ai_typeset_auto": (
-        "تنبيه — الترقيم والتنسيق الآلي",
-        "أداة لترقيم الفقاعات واقتراح الخطوط والمقاسات؛ راجع الترتيب والخطوط وتوزيع الأسطر قبل التصدير.",
-    ),
-    "ai_inpaint": (
-        "تنبيه — الترميم الذكي",
-        "يمسح النصوص فوق الخلفيات ويرمّمها فقط؛ راجع جودة الرسم بعد التطبيق.",
-    ),
-    "ai_ocr_align": (
-        "تنبيه — قراءة الياباني والمطابقة",
-        "القراءة دون إنترنت للنص الياباني فقط، والمطابقة مع ملف الحلقة تجريبية؛ راجع تطابق كل سطر مع فقاعته، لا سيما في المؤثرات والنصوص الصغيرة.",
     ),
 }
 

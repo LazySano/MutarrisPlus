@@ -64,6 +64,7 @@ from ui_theme import (
     confirm_ai_first_use,
     get_last_dialog_dir,
     install_rtl_button_icon_fix,
+    make_japanese_font,
     remember_dialog_dir,
     set_widget_variant,
     show_column_filter_menu,
@@ -1336,28 +1337,30 @@ def _save_furigana_pref(val: bool):
 
 
 class FuriganaSourceDelegate(QStyledItemDelegate):
-    """رسم نص المصدر الياباني في جدول التدقيق السريع مع الفوريغانا فوق الكانجي بلون واضح."""
+    """رسم نص المصدر الياباني في جدول التدقيق السريع محاذًى لليسار (LTR) مع التفاف كامل وفوريغانا اختيارية."""
 
     def __init__(self, parent=None, dialog=None):
         super().__init__(parent)
         self._dialog = dialog
 
+    @staticmethod
+    def _make_plain_doc(txt: str, font: QFont, width: float, fg_color: QColor) -> QTextDocument:
+        doc = QTextDocument()
+        doc.setDocumentMargin(0.0)
+        doc.setDefaultFont(font)
+        topt = QTextOption()
+        topt.setTextDirection(Qt.LeftToRight)
+        topt.setAlignment(Qt.AlignLeft | Qt.AlignAbsolute)
+        topt.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        doc.setDefaultTextOption(topt)
+        doc.setHtml(f'<div dir="ltr" style="color:{fg_color.name()};">{html.escape(txt)}</div>')
+        doc.setTextWidth(max(24.0, width))
+        return doc
+
     def paint(self, painter, option, index):
         dlg = self._dialog
         txt = str(index.data(Qt.DisplayRole) or "").strip()
-        if (
-            dlg is None
-            or not getattr(dlg, "show_furigana", False)
-            or not txt
-            or txt == "—"
-            or not _ADV_KANJI_RE.search(txt)
-        ):
-            super().paint(painter, option, index)
-            return
-        try:
-            from subtitle_aligner import build_furigana_runs
-            from ui_theme import paint_furigana_runs
-        except Exception:
+        if not txt or txt == "—":
             super().paint(painter, option, index)
             return
 
@@ -1376,17 +1379,129 @@ class FuriganaSourceDelegate(QStyledItemDelegate):
             else:
                 bg = QBrush(QColor("#1b202e" if (index.row() % 2 == 1) else "#141822"))
         painter.fillRect(opt.rect, bg)
-        ep_furi = getattr(dlg, "_episode_furigana_map", None)
-        runs = build_furigana_runs(txt, None, ep_furi)
-        base_f = QFont("Noto Sans CJK JP")
-        base_f.setPixelSize(13)
-        ruby_f = QFont("Noto Sans CJK JP")
-        ruby_f.setPixelSize(9)
-        ruby_f.setWeight(QFont.DemiBold)
+        if not is_sel:
+            painter.setPen(QPen(QColor("#262e42"), 1))
+            painter.drawLine(opt.rect.bottomLeft(), opt.rect.bottomRight())
+
+        use_furi = bool(
+            dlg is not None
+            and getattr(dlg, "show_furigana", False)
+            and _ADV_KANJI_RE.search(txt)
+        )
+        if use_furi:
+            try:
+                from subtitle_aligner import build_furigana_runs
+                from ui_theme import paint_furigana_runs
+                ep_furi = getattr(dlg, "_episode_furigana_map", None)
+                runs = build_furigana_runs(txt, None, ep_furi)
+                base_f = make_japanese_font(14)
+                ruby_f = make_japanese_font(10)
+                ruby_f.setWeight(QFont.DemiBold)
+                text_c = QColor("#ffffff" if is_sel else "#cbd5e1")
+                ruby_c = QColor("#fde047" if is_sel else "#38bdf8")
+                paint_furigana_runs(painter, opt.rect, runs, base_f, ruby_f, text_c, ruby_c, pad_x=8.0)
+                painter.restore()
+                return
+            except Exception:
+                pass
+
+        pad_x = 8.0
+        pad_y = 6.0
+        avail_w = max(24.0, opt.rect.width() - pad_x * 2.0)
         text_c = QColor("#ffffff" if is_sel else "#cbd5e1")
-        ruby_c = QColor("#fde047" if is_sel else "#38bdf8")
-        paint_furigana_runs(painter, opt.rect, runs, base_f, ruby_f, text_c, ruby_c, pad_x=8.0)
+        doc = self._make_plain_doc(txt, make_japanese_font(14), avail_w, text_c)
+        doc_h = doc.size().height()
+        ty = opt.rect.top() + max(pad_y, (opt.rect.height() - doc_h) * 0.5)
+        painter.setClipRect(opt.rect.adjusted(2, 2, -2, -2))
+        painter.translate(opt.rect.left() + pad_x, ty)
+        doc.drawContents(painter, QRectF(0, 0, avail_w, doc_h + 2.0))
         painter.restore()
+
+    def sizeHint(self, option, index):
+        txt = str(index.data(Qt.DisplayRole) or "").strip()
+        if not txt or txt == "—":
+            return QSize(60, 38)
+        table = self.parent()
+        col_w = table.columnWidth(index.column()) if hasattr(table, "columnWidth") else option.rect.width()
+        avail_w = max(24.0, float(col_w) - 16.0)
+        dlg = self._dialog
+        if dlg is not None and getattr(dlg, "show_furigana", False) and _ADV_KANJI_RE.search(txt):
+            try:
+                from subtitle_aligner import build_furigana_runs
+                from ui_theme import measure_furigana_height
+                ep_furi = getattr(dlg, "_episode_furigana_map", None)
+                runs = build_furigana_runs(txt, None, ep_furi)
+                base_f = make_japanese_font(14)
+                ruby_f = make_japanese_font(10)
+                ruby_f.setWeight(QFont.DemiBold)
+                h = measure_furigana_height(runs, avail_w, base_f, ruby_f, pad_v=12)
+                return QSize(int(math.ceil(avail_w + 16.0)), max(38, min(280, int(h))))
+            except Exception:
+                pass
+        doc = self._make_plain_doc(txt, make_japanese_font(14), avail_w, QColor("#cbd5e1"))
+        return QSize(int(math.ceil(avail_w + 16.0)), max(38, min(280, int(math.ceil(doc.size().height() + 14.0)))))
+
+
+class ProofreadWrapNoteDelegate(QStyledItemDelegate):
+    """رسم عمود الملاحظات والقاموس بالتفاف عربي كامل دون قصّ النص أو إظهار نقاط الحذف."""
+
+    @staticmethod
+    def _make_doc(txt: str, font: QFont, width: float, fg_color: QColor) -> QTextDocument:
+        doc = QTextDocument()
+        doc.setDocumentMargin(0.0)
+        doc.setDefaultFont(font)
+        topt = QTextOption()
+        topt.setTextDirection(Qt.RightToLeft)
+        topt.setAlignment(Qt.AlignRight | Qt.AlignAbsolute)
+        topt.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        doc.setDefaultTextOption(topt)
+        doc.setHtml(f'<div dir="rtl" style="color:{fg_color.name()};">{html.escape(txt)}</div>')
+        doc.setTextWidth(max(24.0, width))
+        return doc
+
+    def paint(self, painter, option, index):
+        txt = str(index.data(Qt.DisplayRole) or "").strip()
+        if not txt or txt == "—":
+            super().paint(painter, option, index)
+            return
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        is_sel = bool(opt.state & QStyle.State_Selected)
+        painter.save()
+        bg = QColor("#1e40af") if is_sel else QColor("#1b202e" if (index.row() % 2 == 1) else "#141822")
+        painter.fillRect(opt.rect, bg)
+        if not is_sel:
+            painter.setPen(QPen(QColor("#262e42"), 1))
+            painter.drawLine(opt.rect.bottomLeft(), opt.rect.bottomRight())
+        fg_data = index.data(Qt.ForegroundRole)
+        if is_sel:
+            fg_col = QColor("#ffffff")
+        elif isinstance(fg_data, QBrush):
+            fg_col = fg_data.color()
+        elif isinstance(fg_data, QColor):
+            fg_col = fg_data
+        else:
+            fg_col = QColor("#edf2f7")
+        pad_x = 8.0
+        pad_y = 6.0
+        avail_w = max(24.0, opt.rect.width() - pad_x * 2.0)
+        doc = self._make_doc(txt, opt.font, avail_w, fg_col)
+        doc_h = doc.size().height()
+        ty = opt.rect.top() + max(pad_y, (opt.rect.height() - doc_h) * 0.5)
+        painter.setClipRect(opt.rect.adjusted(2, 2, -2, -2))
+        painter.translate(opt.rect.left() + pad_x, ty)
+        doc.drawContents(painter, QRectF(0, 0, avail_w, doc_h + 2.0))
+        painter.restore()
+
+    def sizeHint(self, option, index):
+        txt = str(index.data(Qt.DisplayRole) or "").strip()
+        if not txt or txt == "—":
+            return QSize(60, 38)
+        table = self.parent()
+        col_w = table.columnWidth(index.column()) if hasattr(table, "columnWidth") else option.rect.width()
+        avail_w = max(24.0, float(col_w) - 16.0)
+        doc = self._make_doc(txt, option.font, avail_w, QColor("#edf2f7"))
+        return QSize(int(math.ceil(avail_w + 16.0)), max(38, min(280, int(math.ceil(doc.size().height() + 14.0)))))
 
 
 def _compute_diff_segments(orig: str, cur: str) -> list:
@@ -1566,10 +1681,6 @@ class ProofreadTextDiffDelegate(QStyledItemDelegate):
 
     def paint(self, painter, option, index):
         orig, cur = self._get_row_pair(index)
-        if orig == cur:
-            super().paint(painter, option, index)
-            return
-
         opt = QStyleOptionViewItem(option)
         self.initStyleOption(opt, index)
         is_sel = bool(opt.state & QStyle.State_Selected)
@@ -1584,7 +1695,11 @@ class ProofreadTextDiffDelegate(QStyledItemDelegate):
         pad_x = 9.0
         pad_y = 7.0
         avail_w = max(24.0, opt.rect.width() - pad_x * 2.0)
-        doc = self._make_doc(orig, cur, opt.font, avail_w, is_sel)
+        if orig == cur:
+            txt_show = str(index.data(Qt.DisplayRole) or "")
+            doc = self._make_doc(txt_show, txt_show, opt.font, avail_w, is_sel)
+        else:
+            doc = self._make_doc(orig, cur, opt.font, avail_w, is_sel)
         doc_h = doc.size().height()
         ty = opt.rect.top() + max(pad_y, (opt.rect.height() - doc_h) * 0.5)
         painter.setClipRect(opt.rect.adjusted(2, 2, -2, -2))
@@ -1594,13 +1709,15 @@ class ProofreadTextDiffDelegate(QStyledItemDelegate):
 
     def sizeHint(self, option, index):
         orig, cur = self._get_row_pair(index)
-        if orig == cur:
-            return super().sizeHint(option, index)
         table = self.parent()
         col_w = table.columnWidth(index.column()) if hasattr(table, "columnWidth") else option.rect.width()
         avail_w = max(24.0, float(col_w) - 18.0)
-        doc = self._make_doc(orig, cur, option.font, avail_w, False)
-        return QSize(int(math.ceil(avail_w + 18.0)), max(34, int(math.ceil(doc.size().height() + 14.0))))
+        if orig == cur:
+            txt_show = str(index.data(Qt.DisplayRole) or "")
+            doc = self._make_doc(txt_show, txt_show, option.font, avail_w, False)
+        else:
+            doc = self._make_doc(orig, cur, option.font, avail_w, False)
+        return QSize(int(math.ceil(avail_w + 18.0)), max(38, min(280, int(math.ceil(doc.size().height() + 14.0)))))
 
 
 def _docx_run_xml(text: str, *, color: str = "111827", bold: bool = False, strike: bool = False,
@@ -1829,16 +1946,17 @@ class QuickProofreadDialog(QDialog):
         return by_fname, by_pnum
 
     @staticmethod
-    def _match_source_text_for_bubble(t_dict, b_idx_0, page_ocr_recs, page_bubble_count):
+    def _match_source_info_for_bubble(t_dict, b_idx_0, page_ocr_recs, page_bubble_count):
         direct = _flatten_single_line(t_dict.get("ocr_text") or t_dict.get("manga_jp") or "")
         if direct:
-            return direct
+            return direct, None
         if not page_ocr_recs:
-            return ""
+            return "", None
         bw = float(t_dict.get("width", 140) or 140)
         cx = float(t_dict.get("center_x", float(t_dict.get("x", 0)) + bw * 0.5))
         cy = float(t_dict.get("center_y", float(t_dict.get("y", 0)) + 30.0))
         best_txt = ""
+        best_bb = None
         best_dist = float("inf")
         tol = max(160.0, bw * 1.15)
         for rec in page_ocr_recs:
@@ -1850,11 +1968,18 @@ class QuickProofreadDialog(QDialog):
                 if d < best_dist and d <= max(tol, max(rw, rh) * 0.9):
                     best_dist = d
                     best_txt = rec["text"]
+                    best_bb = [bx, by, rw, rh]
         if best_txt:
-            return best_txt
+            return best_txt, best_bb
         if len(page_ocr_recs) == page_bubble_count and 0 <= b_idx_0 < len(page_ocr_recs):
-            return page_ocr_recs[b_idx_0]["text"]
-        return ""
+            rec = page_ocr_recs[b_idx_0]
+            return rec["text"], rec.get("bbox")
+        return "", None
+
+    @classmethod
+    def _match_source_text_for_bubble(cls, t_dict, b_idx_0, page_ocr_recs, page_bubble_count):
+        txt, _bb = cls._match_source_info_for_bubble(t_dict, b_idx_0, page_ocr_recs, page_bubble_count)
+        return txt
 
     def _collect_chapter_texts(self):
         self._rows_meta = []
@@ -1874,7 +1999,7 @@ class QuickProofreadDialog(QDialog):
                 flat_txt = _flatten_single_line(raw_txt)
                 has_saved_orig = ("proofread_orig_text" in t_dict and t_dict.get("proofread_orig_text") is not None)
                 orig_flat = _flatten_single_line(t_dict.get("proofread_orig_text", "")) if has_saved_orig else flat_txt
-                src_txt = self._match_source_text_for_bubble(t_dict, b_idx - 1, page_recs, len(t_list))
+                src_txt, src_bb = self._match_source_info_for_bubble(t_dict, b_idx - 1, page_recs, len(t_list))
                 note_txt = str(t_dict.get("proofread_note", "") or "").strip()
                 self._rows_meta.append({
                     "fp": fp,
@@ -1883,6 +2008,7 @@ class QuickProofreadDialog(QDialog):
                     "bubble_code": f"P{p_idx}-B{b_idx}",
                     "t_dict": t_dict,
                     "source_text": src_txt,
+                    "ocr_bbox": src_bb,
                     "orig_raw_text": raw_txt,
                     "applied_raw_text": raw_txt,
                     "applied_flat_text": flat_txt,
@@ -2078,6 +2204,7 @@ class QuickProofreadDialog(QDialog):
         self.table.setAlternatingRowColors(True)
         self.table.setShowGrid(True)
         self.table.setWordWrap(True)
+        self.table.setTextElideMode(Qt.ElideNone)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._show_context_menu)
@@ -2128,6 +2255,7 @@ class QuickProofreadDialog(QDialog):
         self.table.setColumnWidth(3, max(_cmins[3], 172))
         self.table.setItemDelegateForColumn(1, FuriganaSourceDelegate(self.table, dialog=self))
         self.table.setItemDelegateForColumn(2, ProofreadTextDiffDelegate(self.table, dialog=self))
+        self.table.setItemDelegateForColumn(3, ProofreadWrapNoteDelegate(self.table))
         hdr.sectionResized.connect(self._on_header_section_resized)
         hdr.filter_clicked.connect(self._open_column_filter_menu)
         self.table.itemChanged.connect(self._on_cell_edited)
@@ -2404,6 +2532,7 @@ class QuickProofreadDialog(QDialog):
                 self.table.setColumnWidth(i, int(w))
         finally:
             self._resizing_cols = False
+        self._refresh_proofread_row_heights()
 
     def _on_header_section_resized(self, logical_idx, old_sz, new_sz):
         if getattr(self, "_resizing_cols", False):
@@ -2437,10 +2566,13 @@ class QuickProofreadDialog(QDialog):
                 self.table.setColumnWidth(adj, max(mins[adj], self.table.columnWidth(adj) + rem))
         finally:
             self._resizing_cols = False
+        self._refresh_proofread_row_heights()
 
     def showEvent(self, event):
         super().showEvent(event)
         self._fit_table_columns()
+        from PyQt5.QtCore import QTimer
+        QTimer.singleShot(0, self._refresh_proofread_row_heights)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -2473,32 +2605,19 @@ class QuickProofreadDialog(QDialog):
     def _refresh_proofread_row_heights(self):
         if not hasattr(self, "table"):
             return
-        try:
-            from subtitle_aligner import build_furigana_runs
-            from ui_theme import measure_furigana_height
-        except Exception:
-            build_furigana_runs = None
-            measure_furigana_height = None
-        col1_w = max(80.0, float(self.table.columnWidth(1)) - 16.0)
-        base_f = QFont("Noto Sans CJK JP")
-        base_f.setPixelSize(13)
-        ruby_f = QFont("Noto Sans CJK JP")
-        ruby_f.setPixelSize(9)
-        ruby_f.setWeight(QFont.DemiBold)
-        self.table.resizeRowsToContents()
+        from PyQt5.QtWidgets import QStyleOptionViewItem
         for r in range(self.table.rowCount()):
-            h = max(38, self.table.rowHeight(r) + 12)
-            if (
-                self.show_furigana
-                and build_furigana_runs is not None
-                and measure_furigana_height is not None
-                and 0 <= r < len(self._rows_meta)
-            ):
-                src_t = self._rows_meta[r].get("source_text") or ""
-                if src_t and _ADV_KANJI_RE.search(src_t):
-                    runs = build_furigana_runs(src_t, None, self._episode_furigana_map)
-                    h = max(h, min(220, measure_furigana_height(runs, col1_w, base_f, ruby_f, pad_v=10)))
-            self.table.setRowHeight(r, h)
+            h_max = 38
+            opt = QStyleOptionViewItem()
+            opt.font = self.table.font()
+            for c in (1, 2, 3):
+                idx = self.table.model().index(r, c)
+                delg = self.table.itemDelegateForColumn(c)
+                if delg is not None:
+                    sh = delg.sizeHint(opt, idx)
+                    if sh.isValid():
+                        h_max = max(h_max, sh.height())
+            self.table.setRowHeight(r, min(280, max(38, int(h_max))))
 
     def _populate_table(self):
         self._updating_table = True
@@ -2519,11 +2638,13 @@ class QuickProofreadDialog(QDialog):
                 it_code.setBackground(QColor("#1e293b"))
                 prev_page = p_num
 
-            # 1. نص المصدر (للقراءة فقط، سطر متّصل)
+            # 1. نص المصدر (للقراءة فقط، محاذاة يسار LTR بخط ياباني واضح)
             src_txt = meta.get("source_text") or ""
             it_src = QTableWidgetItem(src_txt if src_txt else "—")
             it_src.setFlags(it_src.flags() & ~Qt.ItemIsEditable)
-            it_src.setTextAlignment(Qt.AlignRight | Qt.AlignAbsolute | Qt.AlignVCenter if src_txt else Qt.AlignCenter)
+            it_src.setTextAlignment(Qt.AlignLeft | Qt.AlignAbsolute | Qt.AlignVCenter if src_txt else Qt.AlignCenter)
+            if src_txt:
+                it_src.setFont(make_japanese_font(14))
             it_src.setForeground(QColor("#cbd5e1") if src_txt else QColor("#475569"))
 
             # 2. نص الفقاعة (قابل للتعديل، معروض كسطر متّصل بلا تقطيع أسطر)
@@ -2586,6 +2707,7 @@ class QuickProofreadDialog(QDialog):
             return
 
         self._apply_row_edit_highlight(r)
+        self._refresh_proofread_row_heights()
         warn_count = sum(
             1 for m in self._rows_meta
             if self._compute_row_warnings(m["cur_flat_text"], m.get("source_text", "")) or (m.get("cur_note") or "").strip()
@@ -2869,6 +2991,7 @@ class QuickProofreadDialog(QDialog):
         self._updating_table = False
         self._apply_row_edit_highlight(row_idx)
         self._refresh_note_warnings()
+        self._refresh_proofread_row_heights()
         if hasattr(self.main_window, "status_bar") and self.main_window.status_bar:
             self.main_window.status_bar.showMessage(f"أُدرج اقتراح الترجمة في {meta['bubble_code']} — راجعه قبل الحفظ.", 4500)
 
@@ -2892,25 +3015,81 @@ class QuickProofreadDialog(QDialog):
             self.preview_lbl.setText("تعذّر تحميل معاينة الصفحة.")
             return
         h, w = img.shape[:2]
-        bw = float(t_dict.get("width", 140) or 140)
-        bh_est = max(60.0, min(260.0, bw * 0.85))
-        cx = float(t_dict.get("center_x", float(t_dict.get("x", w * 0.5)) + bw * 0.5))
-        cy = float(t_dict.get("center_y", float(t_dict.get("y", h * 0.5)) + bh_est * 0.45))
+        bx1 = by1 = bx2 = by2 = None
 
-        # مشهد أوسع ليظهر سياق اللوحة كاملًا حول الفقاعة
-        pad_x = max(320.0, bw * 2.6, w * 0.30)
-        pad_y = max(300.0, bh_est * 2.8, h * 0.24)
-        x1 = max(0, int(cx - pad_x))
-        y1 = max(0, int(cy - pad_y))
-        x2 = min(w, int(cx + pad_x))
-        y2 = min(h, int(cy + pad_y))
+        # 1. أولوية لمضلع الفقاعة الكامل
+        poly = t_dict.get("bubble_poly") or t_dict.get("src_bubble_poly")
+        if isinstance(poly, (list, tuple)) and len(poly) >= 3:
+            xs, ys = [], []
+            for pt in poly:
+                try:
+                    xs.append(float(pt[0]))
+                    ys.append(float(pt[1]))
+                except Exception:
+                    pass
+            if xs and ys and (max(xs) - min(xs) > 4.0) and (max(ys) - min(ys) > 4.0):
+                bx1, by1, bx2, by2 = min(xs), min(ys), max(xs), max(ys)
+
+        # 2. المستطيل الأصلي للفقاعة
+        if bx1 is None:
+            obr = t_dict.get("orig_bubble_rect")
+            if isinstance(obr, (list, tuple)) and len(obr) >= 4:
+                ox, oy, ow, oh = float(obr[0]), float(obr[1]), float(obr[2]), float(obr[3])
+                if ow > 4.0 and oh > 4.0:
+                    bx1, by1, bx2, by2 = ox, oy, ox + ow, oy + oh
+
+        # 3. صندوق OCR المطابق
+        if bx1 is None:
+            obb = meta.get("ocr_bbox")
+            if isinstance(obb, (list, tuple)) and len(obb) >= 4:
+                ox, oy, ow, oh = float(obb[0]), float(obb[1]), float(obb[2]), float(obb[3])
+                if ow > 4.0 and oh > 4.0:
+                    bx1, by1, bx2, by2 = ox, oy, ox + ow, oy + oh
+
+        # 4. حدود عنصر النص الحيّ في المشهد
+        if bx1 is None:
+            t_item = t_dict.get("item")
+            if t_item is not None:
+                try:
+                    sr = t_item.sceneBoundingRect()
+                    if sr.width() > 4.0 and sr.height() > 4.0:
+                        bx1, by1, bx2, by2 = float(sr.left()), float(sr.top()), float(sr.right()), float(sr.bottom())
+                except RuntimeError:
+                    pass
+
+        # 5. احتياط من الأبعاد المحفوظة
+        if bx1 is None:
+            bw_fb = float(t_dict.get("width", 140) or 140)
+            bh_fb = float(t_dict.get("target_h", 0) or 0) or max(60.0, min(280.0, bw_fb * 0.95))
+            cx_fb = float(t_dict.get("center_x", float(t_dict.get("x", w * 0.5)) + bw_fb * 0.5))
+            cy_fb = float(t_dict.get("center_y", float(t_dict.get("y", h * 0.5)) + bh_fb * 0.5))
+            bx1, by1, bx2, by2 = cx_fb - bw_fb * 0.5, cy_fb - bh_fb * 0.5, cx_fb + bw_fb * 0.5, cy_fb + bh_fb * 0.5
+
+        margin_b = 6.0
+        bx1 = max(0.0, bx1 - margin_b)
+        by1 = max(0.0, by1 - margin_b)
+        bx2 = min(float(w - 1), bx2 + margin_b)
+        by2 = min(float(h - 1), by2 + margin_b)
+        bw = max(12.0, bx2 - bx1)
+        bh = max(12.0, by2 - by1)
+        cx = (bx1 + bx2) * 0.5
+        cy = (by1 + by2) * 0.5
+
+        # مشهد أوسع ليظهر سياق اللوحة كاملًا حول الفقاعة مع بقاء الإطار الأزرق كاملًا داخل القصّ
+        pad_x = max(320.0, bw * 1.8, w * 0.28)
+        pad_y = max(300.0, bh * 1.8, h * 0.24)
+        x1 = max(0, int(min(bx1 - 12.0, cx - pad_x)))
+        y1 = max(0, int(min(by1 - 12.0, cy - pad_y)))
+        x2 = min(w, int(max(bx2 + 12.0, cx + pad_x)))
+        y2 = min(h, int(max(by2 + 12.0, cy + pad_y)))
         crop = img[y1:y2, x1:x2].copy()
 
-        rx1 = max(0, int(cx - bw * 0.5) - x1)
-        rx2 = min(crop.shape[1] - 1, int(cx + bw * 0.5) - x1)
-        ry1 = max(0, int(cy - bh_est * 0.5) - y1)
-        ry2 = min(crop.shape[0] - 1, int(cy + bh_est * 0.5) - y1)
-        cv2.rectangle(crop, (rx1, ry1), (rx2, ry2), (238, 211, 34), 2)
+        rx1 = max(0, int(round(bx1)) - x1)
+        rx2 = min(crop.shape[1] - 1, int(round(bx2)) - x1)
+        ry1 = max(0, int(round(by1)) - y1)
+        ry2 = min(crop.shape[0] - 1, int(round(by2)) - y1)
+        thick = max(2, int(round(max(crop.shape[:2]) / 260.0)))
+        cv2.rectangle(crop, (rx1, ry1), (rx2, ry2), (238, 211, 34), thick)
         self._last_preview_pm = _bgr_to_qpixmap(crop)
         self._rescale_preview()
 

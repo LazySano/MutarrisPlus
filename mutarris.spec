@@ -9,7 +9,7 @@ block_cipher = None
 
 project_root = os.path.abspath(SPECPATH)
 
-# Only the 4 approved fonts + icon + style_engine JSON calibration data are bundled.
+# Only the 5 approved fonts + icon + style_engine JSON calibration data are bundled.
 # Large ONNX models (~730 MB) are placed next to the executable so builds stay fast.
 datas = [
     (os.path.join(project_root, "mutarris_icon.png"), "."),

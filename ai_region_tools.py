@@ -1575,9 +1575,6 @@ class AIRegionToolDialog(QDialog):
         self.vision_status_lbl.setText("أُلغيت العملية.")
 
     def _start_clean_region(self, grab_latest_only=False):
-        if confirm_ai_first_use is not None and not grab_latest_only:
-            if not confirm_ai_first_use("ai_clean_region", parent=self):
-                return
         if (self._clean_worker is not None and self._clean_worker.isRunning()) or (
             self._vision_worker is not None and self._vision_worker.isRunning()
         ):
