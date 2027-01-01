@@ -1,56 +1,68 @@
-<div dir="rtl" align="right">
+<p align="center"><img src="logo.svg" width="132" alt="Mutarris Plus"></p>
+<h1 align="center">المُطَرِّس بلس</h1>
+<p align="center"><strong>Mutarris Plus</strong><br>تحرير المانغا وترجمتها وتنسيقها بالعربية<br>Arabic manga translation, cleanup and typesetting</p>
+<p align="center"><a href="#arabic">العربية</a> · <a href="#english">English</a></p>
 
-# المُطَرِّس
+<div dir="rtl">
 
-برنامج عربي لتبييض المانغا وترميمها وترجمتها وتنسيقها.
+<a id="arabic"></a>
 
-## التحميل المباشر
+## من الصفحة الخام إلى الفصل المترجم
 
-حمّل ملف جهازك فقط، فكّ الضغط وشغّل البرنامج:
+**المُطَرِّس بلس** تطبيق مكتبي لتحرير المانغا بالعربية، مبني على [المُطَرِّس](https://github.com/adil7sai7/Mutarris) من تطوير [adil7sai7](https://github.com/adil7sai7). افتح مجلد فصل، وأزل النص الأصلي، واضبط الحوار داخل الفقاعات، ثم راجع الفصل وصدّره. يحتفظ ملف المشروع بالنصوص والأقنعة لتتمكن من تعديلها لاحقًا.
 
-| النظام | رابط التحميل | طريقة التشغيل |
-| :--- | :--- | :--- |
-| **ويندوز (64 بت)** | [تحميل Mutarris-Windows.zip](https://github.com/adil7sai7/Mutarris/releases/latest/download/Mutarris-Windows.zip) | فكّ الضغط وشغّل `Mutarris.exe` |
-| **لينكس (64 بت)** | [تحميل Mutarris-Linux.zip](https://github.com/adil7sai7/Mutarris/releases/latest/download/Mutarris-Linux.zip) | فكّ الضغط وشغّل `Mutarris` |
+### أدوات العمل
 
-> جميع الإصدارات متاحة أيضًا من [صفحة الإصدارات](https://github.com/adil7sai7/Mutarris/releases).
+- **التبييض والترميم** لاكتشاف الفقاعات وإزالة النصوص من الخلفيات، مع فرش يدوية للاستنساخ والتصحيح.
+- **الترجمة والمطابقة** لقراءة النصوص وربط الحوار بملفات الترجمة من نوع SRT وASS، مع اقتراحات ترجمة اختيارية عبر واجهة برمجية.
+- **التنسيق العربي** للتحكم في الخط والمحاذاة والانحناء والمنظور والتدرجات والحدود المزدوجة.
+- **المراجعة** لمقارنة الصفحة بالأصل، وتدقيق حوار الفصل، وتوحيد الأسماء والمصطلحات بالقواميس.
+- **الحفظ والتصدير** لمتابعة العمل من ملف <code>project.mutarris</code> وتصدير الصور أو ملفات PSD بطبقات منفصلة للحوار والخلفية.
 
-## المزايا الرئيسية
+### التشغيل من المصدر
 
-- **تبييض وترميم آلي:** كشف الفقاعات تلقائيًّا، وترميم النصوص فوق الخلفيات، مع فرشاة الاستنساخ وفرشاة الستر.
-- **تحكم مطلق بالتنسيق العربي:** خطوط مضمّنة، وتقويس، ومنظور حر، وحدّ مزدوج، وتدرّج لوني، وتنسيق كل كلمة منفردةً.
-- **مطابقة حلقات الأنمي:** قراءة الياباني دون إنترنت ومطابقة ملفات `SRT` و`ASS` مع الفقاعات تلقائيًّا.
-- **التدقيق السريع وقاموس المصطلحات:** مراجعة حوارات الفصل في شاشة واحدة مع معاينة اللوحة ونص المصدر، وقاموس عام مع إمكانية إضافة قواميس مخصّصة.
-- **ذاكرة الأسلوب ونقطة الأمان:** تعلّم تنسيقك وتعديلك تلقائيًّا، مع زرَّي «حفظ نقطة أمان» و«استعادة نقطة الأمان» متى أردت الرجوع.
-- **التصدير:** صور مرقّمة أو ملفات `PSD` بطبقات نص حرة، مع حفظ المشروع داخل نفس مجلد الفصل تلقائيًّا.
-
-
-## ملاحظات مهمة
-
-- الأداة تعمل بكفاءة أكثر مع اليابانية، لأني بنيتها لأجلها في الأساس، ثم أضفت الإنجليزية ملحقًا فقط.
-- صنعت الأداة لأنقل ترجمات الحلقات للمانغا أيضًا، وهي نافعة لترجمة الفصول القديمة رديئة الجودة، ويمكنك أن ترى تطبيقًا عليها في حسابي في تويتر.
-- الأداة مفتوحة المصدر، وهي مخصصة للترجمة العربية والمانغا فقط، ولا رغبة عندي بتعجيمها ولا تخصيصها للمانهوا ولا غيرها. يمكنك تحميلها بنفسك وطلب فعل ما تشاءه بها من أي وكيل ذكاء اصطناعي.
-- تعمل الأداة بكفاءة للعمل الفردي (من يترجم ويبيض وينسق...إلخ بنفسه)، ولكنها تدعم العمل الجماعي كذلك.
-- أضفت كافة المراحل التي أدركها للأداة، من تبييض وتنقية وترميم، تنسيق وقولبة ومحاكاة، ترجمة وتدقيق ومراجعة، وسأسعد بأي اقتراحات.
-- بنيت الأداة على لينكس مينت وهي مستقرة هناك. جربتها على ويندوز ولكن لا أعلم باستقرارها، يسعدني أن ترسلوا لي أي أخطاء.
-- الأداة تجمع أدوات ذكاء اصطناعي كثيرة للتبييض والتنسيق...إلخ. أغلبها لم أصنعه بنفسي ومحفوظ لمن طوره.
-- يسعدني أن تقيّم الأداة بـ"نجمة".
-- لا تتردد أبدًا في التواصل معي على تويتر إن واجهت أي مشكلة.
-- الأداة مجانية بالكامل، ولكن سأسعد إن دعمتني من [Buy Me a Coffee](https://buymeacoffee.com/adil7sai).
-
-##الأدوات التي يستند عليها
-
-- **Comic Text Detector** (`dmMaze`) — كشف الفقاعات والنصوص.
-- **LaMa** (`advimman`) — الترميم وإزالة النصوص فوق الخلفيات.
-- **Manga-OCR** (`kha-white`) — قراءة النصوص اليابانية.
-- **Florence-2** (`Microsoft`) — قراءة النصوص الإنجليزية.
-- **RapidOCR / PaddleOCR** (`SWHL` / `PaddlePaddle`) — المساندة في كشف النصوص اللاتينية.
-- **PyQt5** و**ONNX Runtime** — الواجهة وتشغيل النماذج محليًّا.
-
-## التواصل
-
-راسلوني إذا واجهتكم مشكلة أو أردتم إضافة أي ميزة على تويتر @Adil7Sai أو الإيميل adil7sai7@gmail.com.
-
-- لدعم استمرار المشروع: [Buy Me a Coffee](https://buymeacoffee.com/adil7sai)
+استخدم Python 3.12 في بيئة افتراضية. نفّذ الأوامر أدناه من مجلد المشروع. بعض أدوات الذكاء الاصطناعي تتطلب نماذج إضافية غير مضمّنة في الشيفرة. قد ترسل ميزات الترجمة الخارجية النص إلى المزوّد الذي تختاره.
 
 </div>
+
+<a id="english"></a>
+
+## From raw pages to a translated chapter
+
+**Mutarris Plus** is a desktop editor for Arabic manga translation, based on [Mutarris by adil7sai7](https://github.com/adil7sai7/Mutarris). Open a chapter folder, clean the artwork, fit Arabic dialogue into speech balloons and review the result against the original. The interface is in Arabic.
+
+- **Clean up artwork** with balloon detection, background inpainting, cloning and manual brushes.
+- **Match dialogue** using OCR, SRT or ASS subtitles and optional translation providers.
+- **Typeset Arabic** with font profiles, per-word styling, curved text, perspective, gradients and double outlines.
+- **Review a chapter** with a dialogue table, terminology dictionaries and a before-and-after view.
+- **Resume and export** using editable project files, numbered images or layered PSD files.
+
+### Run from source
+
+Use a Python 3.12 virtual environment. Some AI tools require additional model files. External translation providers may receive the text you submit.
+
+#### Windows · PowerShell
+
+```powershell
+git clone https://github.com/LazySano/MutarrisPlus.git
+cd MutarrisPlus
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe mutarris.py
+```
+
+#### Linux
+
+```bash
+git clone https://github.com/LazySano/MutarrisPlus.git
+cd MutarrisPlus
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python mutarris.py
+```
+
+## المساهمات والاعتمادات · Credits
+
+[Report an issue / الإبلاغ عن مشكلة](https://github.com/LazySano/MutarrisPlus/issues) · [Original project / المشروع الأصلي](https://github.com/adil7sai7/Mutarris) · [Support the original developer / دعم المطوّر الأصلي](https://buymeacoffee.com/adil7sai)
+
+The editor builds on PyQt5, ONNX Runtime, Comic Text Detector, LaMa, Manga-OCR, Florence-2, RapidOCR and PaddleOCR. Model availability depends on the installation.
