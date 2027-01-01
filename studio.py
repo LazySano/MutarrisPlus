@@ -6,7 +6,7 @@ import qt_runtime
 
 def smoke_test():
     """Exercise the packaged Qt plugins without opening or saving a user session."""
-    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from cleaner import QApplication, MutarrisApp, Qt, apply_app_theme
     import wordninja
     import updater
