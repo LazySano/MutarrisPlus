@@ -128,6 +128,10 @@ from ui_theme import (
 )
 import advanced_tools
 try:
+    import updater
+except Exception:
+    updater = None
+try:
     from subtitle_aligner import (
         parse_subtitle_file,
         split_subtitle_paths,
@@ -22549,6 +22553,11 @@ class MutarrisApp(QMainWindow):
         # استعادة جلسة العمل السابقة أولًا حتى لا يبدأ المستخدم من الصفر، أو تحميل الافتراضيات
         self._load_startup_defaults()
 
+        # فحص صامت للتحديثات بعد تشغيل البرنامج بوقت قصير
+        self._update_check_worker = None
+        if updater is not None:
+            QTimer.singleShot(3500, lambda: self.check_for_updates(manual=False))
+
     @staticmethod
     def _session_json_safe(obj):
         if obj is None or isinstance(obj, (str, int, float, bool)):
@@ -24409,6 +24418,17 @@ class MutarrisApp(QMainWindow):
         self.btn_adv_team_pack.clicked.connect(self.open_team_pack_dialog)
         at_layout.addWidget(self.btn_adv_team_pack)
 
+        cur_ver_lbl = updater.get_current_version() if updater is not None else "1.0.4"
+        self.btn_adv_check_updates = QPushButton("التحقق من التحديثات")
+        self.btn_adv_check_updates.setIcon(svg_icon("download", "#86efac", 13))
+        self.btn_adv_check_updates.setIconSize(QSize(13, 13))
+        self.btn_adv_check_updates.setFixedHeight(26)
+        self.btn_adv_check_updates.setMinimumWidth(0)
+        set_widget_variant(self.btn_adv_check_updates, "secondary")
+        self.btn_adv_check_updates.setToolTip(f"فحص أحدث إصدار للمُطَرِّس وتثبيته تلقائيًّا (الإصدار الحالي v{cur_ver_lbl})")
+        self.btn_adv_check_updates.clicked.connect(lambda: self.check_for_updates(manual=True))
+        at_layout.addWidget(self.btn_adv_check_updates)
+
         set_layout.addWidget(adv_tools_box)
 
         # بطاقة إعدادات API اقتراح الترجمة الاحترافية
@@ -25110,7 +25130,25 @@ class MutarrisApp(QMainWindow):
         """)
         self.btn_help_guide.clicked.connect(self.open_help_guide_dialog)
 
+        cur_ver_tb = updater.get_current_version() if updater is not None else "1.0.4"
+        self.btn_check_updates = QPushButton()
+        self.btn_check_updates.setIcon(svg_icon("refresh", "#86efac", 15))
+        self.btn_check_updates.setIconSize(QSize(15, 15))
+        self.btn_check_updates.setFixedSize(30, 30)
+        self.btn_check_updates.setToolTip(f"التحقق من التحديثات (الإصدار الحالي v{cur_ver_tb})")
+        self.btn_check_updates.setStyleSheet("""
+            QPushButton {
+                background-color: #162822;
+                border: 1px solid #2e5948;
+                border-radius: 6px;
+                padding: 0;
+            }
+            QPushButton:hover { background-color: #1f3a31; border-color: #4ade80; }
+        """)
+        self.btn_check_updates.clicked.connect(lambda: self.check_for_updates(manual=True))
+
         meta_grp_l.addWidget(self.btn_support_bmc)
+        meta_grp_l.addWidget(self.btn_check_updates)
         meta_grp_l.addWidget(self.btn_help_guide)
         self._toolbar_size_grp = size_grp
         self._toolbar_meta_grp = meta_grp
@@ -35477,6 +35515,69 @@ class MutarrisApp(QMainWindow):
             dlg.exec_()
         except Exception as e:
             QMessageBox.warning(self, "دليل الاستخدام", f"تعذّر فتح دليل الاستخدام:\n{e}")
+
+    def check_for_updates(self, manual: bool = True):
+        if updater is None:
+            if manual:
+                QMessageBox.warning(self, "التحديثات", "وحدة التحديثات غير متاحة في هذه النسخة.")
+            return
+        w = getattr(self, "_update_check_worker", None)
+        if w is not None:
+            try:
+                if w.isRunning():
+                    if manual:
+                        self.status_bar.showMessage("التحقق من التحديثات جارٍ الآن...", 2500)
+                    return
+            except RuntimeError:
+                pass
+        if manual:
+            self.status_bar.showMessage("جارٍ التحقق من التحديثات...", 4000)
+            for b in (getattr(self, "btn_check_updates", None), getattr(self, "btn_adv_check_updates", None)):
+                if b is not None:
+                    b.setEnabled(False)
+        worker = updater.UpdateCheckWorker(parent=self)
+        worker.check_finished.connect(lambda info, err, m=manual: self._on_update_check_finished(info, err, m))
+        worker.finished.connect(lambda: setattr(self, "_update_check_worker", None))
+        self._update_check_worker = worker
+        worker.start()
+
+    def _on_update_check_finished(self, info, err: str, manual: bool):
+        for b in (getattr(self, "btn_check_updates", None), getattr(self, "btn_adv_check_updates", None)):
+            if b is not None:
+                b.setEnabled(True)
+        if err or not info:
+            if manual:
+                QMessageBox.warning(self, "التحديثات", err or "لم يُعثر على إصدارات منشورة بعد.")
+            return
+        cur_v = updater.get_current_version()
+        lat_v = str(info.get("version") or "").strip()
+        tag = str(info.get("tag") or f"v{lat_v}").strip()
+        if updater.is_newer_version(lat_v, cur_v):
+            tb_btn = getattr(self, "btn_check_updates", None)
+            if tb_btn is not None:
+                tb_btn.setIcon(svg_icon("download", "#ffffff", 15))
+                tb_btn.setToolTip(f"يتوفر تحديث جديد للمُطَرِّس (v{lat_v}) — انقر للتحديث الآن")
+                tb_btn.setStyleSheet("""
+                    QPushButton {
+                        background-color: #15803d;
+                        border: 1.5px solid #4ade80;
+                        border-radius: 6px;
+                        padding: 0;
+                    }
+                    QPushButton:hover { background-color: #16a34a; border-color: #86efac; }
+                """)
+            adv_btn = getattr(self, "btn_adv_check_updates", None)
+            if adv_btn is not None:
+                adv_btn.setText(f"تحديث متوفر (v{lat_v})")
+                adv_btn.setToolTip(f"الإصدار الحالي v{cur_v} — الجديد v{lat_v}")
+                set_widget_variant(adv_btn, "primary")
+            self.status_bar.showMessage(f"يتوفر تحديث جديد للمُطَرِّس (v{lat_v}).", 7000)
+            if manual or tag != updater.load_skipped_version():
+                dlg = updater.UpdateDialog(info, self, parent=self)
+                dlg.exec_()
+        else:
+            if manual:
+                QMessageBox.information(self, "التحديثات", f"تستخدم أحدث إصدار من المُطَرِّس (v{cur_v}).")
 
     def sync_tool_size(self, sz):
         sz_text = f"{sz} px"

@@ -49,6 +49,7 @@ hiddenimports = [
     "script_parser",
     "subtitle_aligner",
     "ui_theme",
+    "updater",
     "cleaner",
 ]
 
