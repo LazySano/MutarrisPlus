@@ -40,7 +40,7 @@ from ui_theme import (
     svg_icon,
 )
 
-APP_VERSION = "1.0.7"
+APP_VERSION = "1.0.8"
 GITHUB_REPO = "adil7sai7/Mutarris"
 UPDATE_PREFS_PATH = os.path.expanduser("~/.config/Mutarris/update_prefs.json")
 

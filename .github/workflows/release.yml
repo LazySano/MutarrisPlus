@@ -52,6 +52,26 @@ jobs:
           $ver = "${{ github.event.inputs.tag_name || github.ref_name }}".TrimStart('v')
           Set-Content -Path "dist\Mutarris\version.txt" -Value $ver -Encoding UTF8 -NoNewline
 
+      - name: تنزيل نموذج قراءة الإنجليزية (Florence-2 INT8)
+        shell: pwsh
+        run: |
+          $dir = "dist\Mutarris\models\florence2_ocr"
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          $base = "https://huggingface.co/onnx-community/Florence-2-base-ft/resolve/main"
+          $files = @(
+            @{ src = "onnx/vision_encoder_int8.onnx"; dst = "vision_encoder_int8.onnx" },
+            @{ src = "onnx/embed_tokens_int8.onnx"; dst = "embed_tokens_int8.onnx" },
+            @{ src = "onnx/encoder_model_int8.onnx"; dst = "encoder_model_int8.onnx" },
+            @{ src = "onnx/decoder_model_merged_int8.onnx"; dst = "decoder_model_merged_int8.onnx" },
+            @{ src = "vocab.json"; dst = "vocab.json" },
+            @{ src = "tokenizer.json"; dst = "tokenizer.json" }
+          )
+          foreach ($f in $files) {
+            Write-Host "Downloading $($f.dst)..."
+            curl.exe -fsSL --retry 3 "$base/$($f.src)" -o "$dir\$($f.dst)"
+          }
+          Get-ChildItem $dir
+
       - name: ضغط حزمة التحديث الخفيفة لويندوز
         shell: pwsh
         run: |
@@ -113,6 +133,19 @@ jobs:
           VER="${{ github.event.inputs.tag_name || github.ref_name }}"
           printf "%s" "${VER#v}" > dist/Mutarris/version.txt
           chmod +x dist/Mutarris/Mutarris
+
+      - name: تنزيل نموذج قراءة الإنجليزية (Florence-2 INT8)
+        run: |
+          DIR="dist/Mutarris/models/florence2_ocr"
+          mkdir -p "$DIR"
+          BASE="https://huggingface.co/onnx-community/Florence-2-base-ft/resolve/main"
+          curl -fsSL --retry 3 "$BASE/onnx/vision_encoder_int8.onnx" -o "$DIR/vision_encoder_int8.onnx"
+          curl -fsSL --retry 3 "$BASE/onnx/embed_tokens_int8.onnx" -o "$DIR/embed_tokens_int8.onnx"
+          curl -fsSL --retry 3 "$BASE/onnx/encoder_model_int8.onnx" -o "$DIR/encoder_model_int8.onnx"
+          curl -fsSL --retry 3 "$BASE/onnx/decoder_model_merged_int8.onnx" -o "$DIR/decoder_model_merged_int8.onnx"
+          curl -fsSL --retry 3 "$BASE/vocab.json" -o "$DIR/vocab.json"
+          curl -fsSL --retry 3 "$BASE/tokenizer.json" -o "$DIR/tokenizer.json"
+          ls -lh "$DIR"
 
       - name: ضغط حزمة التحديث الخفيفة للينكس
         run: |
