@@ -200,7 +200,7 @@ jobs:
   build-macos:
     needs: validate
     name: بناء نسخة ماك (Apple Silicon)
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - name: جلب الشيفرة المصدرية
         uses: actions/checkout@v4
@@ -290,7 +290,7 @@ jobs:
 
   publish-release:
     name: نشر الإصدار على GitHub
-    needs: [build-windows, build-linux, build-macos]
+    needs: [build-windows, build-linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -313,5 +313,15 @@ jobs:
             release_assets/Mutarris-Windows-update.zip
             release_assets/Mutarris-Linux.zip
             release_assets/Mutarris-Linux-update.zip
-            release_assets/Mutarris-macOS.zip
-            release_assets/Mutarris-macOS-update.zip
+
+  publish-macos:
+    needs: [publish-release, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Mutarris-macOS
+      - name: Attach Apple Silicon packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$RELEASE_TAG" Mutarris-macOS.zip Mutarris-macOS-update.zip --repo "$GITHUB_REPOSITORY"

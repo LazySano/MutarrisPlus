@@ -457,10 +457,13 @@ for ($i = 0; $i -lt 100; $i++) {{
 Start-Sleep -Milliseconds 800
 for ($attempt = 1; $attempt -le 5; $attempt++) {{
     try {{
-        Copy-Item -Path (Join-Path $StageRoot '*') -Destination $AppDir -Recurse -Force
+        Get-ChildItem -LiteralPath $StageRoot -Force | Where-Object {{ $_.Name -ne 'version.txt' }} | ForEach-Object {{
+            Copy-Item -LiteralPath $_.FullName -Destination $AppDir -Recurse -Force
+        }}
+        Copy-Item -LiteralPath (Join-Path $StageRoot 'version.txt') -Destination $AppDir -Force
         break
     }} catch {{
-        if ($attempt -eq 5) {{ break }}
+        if ($attempt -eq 5) {{ throw }}
         Start-Sleep -Milliseconds 600
     }}
 }}
@@ -471,7 +474,8 @@ try {{ Remove-Item -Path $PSCommandPath -Force -ErrorAction SilentlyContinue }} 
 """
             with open(ps1_path, "w", encoding="utf-8-sig") as f:
                 f.write(ps_script)
-            flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            # Detached Windows PowerShell can exit successfully without running the script.
+            flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
             subprocess.Popen(
                 ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", ps1_path],
                 creationflags=flags,

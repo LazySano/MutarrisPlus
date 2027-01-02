@@ -97,9 +97,38 @@ class ReleaseTests(unittest.TestCase):
                 self.assertEqual(updates._locate_stage_root(temp), str(app))
             self.assertEqual(updates.stage_version_file(str(app)), str(mac / "version.txt"))
 
+    @unittest.skipUnless(os.name == "nt", "Windows installer")
+    def test_background_copy(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "old"
+            stage = Path(tmp) / "download" / "Mutarris"
+            for folder in (app, stage):
+                (folder / "models").mkdir(parents=True)
+            (app / "models" / "existing").write_bytes(b"keep")
+            (stage / "models" / "new").write_bytes(b"add")
+            (stage / "version.txt").write_text("1.2.0")
+            with patch.object(sys, "frozen", True, create=True), patch.object(
+                sys, "executable", str(app / "Mutarris.exe")
+            ), patch.object(tempfile, "gettempdir", return_value=tmp), patch.object(
+                updates, "QApplication"
+            ), patch.object(subprocess, "Popen") as launch:
+                ok, msg = updates.apply_update_and_restart(str(stage), str(stage.parent))
+                self.assertTrue(ok, msg)
+                args = launch.call_args.args[0]
+            script = Path(args[-1])
+            body = script.read_text(encoding="utf-8-sig").split("Start-Process -FilePath")[0]
+            body = body.replace(f"$ParentPid = {os.getpid()}", "$ParentPid = 2147483647")
+            script.write_text(body, encoding="utf-8-sig")
+            subprocess.run(args, **launch.call_args.kwargs, timeout=20, check=True)
+            self.assertEqual((app / "version.txt").read_text(), "1.2.0")
+            self.assertEqual((app / "models" / "existing").read_bytes(), b"keep")
+            self.assertEqual((app / "models" / "new").read_bytes(), b"add")
+
     def test_workflow(self):
         import yaml
         flow = yaml.safe_load(Path(".github/workflows/release.yml").read_text(encoding="utf-8"))
-        for platform in ("windows", "linux", "macos"):
+        self.assertCountEqual(flow["jobs"]["publish-macos"]["needs"], ["publish-release", "build-macos"])
+        for platform in ("windows", "linux"):
             self.assertIn("build-" + platform, flow["jobs"]["publish-release"]["needs"])
         self.assertEqual(flow["jobs"]["publish-release"]["steps"][-1]["with"]["body_path"], "RELEASE.md")
