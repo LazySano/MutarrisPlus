@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller spec for المُطَرِّس (Mutarris) — Windows & Linux 64-bit portable build."""
+"""PyInstaller spec for المُطَرِّس (Mutarris) — Windows, Linux & macOS portable build."""
 
 import os
 import sys
@@ -12,6 +12,7 @@ project_root = os.path.abspath(SPECPATH)
 # Only the 5 approved fonts + icon + style_engine JSON calibration data are bundled.
 # Large ONNX models (~730 MB) are placed next to the executable so builds stay fast.
 datas = [
+    (os.path.join(project_root, "LICENSE"), "."),
     (os.path.join(project_root, "qml"), "qml"),
     (os.path.join(project_root, "logo.svg"), "."),
     (os.path.join(project_root, "mutarris_icon.png"), "."),
@@ -167,3 +168,23 @@ coll = COLLECT(
     upx_exclude=[],
     name="Mutarris",
 )
+
+if sys.platform == "darwin":
+    mac_icon = (
+        os.path.join(project_root, "mutarris_icon.icns")
+        if os.path.exists(os.path.join(project_root, "mutarris_icon.icns"))
+        else None
+    )
+    _app_ver = os.environ.get("MUTARRIS_VERSION", "1.1.0").lstrip("vV") or "1.1.0"
+    app = BUNDLE(
+        coll,
+        name="Mutarris.app",
+        icon=mac_icon,
+        bundle_identifier="com.lazysano.mutarrisplus",
+        info_plist={
+            "CFBundleDisplayName": "المُطَرِّس بلس",
+            "CFBundleShortVersionString": _app_ver,
+            "CFBundleVersion": _app_ver,
+            "NSHighResolutionCapable": True,
+        },
+    )

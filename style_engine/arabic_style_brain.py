@@ -912,23 +912,12 @@ class ArabicStyleBrain:
         candidates.sort(key=lambda x: x[0])
         _, best_K, best_lines, _ = candidates[0]
 
-        # Subtle authentic Kashida balancing on 2..4 line oval dialogue
-        if b_shape == "oval" and fam in ("Bahij Nassim", "Cooper Arabic", "Lyon Arabic Display") and 2 <= best_K <= 4:
-            l_ws = [float(fm.horizontalAdvance(l)) for l in best_lines]
-            max_lw = max(l_ws) if l_ws else 1.0
-            for idx_l in range(best_K):
-                # Prefer interior lines or short top line in 2-line oval if noticeably narrower
-                if 0.64 <= (l_ws[idx_l] / max(1.0, max_lw)) <= 0.79:
-                    toks = best_lines[idx_l].split()
-                    for wi in range(len(toks) - 1, -1, -1):
-                        stretched = _host_cleaner().apply_smart_kashida_to_word(toks[wi], count=2)
-                        if stretched != toks[wi]:
-                            cand_line = " ".join(toks[:wi] + [stretched] + toks[wi + 1:])
-                            new_w = float(fm.horizontalAdvance(cand_line))
-                            if new_w <= max_lw * 0.92:
-                                best_lines[idx_l] = cand_line
-                                break
-                    break  # at most 1 subtle kashida per bubble
+        # Symmetric oval/diamond Kashida balancing on 2..6 line oval dialogue
+        if b_shape == "oval" and 2 <= best_K <= 6:
+            bal_fn = getattr(_host_cleaner(), "balance_oval_lines_with_kashida", None)
+            if bal_fn is not None:
+                bal_txt = bal_fn("\n".join(best_lines), font, max_kashida_per_word=8)
+                best_lines = bal_txt.splitlines()
 
         return "\n".join(best_lines), best_K, target_pt
 
@@ -1430,36 +1419,31 @@ class ArabicStyleBrain:
 
         _, best_lines, best_K, cpx, md, ocx, ocy, iw, ih = best_overall
 
-        # Subtle authentic Kashida balancing on 2..4 line oval dialogue ONLY if wall clearance holds!
-        if b_shape == "oval" and fam in ("Bahij Nassim", "Cooper Arabic", "Lyon Arabic Display") and 2 <= best_K <= 4:
-            l_ws = [float(fm.horizontalAdvance(l)) for l in best_lines]
-            max_lw = max(l_ws) if l_ws else 1.0
-            for idx_l in range(best_K):
-                if 0.64 <= (l_ws[idx_l] / max(1.0, max_lw)) <= 0.79:
-                    toks = best_lines[idx_l].split()
-                    for wi in range(len(toks) - 1, -1, -1):
-                        stretched = _host_cleaner().apply_smart_kashida_to_word(toks[wi], count=2)
-                        if stretched != toks[wi]:
-                            cand_line = " ".join(toks[:wi] + [stretched] + toks[wi + 1:])
-                            new_w = float(fm.horizontalAdvance(cand_line))
-                            if new_w <= max_lw * 0.92:
-                                test_lines = list(best_lines)
-                                test_lines[idx_l] = cand_line
-                                md_k, ocx_k, ocy_k, iw_k, ih_k = eval_px("\n".join(test_lines), cpx)
-                                if md_k >= min_safe_wall_px:
-                                    best_lines = test_lines
-                                    md, ocx, ocy, iw, ih = md_k, ocx_k, ocy_k, iw_k, ih_k
-                                break
-                    break
+        # Symmetric oval/diamond Kashida balancing on 2..6 line oval dialogue ONLY if wall clearance holds!
+        plain_best_joined = "\n".join(best_lines)
+        bal_fn = getattr(_host_cleaner(), "balance_oval_lines_with_kashida", None)
+        if b_shape == "oval" and 2 <= best_K <= 6 and bal_fn is not None:
+            bal_cand = bal_fn(plain_best_joined, font, max_kashida_per_word=8)
+            if bal_cand != plain_best_joined:
+                md_k, ocx_k, ocy_k, iw_k, ih_k = eval_px(bal_cand, cpx)
+                if md_k >= min_safe_wall_px * 0.85:
+                    best_lines = bal_cand.splitlines()
+                    md, ocx, ocy, iw, ih = md_k, ocx_k, ocy_k, iw_k, ih_k
 
         best_joined = "\n".join(best_lines)
         alt_texts = [best_joined]
+        if plain_best_joined not in alt_texts:
+            alt_texts.append(plain_best_joined)
         scored_candidates.sort(key=lambda x: x[0])
         for _, cand_l, _, _, _, _, _, _, _ in scored_candidates:
             cj = "\n".join(cand_l)
+            if b_shape == "oval" and 2 <= len(cand_l) <= 6 and bal_fn is not None:
+                cj_bal = bal_fn(cj, font, max_kashida_per_word=8)
+                if cj_bal != cj and cj_bal not in alt_texts:
+                    alt_texts.append(cj_bal)
             if cj not in alt_texts:
                 alt_texts.append(cj)
-            if len(alt_texts) >= 4:
+            if len(alt_texts) >= 8:
                 break
         if clean not in alt_texts:
             alt_texts.append(clean)

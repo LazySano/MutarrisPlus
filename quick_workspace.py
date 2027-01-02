@@ -182,7 +182,8 @@ def mount(window, layout, header, destinations, focus, canvas, toolbar,
          (w.btn_text_color, "لون النص", 90, "")],
     ])
     window.quick_text_actions = editor_rows(w, editor, editor.layout().count(), [
-        [(w.btn_oval_shape, "بديل", 66, ""), (w.btn_reset_rich, "موحد", 66, ""),
+        [(w.btn_oval_shape, "بديل", 58, ""), (w.btn_kashida_balance, "كشيدة", 69, ""),
+         (w.btn_reset_rich, "موحد", 61, ""),
          (w.btn_split_bubble, "فصل", 66, ""), (w.btn_copy_format, "نسخ", 42, "content_copy"),
          (w.btn_apply_format, "لصق", 42, "auto_fix_high"), (w.btn_delete_text, "حذف", 42, "delete")],
     ])

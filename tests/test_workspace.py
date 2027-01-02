@@ -21,6 +21,14 @@ class WorkspaceTest(unittest.TestCase):
         ):
             window = ui.MutarrisApp()
             window.show()
+            font = ui.QFont("Tajawal")
+            font.setPixelSize(28)
+            text = "كلمات كثيرة\nكلمات"
+            balanced = ui.balance_oval_lines_with_kashida(text, font)
+            self.assertEqual(balanced.replace("ـ", ""), text)
+            self.assertIn("ـ", balanced)
+            self.assertEqual(ui.balance_oval_lines_with_kashida(balanced, font), balanced)
+            self.assertEqual(ui.balance_oval_lines_with_kashida("كلمة", font), "كلمة")
             import updater
             with patch.object(ui, "updater", updater), patch.object(
                 updater, "fetch_latest_release", return_value={"version":"9.0.0", "tag":"v9.0.0"}
@@ -112,6 +120,8 @@ class WorkspaceTest(unittest.TestCase):
                 ui.style_color_swatch(window.btn_stroke_color, ui.QColor("#ff5500"))
                 app.processEvents()
                 self.assertEqual(window.btn_stroke_color.property("swatchColor"), "#ff5500")
+                window.quick_text_actions.rootObject().change.emit(0, 1, 1)
+                self.assertIn("بالكشيدة", window.status_bar.currentMessage())
                 metrics = window.quick_metrics.rootObject()
                 metrics.adjust.emit(3, 12)
                 self.assertEqual(window.rotation_spin.value(), 12)
@@ -158,6 +168,13 @@ class WorkspaceTest(unittest.TestCase):
                         dialog.show()
                         app.processEvents()
                         self.assertTrue(dialog.quick_view.isVisible())
+                        if isinstance(dialog, psd_exporter.PSDExportDialog):
+                            form = dialog.quick_form
+                            self.assertTrue(dialog.chk_editable_text.isChecked())
+                            form.root.change.emit(3, False)
+                            form.sync()
+                            self.assertFalse(dialog.chk_editable_text.isChecked())
+                            self.assertFalse(form.snapshot[4]["shown"])
                         if isinstance(dialog, ui.WatermarkSettingsDialog):
                             form = dialog.quick_form
                             form.root.change.emit(1, True)
@@ -208,5 +225,19 @@ class WorkspaceTest(unittest.TestCase):
                 with open(path, "rb") as stream:
                     doc = core.PsdFile.read(stream)
                     self.assertGreaterEqual(len(doc.layer_and_mask_info.layer_info.layer_records), 3)
+                self.assertIn(b"TySh", Path(path).read_bytes())
+                dialogue.update(stroke_width=2, stroke_color=ui.QColor("#123456"))
+                for editable in (True, False):
+                    dst = Path(folder) / f"layer-{editable}.psd"
+                    ok, result = psd_exporter.export_page_to_psd(
+                        page, texts_list=[dialogue], editable_text=editable, export_jsx=editable,
+                        output_psd_path=str(dst))
+                    self.assertTrue(ok, result)
+                    data = dst.read_bytes()
+                    self.assertEqual(b"8BIMTySh" in data, editable)
+                    self.assertEqual(b"8BIMlfx2" in data, editable)
+                    self.assertEqual(dst.with_name(dst.stem + "_texts.jsx").exists(), editable)
+                    if editable:
+                        self.assertIn(dialogue["text"].encode("utf-16-be"), data)
                 window._session_timer.stop()
             window.hide()

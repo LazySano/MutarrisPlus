@@ -19,7 +19,7 @@ from qt_runtime import USE_QT6
 class ReleaseTests(unittest.TestCase):
     def test_stable_release_and_notes(self):
         notes = Path("RELEASE.md").read_text(encoding="utf-8")
-        channel = "Windows" if os.name == "nt" else "Linux"
+        channel = "Windows" if os.name == "nt" else "macOS" if sys.platform == "darwin" else "Linux"
         assets = [{"name": f"Mutarris-{channel}{suffix}.zip", "browser_download_url":
                    "https://github.com/LazySano/MutarrisPlus/releases/download/v1.2.0/test.zip",
                    "size": 1048576} for suffix in ("", "-update")]
@@ -82,7 +82,24 @@ class ReleaseTests(unittest.TestCase):
                 self.assertFalse(ready)
                 self.assertIn("بصمة", failures[0])
 
+    def test_mac_bundle(self):
+        assets = [{"name": f"Mutarris-macOS{suffix}.zip", "browser_download_url": "https://example.org/package"}
+                  for suffix in ("", "-update")]
+        self.assertTrue(updates.select_platform_asset(assets, False, True)[3])
+        self.assertFalse(updates.select_platform_asset(assets[:1], False, True)[3])
+        self.assertFalse(updates.select_platform_asset(assets, False, False)[0])
+        with tempfile.TemporaryDirectory() as temp, patch.object(sys, "platform", "darwin"):
+            app = Path(temp) / "Mutarris.app"
+            mac = app / "Contents" / "MacOS"
+            mac.mkdir(parents=True)
+            (mac/"Mutarris").touch()
+            with patch.object(os, "name", "posix"):
+                self.assertEqual(updates._locate_stage_root(temp), str(app))
+            self.assertEqual(updates.stage_version_file(str(app)), str(mac / "version.txt"))
+
     def test_workflow(self):
         import yaml
         flow = yaml.safe_load(Path(".github/workflows/release.yml").read_text(encoding="utf-8"))
+        for platform in ("windows", "linux", "macos"):
+            self.assertIn("build-" + platform, flow["jobs"]["publish-release"]["needs"])
         self.assertEqual(flow["jobs"]["publish-release"]["steps"][-1]["with"]["body_path"], "RELEASE.md")

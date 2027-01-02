@@ -645,6 +645,121 @@ def apply_smart_kashida_to_word(word, count=1):
     return word[:pos] + ('ـ' * count) + word[pos:]
 
 
+def balance_oval_lines_with_kashida(text, font, max_kashida_per_word=10):
+    """
+    موازنة أطوال الأسطر المتقابلة في الفقاعات الدائرية/البيضاوية بالكشيدة (ـ) بدقة قياس البكسل:
+    - سطران: السطر 1 = السطر 2 تمامًا.
+    - 3 أسطر: السطر 1 = السطر 3، والسطر الأوسط أعرض منهما.
+    - 4 أسطر: (1 = 4) أضيق، و(2 = 3) متساويان وأعرض منهما.
+    - 5 أسطر فأكثر: (1 = 5) < (2 = 4) < (3) بتدرّج متناظر نحو المنتصف.
+    يُجري إدراجًا تدريجيًا كشيدةً بكشيدة مع قياس العرض الفعلي بعد كل خطوة للوصول لأقرب تطابق بصري ممكن.
+    """
+    if not text or font is None:
+        return text
+    raw_lines = text.splitlines()
+    n = len(raw_lines)
+    if n < 2:
+        return text
+
+    # إزالة الكشيدات التزيينية السابقة (مع حماية «ـ-») لجعل الموازنة نظيفة وقابلة لإعادة التطبيق
+    lines = [re.sub(r'\u0640(?!-)', '', ln) for ln in raw_lines]
+
+    fm = QFontMetricsF(font)
+    if not fm.inFontUcs4(0x0640):
+        return text
+    k_step = max(0.0, fm.horizontalAdvance('بـب') - fm.horizontalAdvance('بب'))
+    if k_step < 0.8:
+        k_step = max(0.0, fm.horizontalAdvance('\u0640'))
+    if k_step < 0.8:
+        return text
+
+    widths = [float(fm.horizontalAdvance(ln)) for ln in lines]
+    targets = list(widths)
+
+    if n == 2:
+        t_max = max(widths[0], widths[1])
+        targets[0] = t_max
+        targets[1] = t_max
+    else:
+        num_rings = (n + 1) // 2
+        ring_t = []
+        for r in range(num_rings):
+            j = n - 1 - r
+            ring_t.append(max(widths[r], widths[j]))
+        # ضمان التدرج البيضاوي المتصاعد من الأطراف نحو المنتصف: ring[0] < ring[1] < ... < center
+        for r in range(1, num_rings):
+            min_needed = ring_t[r - 1] * 1.10
+            if ring_t[r] < min_needed:
+                ring_t[r] = min_needed
+        for r in range(num_rings):
+            j = n - 1 - r
+            targets[r] = ring_t[r]
+            targets[j] = ring_t[r]
+
+    out_lines = list(lines)
+    for idx in range(n):
+        ln = out_lines[idx]
+        cur_w = widths[idx]
+        tgt_w = targets[idx]
+        if tgt_w - cur_w < k_step * 0.45:
+            continue
+        words = ln.split()
+        if not words:
+            continue
+        slots = []
+        for wi, w_tok in enumerate(words):
+            res = _best_kashida_offset_in_word(w_tok)
+            if res is not None:
+                prio, is_short, rel_ins = res
+                slots.append((prio, is_short, wi, rel_ins))
+        if not slots:
+            continue
+
+        long_idxs = [si for si, s in enumerate(slots) if not s[1]]
+        target_sis = long_idxs if long_idxs else list(range(len(slots)))
+        target_sis.sort(key=lambda si: (-slots[si][0], -slots[si][2]))
+
+        counts = [0] * len(slots)
+
+        def _build_line(cnts):
+            nw = list(words)
+            for s_i, c_val in enumerate(cnts):
+                if c_val > 0:
+                    _, _, w_idx, r_ins = slots[s_i]
+                    wt = nw[w_idx]
+                    nw[w_idx] = wt[:r_ins] + ('\u0640' * c_val) + wt[r_ins:]
+            return " ".join(nw)
+
+        # إدراج تدريجي كشيدة بكشيدة مع قياس العرض الحقيقي بعد كل خطوة لاختيار أقرب طول للهدف
+        best_line = ln
+        best_w = cur_w
+        max_steps = max_kashida_per_word * len(target_sis)
+        for _ in range(max_steps):
+            if best_w >= tgt_w:
+                break
+            # اختيار الموضع الأقل كشيدات ثم الأعلى أولوية لتوزيع متوازن وجميل
+            eligible = [si for si in target_sis if counts[si] < max_kashida_per_word]
+            if not eligible:
+                break
+            pick = min(eligible, key=lambda si: (counts[si], -slots[si][0], -slots[si][2]))
+            counts[pick] += 1
+            cand_line = _build_line(counts)
+            cand_w = float(fm.horizontalAdvance(cand_line))
+            if cand_w <= best_w + 0.1:
+                counts[pick] -= 1
+                break
+            if abs(cand_w - tgt_w) < abs(best_w - tgt_w) and cand_w <= tgt_w + k_step * 0.55:
+                best_line = cand_line
+                best_w = cand_w
+            else:
+                counts[pick] -= 1
+                break
+
+        out_lines[idx] = best_line
+
+    return "\n".join(out_lines)
+
+
 def generate_oval_alternatives(text, font, target_w, target_h, line_spacing=80, bubble_shape='oval', poly_pts=None, bubble_bbox=None, center_x=None):
     """
     يولّد قائمة من التوزيعات والأنماط البيضاوية/الهندسية المتناسقة للنص داخل الفقاعة:
@@ -831,19 +946,22 @@ def generate_oval_alternatives(text, font, target_w, target_h, line_spacing=80, 
                         # 1. منع اختناق وسط الفقاعة بكلمة يتيمة واحدة، ومنع الكلمات القصيرة جدًا في الأطراف
                         if n_words_line == 1 and N >= 4:
                             single_len = len(clean_tokens[j])
+                            ends_punct = words[j].endswith(('،', '.', '!', '؟', '?', '…', ':'))
                             if 1 < k < K:
                                 # كلمة واحدة في منتصف الفقاعة (بينما الأسطر المحيطة أعرض) تشوه الشكل البيضاوي تمامًا
                                 pen += 28000.0 if N >= K + 1 else 6500.0
                             elif K == 2:
                                 pen += 5500.0
-                            elif single_len <= 3 or clean_tokens[j] in ARABIC_NO_END_LINE_PARTICLES:
+                            elif (single_len <= 2 or clean_tokens[j] in ARABIC_NO_END_LINE_PARTICLES) and not ends_punct:
                                 pen += 7500.0
-                            elif N >= 2 * K:
-                                # إذا كان عدد الكلمات يكفي لوضع كلمتين في كل سطر (N >= 2K)، نفضّل عدم ترك كلمة مفردة في السطر الأول
+                            elif single_len == 3 and not ends_punct:
+                                pen += 3200.0
+                            elif N >= 2 * K and not ends_punct:
+                                # إذا كان عدد الكلمات يكفي لوضع كلمتين في كل سطر (N >= 2K)، نفضّل عدم ترك كلمة مفردة في السطر الأول إلا عند فاصلة/ترقيم
                                 if k == 1:
-                                    pen += 2800.0
+                                    pen += 1200.0
                                 elif single_len == 4:
-                                    pen += 600.0
+                                    pen += 400.0
 
                         # 2. تجنب ترك حروف الجر وأدوات الربط عند تساوي البدائل دون الإخلال بالتوازن البصري للفقاعة
                         if k < K:
@@ -889,8 +1007,22 @@ def generate_oval_alternatives(text, font, target_w, target_h, line_spacing=80, 
                     vis_h_est = achievable_px * (1.0 + (K - 1) * (line_spacing / 100.0)) * 1.12
                     v_fill_est = vis_h_est / max(1.0, float(target_h))
                     fill_pen = abs(v_fill_est - 0.65) * 3000.0
+                    # تقييم التحدّب البيضاوي/الماسي الحقيقي: الوسط أعرض من الأطراف مع تناظر جيد بين الأزواج المتقابلة
+                    oval_shape_pen = 0.0
+                    if bubble_shape != 'box' and K >= 3:
+                        mid_w_24 = max(line_ws_24[1:-1])
+                        if line_ws_24[0] > mid_w_24 * 1.03:
+                            oval_shape_pen += 2200.0
+                        if line_ws_24[-1] > mid_w_24 * 1.03:
+                            oval_shape_pen += 2200.0
+                        if K == 3 and line_ws_24[1] > max(line_ws_24[0], line_ws_24[2]) * 1.08:
+                            oval_shape_pen -= 700.0
+                        elif K == 4 and min(line_ws_24[1], line_ws_24[2]) > max(line_ws_24[0], line_ws_24[3]) * 1.05:
+                            oval_shape_pen -= 700.0
+                        elif K == 5 and line_ws_24[2] > max(line_ws_24[1], line_ws_24[3]) > max(line_ws_24[0], line_ws_24[4]):
+                            oval_shape_pen -= 700.0
                     prof_bonus = -900.0 if (prof_name == 'contour' and poly_pts) else (-300.0 if prof_name in ('oval', 'diamond') else 0.0)
-                    score = (dp[(K, N)] / (K ** 1.10)) + k_pen + px_pen + fill_pen + prof_bonus
+                    score = (dp[(K, N)] / (K ** 1.10)) + k_pen + px_pen + fill_pen + prof_bonus + oval_shape_pen
                     by_k[K].append((score, K, prof_name, cand))
 
     if not by_k:
@@ -912,6 +1044,17 @@ def generate_oval_alternatives(text, font, target_w, target_h, line_spacing=80, 
     for a in interleaved:
         if a not in result:
             result.append(a)
+        # إدراج النسخة الموزونة بالكشيدة تلقائيًا ضمن البدائل لكل فقاعة بيضاوية (2..6 أسطر)
+        if bubble_shape != 'box':
+            a_lines = a.splitlines()
+            if 2 <= len(a_lines) <= 6 and '\u0640' not in a:
+                bal = balance_oval_lines_with_kashida(a, norm_font, max_kashida_per_word=8)
+                if bal != a and bal not in result:
+                    # للبديل الأول (أفضل شكل بيضاوي)، نضع النسخة الموزونة أولًا ونبقي الأصلية تاليًا للتبديل السريع
+                    if len(result) == 1:
+                        result.insert(0, bal)
+                    else:
+                        result.append(bal)
     if flat not in result:
         result.append(flat)
     return result or [clean]
@@ -5851,7 +5994,7 @@ def _apply_arabic_justify_layout(doc, width):
             cur.mergeCharFormat(wcf)
 
     fm_def = QFontMetricsF(doc.defaultFont())
-    can_kashida = fm_def.inFont('\u0640')
+    can_kashida = fm_def.inFontUcs4(0x0640)
     k_step = max(0.0, fm_def.horizontalAdvance('بـب') - fm_def.horizontalAdvance('بب')) if can_kashida else 0.0
     if k_step < 0.8:
         k_step = max(0.0, fm_def.horizontalAdvance('\u0640')) if can_kashida else 0.0
@@ -10837,6 +10980,9 @@ def register_local_manga_fonts():
         local_app = os.environ.get("LOCALAPPDATA", "")
         if local_app:
             fonts_dirs.append(os.path.join(local_app, "Microsoft", "Windows", "Fonts"))
+    elif sys.platform == "darwin":
+        fonts_dirs.append(os.path.expanduser("~/Library/Fonts"))
+        fonts_dirs.append("/Library/Fonts")
     else:
         fonts_dirs.append(os.path.expanduser("~/.local/share/fonts"))
         fonts_dirs.append(os.path.expanduser("~/.fonts"))
@@ -15085,9 +15231,18 @@ _AR_UNSHIFTED_TO_LATIN = {
 }
 
 
+_MAC_VK_TO_LATIN = {
+    0x00: 'A', 0x0B: 'B', 0x08: 'C', 0x02: 'D', 0x0E: 'E', 0x03: 'F',
+    0x05: 'G', 0x04: 'H', 0x22: 'I', 0x26: 'J', 0x28: 'K', 0x25: 'L',
+    0x2E: 'M', 0x2D: 'N', 0x1F: 'O', 0x23: 'P', 0x0C: 'Q', 0x0F: 'R',
+    0x01: 'S', 0x11: 'T', 0x20: 'U', 0x09: 'V', 0x0D: 'W', 0x07: 'X',
+    0x10: 'Y', 0x06: 'Z', 0x21: '[', 0x1E: ']',
+}
+
+
 def _resolve_latin_key(event) -> str:
-    """تحديد المفتاح اللاتيني الحقيقي niezależ عن لغة لوحة المفاتيح (عربي/إنجليزي، مع Shift أو بدونه)."""
-    # 1. رمز المفتاح العتادي (مستقل تمامًا عن لغة الكتابة على لينكس وويندوز)
+    """تحديد المفتاح اللاتيني الحقيقي مستقلًّا عن لغة لوحة المفاتيح (عربي/إنجليزي، مع Shift أو بدونه)."""
+    # 1. رمز المفتاح العتادي (مستقل تمامًا عن لغة الكتابة على لينكس وويندوز وماك)
     if sys.platform.startswith('linux'):
         sc = event.nativeScanCode() if hasattr(event, 'nativeScanCode') else 0
         if sc in _X11_SCANCODE_TO_LATIN:
@@ -15100,6 +15255,15 @@ def _resolve_latin_key(event) -> str:
             return '['
         if nvk == 0xDD:
             return ']'
+    elif sys.platform == 'darwin':
+        nvk = event.nativeVirtualKey() if hasattr(event, 'nativeVirtualKey') else -1
+        if nvk == 0x00:
+            k0 = event.key()
+            t0 = event.text() or ''
+            if k0 in (Qt.Key_A, ord('ش'), ord('ِ')) or t0 in ('a', 'A', 'ش', 'ِ', '\x01'):
+                return 'A'
+        elif nvk in _MAC_VK_TO_LATIN:
+            return _MAC_VK_TO_LATIN[nvk]
 
     # 2. رموز Qt اللاتينية المباشرة
     k = event.key()
@@ -17766,7 +17930,7 @@ def _resolve_cross_platform_subtitle_spec(path_spec, chapter_dir=""):
         segs = [sg for sg in norm.split("/") if sg and not sg.endswith(":")]
         fname = segs[-1] if segs else ""
         found = ""
-        # 1. مطابقة اسم المجلد المشترك (مثل Kazuha_Voice/قصر العنكبوت/file.srt)
+        # 1. مطابقة اسم المجلد المشترك (مثل Chapter_01/subs/ep01.srt)
         for root in search_roots:
             root_base = os.path.basename(root)
             if root_base and root_base in segs:
@@ -24748,6 +24912,13 @@ class MutarrisApp(QMainWindow):
         self.btn_oval_shape.clicked.connect(self.apply_oval_shaping_to_selected)
         row_text_actions.addWidget(self.btn_oval_shape, 1)
 
+        self.btn_kashida_balance = QPushButton("توازن ـ")
+        self.btn_kashida_balance.setFixedHeight(24)
+        self.btn_kashida_balance.setToolTip("موازنة أطوال الأسطر المتقابلة بالكشيدة (ـ) للفقاعات الدائرية والبيضاوية")
+        set_widget_variant(self.btn_kashida_balance, "secondary")
+        self.btn_kashida_balance.clicked.connect(self.apply_kashida_balance_to_selected)
+        row_text_actions.addWidget(self.btn_kashida_balance, 1)
+
         self.btn_reset_rich = QPushButton("موحد")
         self.btn_reset_rich.setIcon(svg_icon("rotate-ccw", "#e2e8f0", 12))
         self.btn_reset_rich.setIconSize(QSize(12, 12))
@@ -27852,26 +28023,10 @@ class MutarrisApp(QMainWindow):
                     best_text = raw_alts[0]
                     alts = list(raw_alts)
                     b_lines = best_text.splitlines()
-                    if b_shape == 'oval' and 2 <= len(b_lines) <= 3 and 'ـ' not in best_text:
-                        fm_t = QFontMetrics(font_temp)
-                        l_ws = [fm_t.horizontalAdvance(l) for l in b_lines]
-                        max_lw = max(l_ws) if l_ws else 0
-                        k_lines = list(b_lines)
-                        changed_k = False
-                        for li_idx, l_str in enumerate(k_lines):
-                            if 0 < l_ws[li_idx] < max_lw * 0.82:
-                                l_words = l_str.split()
-                                for w_i in range(len(l_words) - 1, -1, -1):
-                                    stretched_w = apply_smart_kashida_to_word(l_words[w_i], count=2)
-                                    if stretched_w != l_words[w_i]:
-                                        l_words[w_i] = stretched_w
-                                        k_lines[li_idx] = " ".join(l_words)
-                                        changed_k = True
-                                        break
-                        if changed_k:
-                            k_cand = "\n".join(k_lines)
-                            if k_cand not in alts:
-                                alts.insert(1, k_cand)
+                    if b_shape == 'oval' and 2 <= len(b_lines) <= 5 and 'ـ' not in best_text:
+                        k_cand = balance_oval_lines_with_kashida(best_text, font_temp, max_kashida_per_word=5)
+                        if k_cand != best_text and k_cand not in alts:
+                            alts.insert(1, k_cand)
 
         clean_txt = best_text
 
@@ -34639,8 +34794,9 @@ class MutarrisApp(QMainWindow):
             self.status_bar.showMessage("ℹ النص المشدود (صندوق الراوي) يتوزع تلقائيًا داخل الصندوق بدون توزيع بيضاوي.", 2500)
             return
 
-        current_words = item.toPlainText().split()
-        raw_words = item.data_dict.get("raw_text", "").split()
+        current_plain = item.toPlainText()
+        current_words_nok = re.sub(r'\u0640(?!-)', '', current_plain).split()
+        raw_words_nok = re.sub(r'\u0640(?!-)', '', item.data_dict.get("raw_text", "")).split()
 
         # الحفاظ التام على عرض المربع الحالي المخصص من قبل المستخدم
         current_w = float(item.data_dict.get("width", self.text_width_spin.value()))
@@ -34648,13 +34804,14 @@ class MutarrisApp(QMainWindow):
         item.data_dict["target_w"] = current_w
 
         # إذا لم تكن البدائل محسوبة مسبقًا، أو كان هناك بديل واحد فقط، أو تم تعديل كلمات النص يدويًا، نعيد توليدها فورًا
-        if len(item.data_dict.get("alternatives", [])) <= 1 or current_words != raw_words:
-            raw_txt = " ".join(current_words)
+        if len(item.data_dict.get("alternatives", [])) <= 1 or current_words_nok != raw_words_nok:
+            raw_txt = " ".join(current_words_nok)
             item.data_dict["raw_text"] = raw_txt
             font = item.font()
             th = item.data_dict.get("target_h", max(item.visual_height() * 1.3, 120.0))
             line_spacing = item.data_dict.get("line_spacing", self.line_spacing_spin.value())
-            alts = generate_oval_alternatives(raw_txt, font, current_w, th, line_spacing)
+            b_shape_c = item.data_dict.get("src_bubble_shape") or "oval"
+            alts = generate_oval_alternatives(raw_txt, font, current_w, th, line_spacing, bubble_shape=b_shape_c)
             item.data_dict["alternatives"] = alts
             item.data_dict["alt_index"] = 0
 
@@ -34735,6 +34892,39 @@ class MutarrisApp(QMainWindow):
             return
         for target in target_items:
             self.cycle_text_alternative(target)
+
+    def apply_kashida_balance_to_selected(self):
+        """موازنة أطوال الأسطر المتقابلة بالكشيدة (ـ) في الفقاعة أو الفقاعات المحددة مع دعم التراجع"""
+        target_items = self.get_selected_text_items()
+        if not target_items:
+            self.status_bar.showMessage("يرجى تحديد نص لموازنة أسطره بالكشيدة أولًا.", 2500)
+            return
+        changed_any = False
+        for target in target_items:
+            d = target.data_dict
+            cur_txt = target.toPlainText()
+            if len(cur_txt.splitlines()) < 2:
+                continue
+            before_snap = self._snapshot_text_dict(d)
+            f = QFont(d.get("font_family", "Bahij Nassim"))
+            f.setPixelSize(max(8, int(d.get("font_pixel_size", 24))))
+            f.setBold(bool(d.get("bold", True)))
+            f.setItalic(bool(d.get("italic", False)))
+            f.setStretch(int(d.get("stretch", 100)))
+            f.setLetterSpacing(QFont.AbsoluteSpacing, float(d.get("letter_spacing", 0)))
+            balanced = balance_oval_lines_with_kashida(cur_txt, f, max_kashida_per_word=10)
+            if balanced != cur_txt:
+                d["text"] = balanced
+                target.apply_formatting()
+                self.record_text_props_change(target, before_snap, merge_key=None)
+                if target == self.current_selected_text and hasattr(self, "selected_text_edit"):
+                    self._set_text_edit_plain_rtl(balanced)
+                changed_any = True
+        if changed_any:
+            self.queue_session_save()
+            self.status_bar.showMessage("✓ تمت موازنة الأسطر بالكشيدة بنجاح (يدعم Ctrl+Z).", 3000)
+        else:
+            self.status_bar.showMessage("الأسطر متوازنة بالفعل أو تحتاج سطرين على الأقل.", 2500)
 
     @staticmethod
     def _split_arabic_text_two_halves(text):
