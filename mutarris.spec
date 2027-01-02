@@ -175,7 +175,7 @@ if sys.platform == "darwin":
         if os.path.exists(os.path.join(project_root, "mutarris_icon.icns"))
         else None
     )
-    _app_ver = os.environ.get("MUTARRIS_VERSION", "1.1.0").lstrip("vV") or "1.1.0"
+    _app_ver = os.environ.get("MUTARRIS_VERSION", "1.2.0").lstrip("vV") or "1.2.0"
     app = BUNDLE(
         coll,
         name="Mutarris.app",

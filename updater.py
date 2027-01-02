@@ -63,7 +63,7 @@ from ui_theme import (
     svg_icon,
 )
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 GITHUB_REPO = "LazySano/MutarrisPlus"
 UPDATE_PREFS_PATH = os.path.expanduser("~/.config/MutarrisPlus/update_prefs.json")
 
