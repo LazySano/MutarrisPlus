@@ -75,17 +75,11 @@ python3.12 -m venv .venv
 
 لتشغيل واجهة Qt Quick على ويندوز، استخدم <code>run_windows.bat</code>. تظل واجهة PyQt5 متاحة عبر <code>run_windows.bat --classic</code> أو <code>python mutarris.py</code>.
 
-### نشر إصدار للمشرفين
-
-1. حدّث [ملاحظات الإصدار](RELEASE.md) واكتب التغييرات التي تريد إظهارها للمستخدم.
-2. ارفع التعديلات ثم أنشئ وسمًا جديدًا مثل <code>v1.1.0</code> على الالتزام المطلوب، أو شغّل مسار الإصدار يدويًا من Actions برقم جديد.
-3. انتظر نجاح بناء ويندوز ولينكس وماك وظهور الحزم الست في صفحة الإصدار. يأخذ التطبيق رقم النسخة من الوسم والملاحظات من وصف الإصدار المنشور. تعديل الملف وحده لا يرسل إشعارًا.
-
 </div>
 
 ## Updates and releases
 
-Packaged builds check this fork for a newer stable release. Review the notes before installing, or skip a version and check again manually. Maintainers can edit [RELEASE.md](RELEASE.md) and push a new numeric tag such as `v1.1.0`. The release workflow packages Qt Quick for Windows, Linux and Apple Silicon Macs, writes the version into each build, and publishes the Markdown notes and platform archives. Use the full ZIP for a first installation.
+Packaged builds check this fork for a newer stable release. Review the notes before installing, or skip a version and check again manually. Use the full ZIP for a first installation.
 
 Qt Quick uses PySide6, Tajawal and Material Symbols Rounded. See the [font license](ui_fonts/OFL.txt) and [icon license](ui_fonts/Symbols-LICENSE.txt). The classic editor remains available via `python mutarris.py`.
 
